@@ -605,11 +605,11 @@ app/core/tools/
 │   ├── schema.py           # read/write/edit/patch/grep 工具协议
 │   ├── paths.py            # 工作区与允许目录路径边界
 │   ├── text.py             # UTF-8、BOM、换行与行号公共能力
-│   ├── read.py             # 有界分页读取
+│   ├── read.py             # 有界分块分页读取与长行预览
 │   ├── write.py            # 完整文件写入
 │   ├── edit.py             # 字面文本精确编辑
 │   ├── patch.py            # 多 hunk 补丁解析与原子应用
-│   └── grep.py             # 文件或目录正则搜索
+│   └── grep.py             # 文件或目录异步隔离搜索入口
 ├── image_generation.py     # 图像生成工具
 ├── knowledge_base_query.py # 知识库查询与托管知识可信元数据
 ├── longterm_memory.py      # 统一记忆工具：个人记忆与托管知识维护
@@ -679,6 +679,10 @@ app/core/utils/
 ├── context_messages.py     # 上下文消息辅助
 ├── database_integrity.py   # 数据库完整性错误识别辅助
 ├── file_access.py          # 用户临时文件安全访问辅助
+├── file_tool_stream.py     # UTF-8 固定缓冲读取与换行规范化
+├── file_tool_search_backend.py # ripgrep 匹配偏移接收与 Python 正则精确执行
+├── file_tool_search_content.py # 搜索位置换算与有界正文片段
+├── file_tool_search_worker.py # 轻量搜索子进程与结果预算
 ├── http_proxy.py           # HTTP 代理辅助
 ├── message_assembler.py    # 消息组装辅助
 ├── message_parser.py       # 持久化消息解析与补写回执的原调用匹配

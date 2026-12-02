@@ -75,7 +75,7 @@ async def test_file_tool_read_defaults_to_first_page_and_returns_pagination_meta
         "path": str(source.resolve()),
         "start_line": 2,
         "end_line": 3,
-        "total_lines": 4,
+        "total_lines": None,
         "truncated": True,
         "next_start_line": 4,
         "content": "2: two\n3: three",

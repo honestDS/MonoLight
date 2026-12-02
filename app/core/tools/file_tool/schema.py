@@ -1,4 +1,10 @@
-from app.core.constants import FILE_TOOL_GREP_MAX_OUTPUT_BYTES, FILE_TOOL_NAME
+from app.core.constants import (
+    FILE_TOOL_GREP_MAX_OUTPUT_BYTES,
+    FILE_TOOL_NAME,
+    FILE_TOOL_READ_LINE_PREVIEW_BYTES,
+    FILE_TOOL_READ_MAX_LINES,
+    FILE_TOOL_READ_MAX_OUTPUT_BYTES,
+)
 
 FILE_TOOL_OPERATIONS = ("read", "write", "edit", "patch", "grep")
 
@@ -36,7 +42,17 @@ FILE_TOOL_SCHEMA = {
                 "end_line": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "read only. Inclusive 1-based end line; defaults to a bounded page after start_line.",
+                    "description": (
+                        "read only. Inclusive 1-based end line; defaults to a bounded page after start_line. "
+                        f"The response content is line-numbered and includes at most {FILE_TOOL_READ_MAX_LINES} lines, "
+                        f"with a UTF-8 preview of at most {FILE_TOOL_READ_LINE_PREVIEW_BYTES} bytes per line and "
+                        f"at most {FILE_TOOL_READ_MAX_OUTPUT_BYTES} UTF-8 JSON bytes total. "
+                        "omitted_lines lists lines whose displayed content is only the beginning of their text; "
+                        "use grep with a specific pattern and before_chars/after_chars to inspect other parts of those lines. "
+                        "Content omitted from a line is distinct from pagination: next_start_line gives the first later line to read, "
+                        "and total_lines is accurate only at EOF of the file length captured for this read; otherwise it is null. "
+                        "For growing logs, additions during a read are available on subsequent calls."
+                    ),
                 },
                 "content": {
                     "type": "string",

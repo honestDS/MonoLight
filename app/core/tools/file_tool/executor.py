@@ -7,6 +7,7 @@ from app.core.constants import (
     ERR_FILE_TOOL_OPERATION_INVALID,
     ERR_TOOL_WRITE_PROTECTED_DIRECTORY,
     FILE_TOOL_GREP_MAX_OUTPUT_BYTES,
+    FILE_TOOL_READ_MAX_OUTPUT_BYTES,
 )
 from app.core.i18n import t
 from app.core.paths import get_user_temp_dir
@@ -40,19 +41,22 @@ class FileToolExecutor(BaseExecutor):
 
     @staticmethod
     def _dump(payload: dict[str, Any]) -> str:
-        if payload.get("operation") != "grep" or payload.get("status") != "failed":
+        operation = payload.get("operation")
+        if operation not in {"read", "grep"} or payload.get("status") != "failed":
             return json.dumps(payload, ensure_ascii=False)
 
+        max_output_bytes = FILE_TOOL_GREP_MAX_OUTPUT_BYTES if operation == "grep" else FILE_TOOL_READ_MAX_OUTPUT_BYTES
         error = payload["error"]
-        if len(error) <= FILE_TOOL_GREP_MAX_OUTPUT_BYTES:
+        serialized = None
+        if len(error) <= max_output_bytes:
             serialized = json.dumps(payload, ensure_ascii=False)
-            if len(serialized.encode("utf-8")) <= FILE_TOOL_GREP_MAX_OUTPUT_BYTES:
-                return serialized
+        if serialized is not None and len(serialized.encode("utf-8")) <= max_output_bytes:
+            return serialized
 
         truncated_payload = {**payload, "error": "", "error_truncated": True}
         shell_bytes = len(json.dumps(truncated_payload, ensure_ascii=False).encode("utf-8"))
         # Escaped JSON characters can use up to six UTF-8 bytes each.
-        max_error_chars = max(0, (FILE_TOOL_GREP_MAX_OUTPUT_BYTES - shell_bytes) // 6)
+        max_error_chars = max(0, (max_output_bytes - shell_bytes) // 6)
         truncated_payload["error"] = error[:max_error_chars]
         return json.dumps(truncated_payload, ensure_ascii=False)
 
@@ -125,8 +129,7 @@ class FileToolExecutor(BaseExecutor):
             elif operation == "patch":
                 result = await self.run_sync(patch_file, target, patch=patch)
             else:
-                result = await self.run_sync(
-                    grep_files,
+                result = await grep_files(
                     target,
                     pattern=pattern,
                     recursive=recursive,

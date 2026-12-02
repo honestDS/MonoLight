@@ -1,123 +1,91 @@
-import fnmatch
+import asyncio
+import hashlib
 import json
-import re
+import os
+import signal
 import sys
-from array import array
-from bisect import bisect_right
-from itertools import accumulate, chain
+import tempfile
 from pathlib import Path
 
+import psutil
+from filelock import AsyncFileLock
+
 from app.core.constants import (
-    ERR_FILE_NOT_FOUND,
     ERR_FILE_TOOL_GREP_OPTIONS_INVALID,
     ERR_FILE_TOOL_PATTERN_REQUIRED,
-    ERR_FILE_TOOL_REGEX_INVALID,
-    FILE_TOOL_GREP_JSON_CHUNK_CHARS,
+    ERR_FILE_TOOL_SEARCH_FAILED,
     FILE_TOOL_GREP_MAX_OUTPUT_BYTES,
-    MSG_FILE_TOOL_GREP_CONTENT_OMITTED,
+    FILE_TOOL_READ_CHUNK_BYTES,
+    FILE_TOOL_SEARCH_LOCK_FILENAME,
 )
 from app.core.i18n import t
-
-from .text import format_numbered_lines, normalize_line_endings, read_text_source
-
-
-def _json_size(value: object) -> int:
-    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+from app.core.i18n.context import get_current_locale
 
 
-def _numbered_lines_min_chars(line_starts: array, start_line: int, end_line: int) -> int:
-    if start_line > end_line:
-        return 0
-    line_count = end_line - start_line + 1
-    span_chars = line_starts[end_line] - line_starts[start_line - 1] - 1
-    return span_chars + line_count * len(f"{start_line}: ")
+def _failed_search(error: str) -> dict:
+    return {"status": "failed", "operation": "grep", "error": t(ERR_FILE_TOOL_SEARCH_FAILED, error=error)}
 
 
-def _text_json_bytes(
-    text: str,
-    start: int,
-    end: int,
-    budget: int,
-    chunk_sizes: dict[int, int],
-) -> int | None:
-    if end - start > budget:
-        return None
-
-    total = 0
-    position = start
-    while position < end:
-        next_end = min(
-            end,
-            ((position // FILE_TOOL_GREP_JSON_CHUNK_CHARS) + 1) * FILE_TOOL_GREP_JSON_CHUNK_CHARS,
-        )
-        is_full_chunk = next_end - position == FILE_TOOL_GREP_JSON_CHUNK_CHARS
-        chunk_bytes = chunk_sizes.get(position) if is_full_chunk else None
-        if chunk_bytes is None:
-            chunk_bytes = _json_size(text[position:next_end]) - 2
-            if is_full_chunk:
-                chunk_sizes[position] = chunk_bytes
-        total += chunk_bytes
-        if total > budget:
-            return None
-        position = next_end
-    return total
+async def _read_stdout(stdout: asyncio.StreamReader) -> bytes:
+    output = bytearray()
+    while True:
+        read_size = min(FILE_TOOL_READ_CHUNK_BYTES, FILE_TOOL_GREP_MAX_OUTPUT_BYTES + 1 - len(output))
+        chunk = await stdout.read(read_size)
+        if not chunk:
+            return bytes(output)
+        output.extend(chunk)
+        if len(output) > FILE_TOOL_GREP_MAX_OUTPUT_BYTES:
+            raise ValueError("result exceeds 65536-byte JSON limit")
 
 
-def _numbered_lines_json_bytes(
-    text: str,
-    line_starts: array,
-    start_line: int,
-    end_line: int,
-    budget: int,
-    chunk_sizes: dict[int, int],
-) -> int | None:
-    if _numbered_lines_min_chars(line_starts, start_line, end_line) > budget:
-        return None
-
-    total = 0
-    for line_number in range(start_line, end_line + 1):
-        prefix_bytes = len(f"{line_number}: ")
-        separator_bytes = 2 if line_number > start_line else 0  # JSON escapes "\n" to two bytes.
-        line_budget = budget - total - prefix_bytes - separator_bytes
-        if line_budget < 0:
-            return None
-        line_start = line_starts[line_number - 1]
-        line_end = line_starts[line_number] - 1
-        line_bytes = _text_json_bytes(text, line_start, line_end, line_budget, chunk_sizes)
-        if line_bytes is None:
-            return None
-        total += prefix_bytes + separator_bytes + line_bytes
-    return total
-
-
-def _matches_patterns(path: Path, root: Path, patterns: list[str] | None) -> bool:
-    if not patterns:
-        return True
-    relative = path.relative_to(root).as_posix() if path != root else path.name
-    return any(fnmatch.fnmatch(relative, pattern) or fnmatch.fnmatch(path.name, pattern) for pattern in patterns)
-
-
-def _iter_files(target: Path, *, recursive: bool, include: list[str] | None, exclude: list[str] | None):
-    if not target.exists():
-        raise FileNotFoundError(t(ERR_FILE_NOT_FOUND))
-    if target.is_file():
-        yield target
-        return
-    if not target.is_dir():
+def _kill_windows_process_tree(pid: int) -> None:
+    try:
+        worker = psutil.Process(pid)
+        worker.suspend()
+    except psutil.NoSuchProcess:
         return
 
-    iterator = target.rglob("*") if recursive else target.glob("*")
-    for candidate in iterator:
-        if candidate.is_symlink() or not candidate.is_file():
+    try:
+        descendants = worker.children(recursive=True)
+    except psutil.NoSuchProcess:
+        descendants = []
+
+    processes = [*reversed(descendants), worker]
+    for process in processes:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
             continue
-        if include and not _matches_patterns(candidate, target, include):
-            continue
-        if exclude and _matches_patterns(candidate, target, exclude):
-            continue
-        yield candidate
+    psutil.wait_procs(processes)
 
 
-def grep_files(
+async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
+    try:
+        if os.name == "nt":
+            await asyncio.to_thread(_kill_windows_process_tree, process.pid)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    finally:
+        await process.wait()
+
+
+async def _await_cleanup(awaitable) -> None:
+    cleanup_task = asyncio.ensure_future(awaitable)
+    cancellation = None
+    while not cleanup_task.done():
+        try:
+            await asyncio.shield(cleanup_task)
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+    if cancellation is not None:
+        raise cancellation
+    cleanup_task.result()
+
+
+async def grep_files(
     target: Path,
     *,
     pattern: str | None,
@@ -147,120 +115,80 @@ def grep_files(
     ):
         return {"status": "failed", "operation": "grep", "error": t(ERR_FILE_TOOL_GREP_OPTIONS_INVALID)}
 
-    flags = re.MULTILINE | (re.IGNORECASE if ignore_case else 0)
+    repository_root = Path(__file__).resolve().parents[4]
+    root_hash = hashlib.sha256(str(repository_root).encode("utf-8")).hexdigest()[:16]
+    lock_directory = Path(tempfile.gettempdir()) / "monolight-file-search" / root_hash
     try:
-        regex = re.compile(pattern, flags)
-    except re.error as exc:
-        return {"status": "failed", "operation": "grep", "error": t(ERR_FILE_TOOL_REGEX_INVALID, error=str(exc))}
+        await asyncio.to_thread(lock_directory.mkdir, parents=True, exist_ok=True)
+    except OSError as exc:
+        return _failed_search(str(exc))
 
-    # Reserve maximum count fields and the omission instruction so incremental match accounting stays within the final dump budget.
-    result = {
-        "status": "success",
-        "operation": "grep",
-        "path": str(target),
-        "instruction": t(MSG_FILE_TOOL_GREP_CONTENT_OMITTED),
-        "files_scanned": sys.maxsize,
-        "matched_file_count": max_results,
-        "match_count": max_results,
-        "truncated": False,
-        "matches": [],
-    }
-    remaining_bytes = FILE_TOOL_GREP_MAX_OUTPUT_BYTES - _json_size(result)
-    matches: list[dict] = []
-    files_scanned = 0
-    matched_files: set[str] = set()
-    truncated = False
-    snippet_mode = before_chars is not None or after_chars is not None
-
-    for candidate in _iter_files(target, recursive=recursive, include=include, exclude=exclude):
-        try:
-            source = read_text_source(candidate)
-        except UnicodeDecodeError:
-            continue
-        files_scanned += 1
-        text = normalize_line_endings(source.text)
-        match_iterator = regex.finditer(text)
-        first_match = next(match_iterator, None)
-        if first_match is None:
-            continue
-        lines = text.splitlines()
-        line_starts = array("Q", accumulate((len(line) + 1 for line in lines), initial=0))
-        candidate_path = str(candidate)
-        chunk_sizes: dict[int, int] = {}
-        for match in chain((first_match,), match_iterator):
-            match_start = match.start()
-            match_end = match.end()
-            start_line = bisect_right(line_starts, match_start)
-            end_position = max(match_start, match_end - 1)
-            end_line = bisect_right(line_starts, end_position)
-            if snippet_mode:
-                snippet_start = max(0, match_start - (before_chars or 0))
-                snippet_end = min(len(text), match_end + (after_chars or 0))
-                context_start = bisect_right(line_starts, snippet_start)
-                snippet_end_position = max(snippet_start, snippet_end - 1)
-                context_end = bisect_right(line_starts, snippet_end_position)
-            else:
-                context_start = max(1, start_line - context_lines)
-                context_end = min(len(lines), end_line + context_lines)
-            start_column = match_start - line_starts[start_line - 1] + 1
-            end_column = end_position - line_starts[end_line - 1] + 1
-
-            match_payload = {
-                "path": candidate_path,
-                "start_line": start_line,
-                "end_line": end_line,
-                "start_column": start_column,
-                "end_column": end_column,
-                "context_start_line": context_start,
-                "context_end_line": context_end,
-                "content": "",
-                "content_omitted": True,
-            }
-            match_size = _json_size(match_payload)
-            match_cost = match_size + (2 if matches else 0)
-            if match_cost > remaining_bytes:
-                truncated = True
-                break
-
-            matches.append(match_payload)
-            remaining_bytes -= match_cost
-            matched_files.add(candidate_path)
-
-            content_budget = remaining_bytes - 1  # "false" is one byte longer than "true".
-            if snippet_mode:
-                content_bytes = _text_json_bytes(text, snippet_start, snippet_end, content_budget, chunk_sizes)
-            else:
-                content_bytes = _numbered_lines_json_bytes(
-                    text,
-                    line_starts,
-                    context_start,
-                    context_end,
-                    content_budget,
-                    chunk_sizes,
+    lock = AsyncFileLock(lock_directory / FILE_TOOL_SEARCH_LOCK_FILENAME, run_in_executor=False)
+    try:
+        async with lock:
+            temporary_directory = await asyncio.to_thread(tempfile.TemporaryDirectory, dir=lock_directory)
+            process = None
+            try:
+                request = {
+                    "target": str(target),
+                    "pattern": pattern,
+                    "recursive": recursive,
+                    "include": include,
+                    "exclude": exclude,
+                    "ignore_case": ignore_case,
+                    "context_lines": context_lines,
+                    "max_results": max_results,
+                    "before_chars": before_chars,
+                    "after_chars": after_chars,
+                    "workspace": temporary_directory.name,
+                    "internal_root": str(lock_directory.parent),
+                    "locale": get_current_locale(),
+                }
+                request_bytes = json.dumps(request, ensure_ascii=False).encode("utf-8")
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-m",
+                    "app.core.utils.file_tool_search_worker",
+                    cwd=repository_root,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    start_new_session=os.name != "nt",
                 )
-            if content_bytes is not None:
-                if snippet_mode:
-                    match_payload["content"] = text[snippet_start:snippet_end]
-                else:
-                    match_payload["content"] = format_numbered_lines(lines, context_start, context_end)
-                match_payload["content_omitted"] = False
-                remaining_bytes -= content_bytes + 1
 
-            if len(matches) >= max_results:
-                truncated = True
-                break
-        if truncated:
-            break
+                if process.stdin is None or process.stdout is None:
+                    return _failed_search("search worker pipes are unavailable")
 
-    result.update(
-        {
-            "files_scanned": files_scanned,
-            "matched_file_count": len(matched_files),
-            "match_count": len(matches),
-            "truncated": truncated,
-            "matches": matches,
-        }
-    )
-    if not any(match["content_omitted"] for match in matches):
-        result.pop("instruction")
-    return result
+                for offset in range(0, len(request_bytes), FILE_TOOL_READ_CHUNK_BYTES):
+                    process.stdin.write(request_bytes[offset : offset + FILE_TOOL_READ_CHUNK_BYTES])
+                    await process.stdin.drain()
+                process.stdin.close()
+
+                try:
+                    output = await _read_stdout(process.stdout)
+                except ValueError as exc:
+                    return _failed_search(str(exc))
+
+                return_code = await process.wait()
+                if return_code != 0:
+                    return _failed_search(f"search worker exited with status {return_code}")
+                if not output:
+                    return _failed_search("search worker returned an empty response")
+
+                try:
+                    response = json.loads(output)
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    return _failed_search(str(exc))
+
+                if not isinstance(response, dict):
+                    return _failed_search("search worker returned an invalid response")
+
+                return response
+            finally:
+                try:
+                    if process is not None and process.returncode is None:
+                        await _await_cleanup(_terminate_process_tree(process))
+                finally:
+                    await _await_cleanup(asyncio.to_thread(temporary_directory.cleanup))
+    except OSError as exc:
+        return _failed_search(str(exc))
