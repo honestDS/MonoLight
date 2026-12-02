@@ -55,6 +55,21 @@ The prebuilt frontend is included by default, so **Node.js and npm are not requi
 - **Python**: 3.13 or later
 - **Model requirements**: Because MonoLight performs multi-turn tool calls, memory organization, and safety audits, the **main model** must support native Tool Calling and have a context window of **32K tokens or more** (**64K or more recommended**). Models with very small context windows are not recommended.
 
+#### Linux System Check
+
+For **x86_64 / ARM64**, the prebuilt file-search dependency requires **glibc 2.28 or later**, or **musl 1.2 or later** (for example, Alpine). Ubuntu 20.04/22.04/24.04, Debian 10+, Rocky Linux / AlmaLinux 8+, and Alpine 3.13+ meet this system-library requirement.
+
+Run these commands in the environment where MonoLight will run; for containers, run them inside the container:
+
+```bash
+python --version
+cat /etc/os-release
+uname -m
+ldd --version
+```
+
+These show the Python version, distribution, CPU architecture, and system-library version. Check whichever of glibc or musl your environment uses.
+
 ### Startup Steps
 
 1. **Install backend dependencies** (run from the project root):

@@ -54,6 +54,21 @@ MonoLight **把提出操作的 AI 和评估风险的 AI 分开**。配置审计�
 - **Python**：3.13 及以上
 - **模型要求**：因为要多轮调用工具、整理记忆和安全审计，需使用支持原生工具调用（Tool Calling）且上下文窗口 **32K 以上**（推荐 64K 以上）的模型，不建议用极小上下文的模型。
 
+#### Linux 系统检查
+
+文件搜索依赖的预编译包在 **x86_64 / ARM64** 上要求 **glibc 2.28 及以上**，或 **musl 1.2 及以上**（如 Alpine）。Ubuntu 20.04/22.04/24.04、Debian 10+、Rocky Linux / AlmaLinux 8+、Alpine 3.13+ 满足这项系统库要求。
+
+在运行 MonoLight 的环境中执行以下命令；容器部署请在容器内执行：
+
+```bash
+python --version
+cat /etc/os-release
+uname -m
+ldd --version
+```
+
+依次核对 Python、发行版、处理器架构和系统库版本；glibc 与 musl 按实际使用的一种检查即可。
+
 ### 启动步骤
 
 1. **安装后端依赖**（项目根目录执行）：
