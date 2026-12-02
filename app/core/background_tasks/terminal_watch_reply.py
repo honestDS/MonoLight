@@ -13,6 +13,7 @@ from app.core.crud.session.reply_work_item import (
     session_reply_work_item_crud,
 )
 from app.core.crud.session.session import session_crud
+from app.core.crud.session.subagent import subagent_crud
 from app.core.crud.session.terminal_watch import get_terminal_watch_deliveries, terminal_watch_reply_crud
 from app.core.crud.task.background import background_task_crud
 from app.core.log import get_logger
@@ -129,6 +130,19 @@ async def _route_terminal_auto_watch_delivery(
         SessionReplyWorkStatus.MERGED.value,
     }
     if invalid_work:
+        await _consume_and_commit(db, task, work_id=work_id, identity=identity)
+        return True
+
+    child_round = None
+    if work.subagent_id is not None:
+        execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
+        child_work_id = execution_state.get("child_work_id", work.id)
+        child_round = await subagent_crud.get_round(
+            db,
+            child_work_id=child_work_id,
+            subagent_id=work.subagent_id,
+        )
+    if work.subagent_id is not None and (child_round is None or child_round.result is not None):
         await _consume_and_commit(db, task, work_id=work_id, identity=identity)
         return True
 

@@ -18,7 +18,6 @@ from app.core.constants import (
     GOAL_EXECUTION_PHASE_RUNNING,
     LOG_DISPATCHER_MAIN_AGENT_MESSAGE,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
-    SHELL_TOOL_NAME,
 )
 from app.core.crud.audit.audit import audit_crud
 from app.core.crud.profile.profile import profile_crud
@@ -30,12 +29,11 @@ from app.core.crud.session.reply_work_item import (
 from app.core.crud.session.subagent import subagent_crud
 from app.core.crud.session.subagent_revision import bump_subagent_board_revisions
 from app.core.crud.task.background import background_task_crud
-from app.core.crud.terminal.session import terminal_session_crud
 from app.core.exceptions import ParameterException
 from app.core.i18n import t
 from app.core.log import agent_log_context, get_logger
 from app.core.session_reply_queue.child_delivery import deliver_child_work_results, supersede_child_reports
-from app.core.session_reply_queue.child_lifecycle import finish_child_work
+from app.core.session_reply_queue.child_lifecycle import cleanup_child_terminals, finish_child_work
 from app.core.session_reply_queue.child_result import (
     _parse_audit_record_id,
     build_subagent_work_result,
@@ -48,7 +46,6 @@ from app.core.session_reply_queue.executor_audit import (
 )
 from app.core.session_reply_queue.executor_common import _result_message_dedupe_key
 from app.core.session_reply_queue.manager import session_reply_queue_manager
-from app.core.terminal.audit_lifecycle import cleanup_terminal_session
 from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.models.agent_work import AgentWorkReportTarget, AgentWorkSpec
 from app.models.audit import AuditRecordStatus
@@ -664,50 +661,6 @@ async def send_subagent_message(
         raise
 
 
-async def _list_interactive_tool_call_ids(
-    db: AsyncSession,
-    *,
-    works: list[SessionReplyWorkItem],
-) -> list[str]:
-    tool_call_ids: list[str] = []
-    seen_tool_call_ids: set[str] = set()
-    for work in works:
-        page_after_id: int | None = None
-        while True:
-            page = await message_crud.get_history_forward_by_id(
-                db,
-                session_id=work.session_id,
-                uid=work.uid,
-                work_id=work.id,
-                page_after_id=page_after_id,
-                limit=200,
-            )
-            if not page:
-                break
-
-            scoped_messages = []
-            for message in page:
-                if message.uid != work.uid or message.session_id != work.session_id or message.profile_id != work.profile_id or message.work_id != work.id:
-                    continue
-                scoped_messages.append(message)
-
-            for message in parse_db_messages_to_internal(scoped_messages):
-                for tool_call in message.tool_calls or []:
-                    if tool_call.name != SHELL_TOOL_NAME or tool_call.arguments.get("execution_mode") != "interactive":
-                        continue
-                    if tool_call.id in seen_tool_call_ids:
-                        continue
-                    seen_tool_call_ids.add(tool_call.id)
-                    tool_call_ids.append(tool_call.id)
-
-            last_id = page[-1].id
-            if len(page) < 200 or last_id is None:
-                break
-            page_after_id = last_id
-
-    return tool_call_ids
-
-
 async def cancel_subagent(
     db: AsyncSession,
     *,
@@ -787,24 +740,12 @@ async def cancel_subagent(
             profile_id=work.profile_id,
         )
         work_ids = [round_work.id for round_work in round_works if round_work.id is not None]
-        interactive_tool_call_ids = await _list_interactive_tool_call_ids(db, works=round_works)
-        terminal_sessions = await terminal_session_crud.list_by_tool_calls(
+        terminal_audit_ids = await cleanup_child_terminals(
             db,
-            uid=work.uid,
-            session_id=work.session_id,
-            profile_id=work.profile_id,
-            tool_call_ids=interactive_tool_call_ids,
+            work=work,
+            round_works=round_works,
+            failure_reason=error,
         )
-
-        terminal_audit_ids: list[int] = []
-        for terminal_session in terminal_sessions:
-            audit_record_id = await cleanup_terminal_session(
-                db,
-                terminal_session=terminal_session,
-                failure_reason=error,
-            )
-            if audit_record_id is not None:
-                terminal_audit_ids.append(audit_record_id)
 
         background_audit_ids = await background_task_crud.cancel_by_origin_work(
             db,

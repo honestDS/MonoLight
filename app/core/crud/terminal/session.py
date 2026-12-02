@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from app.core.constants import ERR_SESSION_NOT_FOUND, ERR_TERMINAL_COMMAND_RESULT_ERROR_EXCLUSIVE, ERR_TERMINAL_PTY_CLOSED
+from app.core.constants import ERR_SESSION_NOT_FOUND, ERR_TERMINAL_COMMAND_RESULT_ERROR_EXCLUSIVE, ERR_TERMINAL_PTY_CLOSED, SESSION_REPLY_WORK_CLAIM_INFO_KEY
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim
 from app.core.exceptions import ResourceNotFoundException
 from app.core.i18n import t
@@ -20,6 +20,7 @@ from app.core.terminal.schemas import (
     validate_terminal_status_transition,
 )
 from app.models.session import ChatSession
+from app.models.session_reply_work_item import SessionReplyWorkItem
 from app.models.terminal_session import (
     TerminalControlCommand,
     TerminalControlCommandStatus,
@@ -112,6 +113,38 @@ class CRUDTerminalSession:
                 TerminalSession.session_id == session_id,
                 TerminalSession.profile_id == profile_id,
                 TerminalSession.original_tool_call_id.in_(tool_call_ids),
+            )
+            .order_by(TerminalSession.terminal_session_id.asc())
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
+
+    async def list_by_creator_works(
+        self,
+        db: AsyncSession,
+        *,
+        uid: str,
+        session_id: str,
+        profile_id: int,
+        origins: list[tuple[int, str]],
+    ) -> list[TerminalSession]:
+        if not origins:
+            return []
+        origin_conditions = []
+        for work_id, identity in origins:
+            origin_conditions.append(
+                and_(
+                    TerminalSession.creator_work_id == work_id,
+                    TerminalSession.creator_work_identity == identity,
+                )
+            )
+        result = await db.execute(
+            select(TerminalSession)
+            .where(
+                TerminalSession.uid == uid,
+                TerminalSession.session_id == session_id,
+                TerminalSession.profile_id == profile_id,
+                or_(*origin_conditions),
             )
             .order_by(TerminalSession.terminal_session_id.asc())
             .execution_options(populate_existing=True)
@@ -247,6 +280,12 @@ class CRUDTerminalSession:
         await ensure_session_reply_work_claim(db)
         if await self.lock_chat_session(db, uid=uid, session_id=session_id) is None:
             raise ResourceNotFoundException(ERR_SESSION_NOT_FOUND)
+        claim = db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
+        creator_work = None
+        if claim is not None:
+            creator_work = await db.get(SessionReplyWorkItem, claim[0])
+        if claim is not None and (creator_work is None or creator_work.uid != uid or creator_work.session_id != session_id or creator_work.profile_id != profile_id):
+            raise ResourceNotFoundException(ERR_SESSION_NOT_FOUND)
         normalized_allowed_actions = sorted({TerminalAction(action).value for action in allowed_actions})
         terminal_session = TerminalSession(
             terminal_session_id=terminal_session_id if terminal_session_id is not None else generate_terminal_session_id(),
@@ -261,6 +300,9 @@ class CRUDTerminalSession:
             allowed_actions=normalized_allowed_actions,
             output_capacity_bytes=output_capacity_bytes,
         )
+        if creator_work is not None:
+            terminal_session.creator_work_id = creator_work.id
+            terminal_session.creator_work_identity = creator_work.dedupe_key
         db.add(terminal_session)
         if commit:
             await db.commit()

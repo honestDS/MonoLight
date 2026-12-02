@@ -1,23 +1,132 @@
+import hashlib
 import json
 from copy import deepcopy
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.confirmation import build_confirmation_update_events, update_confirmation_message_status
 from app.core.constants import (
     ERR_SUBAGENT_CONTEXT_INVALID,
+    ERR_TERMINAL_PTY_CLOSED,
     GOAL_EXECUTION_PHASE_RUNNING,
+    SHELL_TOOL_NAME,
     SUBAGENT_BOARD_TEXT_MAX_BYTES,
 )
+from app.core.crud.session.event import session_event_crud
+from app.core.crud.session.message import message_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud as reply_work_crud
 from app.core.crud.session.subagent import subagent_crud
 from app.core.crud.session.subagent_revision import bump_subagent_board_revisions
+from app.core.crud.session.terminal_watch import terminal_watch_reply_crud
+from app.core.crud.task.background import background_task_crud
+from app.core.crud.terminal.session import terminal_session_crud
 from app.core.exceptions import ParameterException
+from app.core.i18n import t
 from app.core.session_reply_queue.child_result import build_subagent_work_result, get_child_snapshot
+from app.core.terminal.audit_lifecycle import cleanup_terminal_session
 from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.models.message import Message, MessageRole, MessageType
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
 
-__all__ = ["finish_child_work", "prepare_child_completion"]
+__all__ = ["cleanup_child_terminals", "finish_child_work", "prepare_child_completion"]
+
+
+async def _list_interactive_tool_call_ids(
+    db: AsyncSession,
+    *,
+    works: list[SessionReplyWorkItem],
+) -> list[str]:
+    tool_call_ids: list[str] = []
+    seen_tool_call_ids: set[str] = set()
+    for work in works:
+        page_after_id: int | None = None
+        while True:
+            page = await message_crud.get_history_forward_by_id(
+                db,
+                session_id=work.session_id,
+                uid=work.uid,
+                work_id=work.id,
+                page_after_id=page_after_id,
+                limit=200,
+            )
+            if not page:
+                break
+
+            scoped_messages = []
+            for message in page:
+                if message.uid != work.uid or message.session_id != work.session_id or message.profile_id != work.profile_id or message.work_id != work.id:
+                    continue
+                scoped_messages.append(message)
+
+            for message in parse_db_messages_to_internal(scoped_messages):
+                for tool_call in message.tool_calls or []:
+                    if tool_call.name != SHELL_TOOL_NAME or tool_call.arguments.get("execution_mode") != "interactive":
+                        continue
+                    if tool_call.id in seen_tool_call_ids:
+                        continue
+                    seen_tool_call_ids.add(tool_call.id)
+                    tool_call_ids.append(tool_call.id)
+
+            last_id = page[-1].id
+            if len(page) < 200 or last_id is None:
+                break
+            page_after_id = last_id
+
+    return tool_call_ids
+
+
+async def cleanup_child_terminals(
+    db: AsyncSession,
+    *,
+    work: SessionReplyWorkItem,
+    round_works: list[SessionReplyWorkItem],
+    failure_reason: str,
+) -> list[int]:
+    interactive_tool_call_ids = await _list_interactive_tool_call_ids(db, works=round_works)
+    if not interactive_tool_call_ids:
+        return []
+
+    origins = []
+    for round_work in round_works:
+        origins.append((round_work.id, round_work.dedupe_key))
+
+    terminal_sessions = await terminal_session_crud.list_by_creator_works(
+        db,
+        uid=work.uid,
+        session_id=work.session_id,
+        profile_id=work.profile_id,
+        origins=origins,
+    )
+
+    audit_record_ids: list[int] = []
+    for terminal_session in terminal_sessions:
+        if terminal_session.original_tool_call_id not in interactive_tool_call_ids:
+            continue
+        audit_record_id = await cleanup_terminal_session(
+            db,
+            terminal_session=terminal_session,
+            failure_reason=failure_reason,
+        )
+        if audit_record_id is not None:
+            audit_record_ids.append(audit_record_id)
+
+    for round_work in round_works:
+        pending_results = await background_task_crud.list_pending_terminal_watch_results(
+            db,
+            uid=work.uid,
+            session_id=work.session_id,
+            profile_id=work.profile_id,
+            origin_work_id=round_work.id,
+            origin_work_identity=round_work.dedupe_key,
+        )
+        for task in pending_results:
+            await terminal_watch_reply_crud.consume_result(
+                db,
+                task,
+                work_id=round_work.id,
+                identity=round_work.dedupe_key,
+            )
+    return audit_record_ids
 
 
 async def prepare_child_completion(
@@ -138,6 +247,33 @@ async def finish_child_work(db: AsyncSession, *, work: SessionReplyWorkItem) -> 
         return False
     if snapshot.get("completed") is not True:
         return False
+
+    round_works = await subagent_crud.list_round_work_items(
+        db,
+        subagent_id=subagent.id,
+        child_work_id=round_row.child_work_id,
+        uid=actual_work.uid,
+        session_id=actual_work.session_id,
+        profile_id=actual_work.profile_id,
+    )
+    terminal_audit_ids = await cleanup_child_terminals(
+        db,
+        work=actual_work,
+        round_works=round_works,
+        failure_reason=snapshot.get("error") or t(ERR_TERMINAL_PTY_CLOSED),
+    )
+    for audit_record_id in dict.fromkeys(terminal_audit_ids):
+        await update_confirmation_message_status(db, audit_record_id=audit_record_id, commit=False)
+        events = await build_confirmation_update_events(db, audit_record_id=audit_record_id)
+        for event in events:
+            await session_event_crud.publish(
+                db,
+                dedupe_key=hashlib.sha256(event["event_id"].encode("utf-8")).hexdigest(),
+                uid=actual_work.uid,
+                session_id=actual_work.session_id,
+                event=event,
+                commit=False,
+            )
 
     round_row.result = deepcopy(snapshot)
     child_result = build_subagent_work_result(subagent.id, snapshot)
