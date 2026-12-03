@@ -778,7 +778,10 @@ app/providers/
 │   ├── __init__.py         # 数据库能力导出
 │   ├── bootstrap.py        # 数据库建表、初始数据与迁移调度
 │   ├── client.py           # 异步数据库会话与取消时的事务收尾
-│   ├── sqlite.py           # SQLite 连接配置、实际版本校验与启动完整性检查
+│   ├── sqlite.py           # SQLite 连接配置、完整性检查与启动恢复协调
+│   ├── sqlite_recovery.py  # 恢复互斥、原件保全、候选验证与事务写回
+│   ├── sqlite_recovery_scope.py # 源库损坏范围判定与临时副本结构证明
+│   ├── sqlite_rebuild.py   # 损坏快照判定、健康数据流式复制与候选库校验
 │   └── time.py             # 数据库时间能力
 ├── embedding/
 │   ├── __init__.py         # 嵌入能力导出

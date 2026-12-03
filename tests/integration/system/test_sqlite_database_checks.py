@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import subprocess
@@ -11,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import app.providers.database.bootstrap as bootstrap
+from app.core.constants import SQLITE_RECOVERY_DIRECTORY
 from app.providers.database.sqlite import check_sqlite_integrity, configure_sqlite_engine
 from app.sqlite_runtime import build_sqlite_environment, validate_sqlite_version
 from app.sqlite_runtime.platforms import detect_sqlite_component
@@ -23,9 +25,17 @@ def _create_sqlite_engine(database_path: Path, *, timeout: float = 30) -> AsyncE
     )
 
 
-def _assert_integrity_failure(error: RuntimeError) -> None:
-    message = str(error)
-    assert "integrity" in message.casefold() or "完整性" in message
+def _assert_recovery_failure(error: RuntimeError, database_path: Path) -> None:
+    recovery_root = database_path.parent / SQLITE_RECOVERY_DIRECTORY
+    reports = list(recovery_root.glob("startup*/report.json"))
+    assert len(reports) == 1
+
+    report_path = reports[0]
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["state"] == "failed"
+    assert report["database"] == database_path.name
+    assert database_path.name in {file["name"] for file in report["files"]}
+    assert str(report_path.parent) in str(error)
 
 
 @pytest.mark.asyncio
@@ -118,7 +128,7 @@ async def test_bootstrap_rejects_corrupt_sqlite_without_rewriting_database(
     try:
         with pytest.raises(RuntimeError) as error:
             await bootstrap.create_database_tables()
-        _assert_integrity_failure(error.value)
+        _assert_recovery_failure(error.value, database_path)
     finally:
         await engine.dispose()
 
@@ -144,8 +154,7 @@ async def test_bootstrap_rejects_check_constraint_inconsistency_without_rewritin
     try:
         with pytest.raises(RuntimeError) as error:
             await bootstrap.create_database_tables()
-        _assert_integrity_failure(error.value)
-        assert "check" in str(error.value).casefold()
+        _assert_recovery_failure(error.value, database_path)
     finally:
         await engine.dispose()
 
