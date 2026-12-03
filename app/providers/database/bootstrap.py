@@ -26,8 +26,10 @@ from app.core.prompts import DEFAULT_PROMPT_CONTENT
 from app.models.profile import (
     ProfileConfig,
 )
+from app.sqlite_runtime import log_sqlite_runtime
 
 from .client import engine
+from .sqlite import check_sqlite_integrity
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -242,8 +244,11 @@ async def run_once_migration_scripts(session: AsyncSession) -> None:
 
 
 async def create_database_tables() -> None:
+    await check_sqlite_integrity(engine)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
+    if engine.dialect.name == "sqlite":
+        log_sqlite_runtime()
 
 
 async def init_database_schema(session: AsyncSession) -> None:

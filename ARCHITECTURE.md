@@ -35,7 +35,7 @@ Monolight/
 
 ```text
 app/
-├── __init__.py             # 应用包标识
+├── __init__.py             # HTTPS 证书与 SQLite 运行库的轻量进程初始化
 ├── static/
 │   └── dashboard/           # 随发布包分发并由 FastAPI 托管的 Vue 生产构建产物
 ├── adapters/               # 外部对话与消息平台适配
@@ -43,6 +43,7 @@ app/
 ├── core/                   # 应用服务、领域能力与通用组件
 ├── models/                 # 持久化模型
 ├── providers/              # 数据库、模型和外部服务封装
+├── sqlite_runtime/         # 随包 SQLite 组件、环境选择与驱动加载
 ├── schemas/                # 接口数据结构
 ├── transformers/           # 外部模型协议转换
 ├── workers/                # 独立后台进程
@@ -50,6 +51,13 @@ app/
 ├── https_certificates.py   # 网络通信安全凭证与根证书加载
 ├── tasks.py                # 临时文件、用户文件、数据库历史日志与磁盘日志的清理任务
 └── warning_filters.py      # 运行时告警过滤
+```
+
+```text
+app/sqlite_runtime/
+├── __init__.py             # 组件校验加载与子进程配置
+├── platforms.py            # 系统架构和 libc 匹配
+└── components/             # Windows/Linux 离线原生组件、校验清单及许可
 ```
 
 ### 应用入口与 Worker
@@ -770,6 +778,7 @@ app/providers/
 │   ├── __init__.py         # 数据库能力导出
 │   ├── bootstrap.py        # 数据库建表、初始数据与迁移调度
 │   ├── client.py           # 异步数据库会话与取消时的事务收尾
+│   ├── sqlite.py           # SQLite 连接配置、实际版本校验与启动完整性检查
 │   └── time.py             # 数据库时间能力
 ├── embedding/
 │   ├── __init__.py         # 嵌入能力导出

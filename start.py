@@ -25,6 +25,7 @@ from app.core.notifications.config import NotificationConfig, load_notification_
 from app.core.notifications.protocol import NotificationProtocolError
 from app.core.paths import DASHBOARD_INDEX_PATH
 from app.core.system_secrets import initialize_system_secrets
+from app.sqlite_runtime import build_sqlite_environment
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8000
@@ -351,7 +352,7 @@ def _restore_signal_handlers(previous_handlers: dict[int, signal.Handlers]) -> N
 def run() -> int:
     config = load_start_config()
     validate_dashboard_assets()
-    child_environment = os.environ.copy()
+    child_environment = build_sqlite_environment(os.environ)
     run_system_initialization(child_environment)
     notification_config = load_notification_config()
     process_options = _subprocess_options()

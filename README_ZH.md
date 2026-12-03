@@ -54,6 +54,14 @@ MonoLight **把提出操作的 AI 和评估风险的 AI 分开**。配置审计�
 - **Python**：3.13 及以上
 - **模型要求**：因为要多轮调用工具、整理记忆和安全审计，需使用支持原生工具调用（Tool Calling）且上下文窗口 **32K 以上**（推荐 64K 以上）的模型，不建议用极小上下文的模型。
 
+#### 推荐系统
+
+| 系统范围 | 架构 | 系统库 |
+| --- | --- | --- |
+| Windows 10 22H2 / Windows 11 24H2 及以上 | x64 | — |
+| Ubuntu 22.04/24.04、Debian 12/13、Rocky Linux/AlmaLinux 9/10 | x86_64 / ARM64 | glibc >= 2.28 |
+| Alpine 3.22 及以上 | x86_64 / ARM64 | musl >= 1.2 |
+
 #### Linux 系统检查
 
 文件搜索依赖的预编译包在 **x86_64 / ARM64** 上要求 **glibc 2.28 及以上**，或 **musl 1.2 及以上**（如 Alpine）。Ubuntu 20.04/22.04/24.04、Debian 10+、Rocky Linux / AlmaLinux 8+、Alpine 3.13+ 满足这项系统库要求。

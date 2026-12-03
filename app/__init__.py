@@ -1,3 +1,5 @@
 from app.https_certificates import initialize_https_certificates
+from app.sqlite_runtime import initialize_sqlite_runtime
 
 initialize_https_certificates()
+initialize_sqlite_runtime()

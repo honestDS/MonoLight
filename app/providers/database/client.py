@@ -5,7 +5,6 @@ from collections.abc import Awaitable
 from typing import Any
 
 from dotenv import load_dotenv
-from sqlalchemy import event
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -14,6 +13,8 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.paths import SQLITE_DB_PATH, TEST_SESSION_DB_PATH, ensure_data_dirs
+
+from .sqlite import configure_sqlite_engine
 
 load_dotenv()
 
@@ -69,18 +70,7 @@ if DATABASE_URL.startswith("sqlite+"):
 engine = create_async_engine(DATABASE_URL, **_engine_kwargs)
 
 
-if DATABASE_URL.startswith("sqlite+"):
-
-    @event.listens_for(engine.sync_engine, "connect")
-    def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
-        cursor = dbapi_connection.cursor()
-        try:
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
-            cursor.execute("PRAGMA foreign_keys=ON")
-        finally:
-            cursor.close()
+configure_sqlite_engine(engine)
 
 
 AsyncSessionLocal = async_sessionmaker(bind=engine, class_=CancellationSafeAsyncSession, expire_on_commit=False)
