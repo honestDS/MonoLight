@@ -163,7 +163,7 @@ class ToolConfig(BaseModel):
     file_send_max_total_size_mb: int = PydanticField(100, ge=1, le=4096, description=f"{SEND_FILE_TO_USER_TOOL_NAME} 单次发送总大小上限（MB）")
     file_send_blocked_extensions: list[str] = PydanticField(default_factory=list, description=f"{SEND_FILE_TO_USER_TOOL_NAME} 禁止发送的文件后缀列表，例如 .pem、.key")
     executor_max_workers: int = PydanticField(
-        default_factory=lambda: (os.cpu_count() or 1) * 5,
+        default_factory=lambda: 10,
         ge=1,
         description="工具执行器线程池最大线程数",
     )
