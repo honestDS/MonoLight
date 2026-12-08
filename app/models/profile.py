@@ -165,7 +165,7 @@ class ToolConfig(BaseModel):
     executor_max_workers: int = PydanticField(
         default_factory=lambda: (os.cpu_count() or 1) * 5,
         ge=1,
-        le=100,
+        le=1000,
         description="工具执行器线程池最大线程数",
     )
 
