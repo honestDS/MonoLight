@@ -57,6 +57,7 @@
       <div class="context-usage-details">
         <div class="context-usage-heading" role="status" aria-live="polite">
           <span class="context-usage-details-title">{{ $t('chat.context_summary_usage') }}</span>
+          <HelpTooltip :content="$t('chat.context_summary_usage_hint')" popper-class="context-summary-help-popper" />
           <template v-if="hasContextSummaryProgress">
             <strong class="context-usage-value">
               {{ formatPercent(contextSummaryProgress.ratio) }}
@@ -100,6 +101,7 @@
     >
       <div class="context-usage-heading">
         <span>{{ $t('chat.context_summary_usage') }}</span>
+        <HelpTooltip :content="$t('chat.context_summary_usage_hint')" popper-class="context-summary-help-popper" />
         <strong v-if="hasContextSummaryProgress" class="context-usage-value">
           {{ formatPercent(contextSummaryProgress.ratio) }}
         </strong>
@@ -149,6 +151,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DataAnalysis } from '@element-plus/icons-vue'
+import HelpTooltip from './HelpTooltip.vue'
 
 import {
   formatTokenCount,

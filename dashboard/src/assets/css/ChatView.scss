@@ -192,6 +192,16 @@
   overflow-wrap: anywhere;
 }
 
+.context-summary-help-popper.el-popper.is-dark {
+  background: rgba(48, 49, 51, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+
+  .el-popper__arrow::before {
+    background: rgba(48, 49, 51, 0.88);
+  }
+}
+
 .context-usage-value {
   color: var(--color-text-main);
   font-weight: 650;
