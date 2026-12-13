@@ -10,15 +10,11 @@ const props = defineProps({
     type: String,
     default: '',
   },
-  popperClass: {
-    type: String,
-    default: '',
-  },
 })
 </script>
 
 <template>
-  <el-tooltip placement="top" effect="dark" :show-after="200" :popper-class="props.popperClass">
+  <el-tooltip placement="top" effect="dark" :show-after="200">
     <template #content>
       <div class="help-tooltip__content">
         <slot>{{ props.content }}</slot>
