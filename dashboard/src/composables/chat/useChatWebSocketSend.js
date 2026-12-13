@@ -29,7 +29,6 @@ export function useChatWebSocketSend({
   setTransportMode,
   transportNotifier,
   httpSend,
-  api,
   translate
 }) {
   const wsSend = async (textParam = null, attachmentsParam = null, existingMsgId = null) => {
@@ -80,6 +79,7 @@ export function useChatWebSocketSend({
     )
     const showToolCalls = currentSessionShowToolCalls.value
     const showReasoning = currentSessionShowReasoning.value
+    const enableMarkdown = enableMarkdownDefault.value
     const goalMode = currentSessionGoalMode.value
     const maxTurns = currentSessionMaxTurns.value
     const isCurrentRequestSession = () => (
@@ -111,7 +111,7 @@ export function useChatWebSocketSend({
         selectNewSession({
           session_id: newSessionId,
           title: translate('chat.default_title'),
-          enable_markdown: enableMarkdownDefault.value,
+          enable_markdown: enableMarkdown,
           show_tool_calls: showToolCalls,
           show_reasoning: showReasoning,
           goal_mode: goalMode,
@@ -119,11 +119,6 @@ export function useChatWebSocketSend({
           profile_override_id: newProfileOverrideId,
           source: 'ws'
         })
-        
-        // 同步新建会话的 Markdown 设置
-        if (enableMarkdownDefault.value) {
-          api.updateSessionSetting(newSessionId, { enable_markdown: true }).catch(() => {})
-        }
         
         // 2. 收到 ID 后立即调用标题生成
         sessionManager.updateSessionTitle(newSessionId, text)
@@ -161,6 +156,7 @@ export function useChatWebSocketSend({
             profileOverrideId: newProfileOverrideId,
             showToolCalls,
             showReasoning,
+            enableMarkdown,
             goalMode,
             maxTurns,
             historyMessageId,

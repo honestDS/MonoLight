@@ -11,6 +11,7 @@ from app.core.i18n import t
 from app.core.session_reply_queue.manager import session_reply_queue_manager
 from app.models.message import Message, MessageRole, MessageType
 from app.models.profile import Profile
+from app.models.session import ChatSession
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
 from tests.integration.chat.test_chat_websocket_permissions import (
@@ -939,3 +940,102 @@ async def test_websocket_cancelled_failed_resume_does_not_revive_pending_wakeup(
         await chat_api._cancel_websocket_stream_task(state)
 
     assert runtime.notifier._queues == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_settings", "expected_settings"),
+    [
+        pytest.param(
+            {},
+            {
+                "goal_mode": False,
+                "max_turns": 11,
+                "stream_llm_request": True,
+                "enable_markdown": False,
+                "show_tool_calls": False,
+                "show_reasoning": False,
+            },
+            id="inherits-default-profile-settings",
+        ),
+        pytest.param(
+            {
+                "goal_mode": True,
+                "max_turns": 7,
+                "enable_markdown": True,
+                "show_tool_calls": True,
+                "show_reasoning": True,
+            },
+            {
+                "goal_mode": True,
+                "max_turns": 7,
+                "stream_llm_request": True,
+                "enable_markdown": True,
+                "show_tool_calls": True,
+                "show_reasoning": True,
+            },
+            id="request-settings-override-profile",
+        ),
+    ],
+)
+async def test_websocket_first_message_creates_session_from_default_profile_settings(
+    websocket_runtime: _Runtime,
+    request_settings: dict[str, Any],
+    expected_settings: dict[str, Any],
+) -> None:
+    runtime = websocket_runtime
+    async with runtime.factory() as db:
+        profile = await db.get(Profile, runtime.owner_profile_id)
+        assert profile is not None
+        assert profile.is_default
+        profile.configs = {
+            "session": {
+                "goal_mode": False,
+                "max_turns": 11,
+                "stream_llm_request": False,
+                "enable_markdown": False,
+                "show_tool_calls": False,
+                "show_reasoning": False,
+            }
+        }
+        db.add(profile)
+        await db.commit()
+
+    request_id = "new-session-profile-settings-request"
+    socket, task = await _open_socket(uid="owner", is_superuser=False)
+    try:
+        await socket.feed(
+            {
+                "message": "create a session with profile defaults",
+                "request_id": request_id,
+                **request_settings,
+            }
+        )
+        session_created = await socket.wait_for(lambda event: event.get("type") == "session_id" and event.get("request_id") == request_id)
+        accepted = await socket.wait_for(lambda event: event.get("type") == "input_accepted" and event.get("request_id") == request_id)
+        session_id = session_created["session_id"]
+        assert accepted["session_id"] == session_id
+        assert accepted["request_id"] == request_id
+        work_id = accepted["work_id"]
+        assert isinstance(work_id, int)
+
+        async with runtime.factory() as db:
+            session = await db.get(ChatSession, session_id)
+            work = await db.get(SessionReplyWorkItem, work_id)
+
+        assert session is not None
+        assert session.profile_id == runtime.owner_profile_id
+        assert session.profile_override_id is None
+        assert session.goal_mode is expected_settings["goal_mode"]
+        assert session.max_turns == expected_settings["max_turns"]
+        assert session.stream_llm_request is expected_settings["stream_llm_request"]
+        assert session.enable_markdown is expected_settings["enable_markdown"]
+        assert session.show_tool_calls is expected_settings["show_tool_calls"]
+        assert session.show_reasoning is expected_settings["show_reasoning"]
+
+        assert work is not None
+        assert work.session_id == session_id
+        assert work.profile_id == runtime.owner_profile_id
+        assert work.execution_state["show_tool_calls"] is expected_settings["show_tool_calls"]
+    finally:
+        await _close_socket(socket, task)

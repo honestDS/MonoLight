@@ -1,5 +1,6 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import { defaultSessionSettings } from '../../constants/index.js'
 import { createSessionAgentSettingUpdater } from './sessionAgentSettings.js'
 import {
   filterProfilesByUid,
@@ -36,6 +37,37 @@ export function useChatViewSettings({ chat, currentUid, api, profileApi, notify,
   const agentSettingSubmitting = ref(false)
   const reasoningSettingSubmitting = ref(false)
   const markdownSettingSubmitting = ref(false)
+
+  watch(
+    [profiles, newSessionProfileOverrideId, currentUid],
+    () => {
+      const userProfiles = filterProfilesByUid(profiles.value, currentUid.value)
+      let profile = null
+
+      const profileOverrideId = newSessionProfileOverrideId.value
+      if (profileOverrideId !== null && profileOverrideId !== undefined) {
+        for (const userProfile of userProfiles) {
+          if (userProfile?.id !== profileOverrideId) continue
+          profile = userProfile
+          break
+        }
+      }
+
+      if (!profile) {
+        for (const userProfile of userProfiles) {
+          if (userProfile?.is_default !== true) continue
+          profile = userProfile
+          break
+        }
+      }
+
+      chat.setNewSessionDefaults({
+        ...defaultSessionSettings(),
+        ...profile?.configs?.session
+      })
+    },
+    { flush: 'sync' }
+  )
 
   const currentSessionEnableMarkdown = computed({
     get() {

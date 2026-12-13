@@ -92,19 +92,21 @@ async def test_context_summary_update_compares_boundary_and_revision_atomically(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("source", "expected_show_tool_calls"),
-    [
-        ("http", True),
-        ("ws", True),
-        ("weixin-openclaw", False),
-        ("future-platform", False),
-    ],
+    "source",
+    ["http", "ws", "weixin-openclaw", "future-platform"],
 )
-async def test_upsert_profile_sets_tool_call_visibility_by_source(
+@pytest.mark.parametrize("show_tool_calls", [None, False])
+async def test_upsert_profile_preserves_profile_tool_call_visibility(
     db_session: AsyncSession,
     source: str,
-    expected_show_tool_calls: bool,
+    show_tool_calls: bool | None,
 ):
+    if show_tool_calls is False:
+        profile = await db_session.get(Profile, 1)
+        assert profile is not None
+        profile.configs = {"session": {"show_tool_calls": False}}
+        await db_session.flush()
+
     session = await session_crud.upsert_profile(
         db_session,
         session_id=f"session-{source}",
@@ -113,6 +115,7 @@ async def test_upsert_profile_sets_tool_call_visibility_by_source(
         source=source,
     )
 
+    expected_show_tool_calls = show_tool_calls if show_tool_calls is not None else True
     assert session.show_tool_calls is expected_show_tool_calls
 
 
@@ -125,7 +128,8 @@ async def test_upsert_profile_preserves_existing_external_tool_call_visibility(d
         profile_id=1,
         source="future-platform",
     )
-    session.show_tool_calls = True
+    assert session.show_tool_calls is True
+    session.show_tool_calls = False
     await db_session.flush()
 
     updated_session = await session_crud.upsert_profile(
@@ -136,7 +140,7 @@ async def test_upsert_profile_preserves_existing_external_tool_call_visibility(d
         source="future-platform",
     )
 
-    assert updated_session.show_tool_calls is True
+    assert updated_session.show_tool_calls is False
     assert updated_session.profile_id == 2
 
 

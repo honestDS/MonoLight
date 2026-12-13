@@ -52,6 +52,7 @@ export const sendHttpNonStream = async ({
   attachments,
   requestId,
   profileOverrideId,
+  enableMarkdown,
   showToolCalls,
   showReasoning,
   goalMode,
@@ -66,11 +67,14 @@ export const sendHttpNonStream = async ({
   if (profileOverrideId !== null && profileOverrideId !== undefined) {
     payload.profile_override_id = profileOverrideId
   }
-  if (!sessionId && showToolCalls === false) {
-    payload.show_tool_calls = false
+  if (!sessionId && typeof enableMarkdown === 'boolean') {
+    payload.enable_markdown = enableMarkdown
   }
-  if (!sessionId && showReasoning === false) {
-    payload.show_reasoning = false
+  if (!sessionId && typeof showToolCalls === 'boolean') {
+    payload.show_tool_calls = showToolCalls
+  }
+  if (!sessionId && typeof showReasoning === 'boolean') {
+    payload.show_reasoning = showReasoning
   }
   if (!sessionId && goalMode !== undefined) {
     payload.goal_mode = goalMode
@@ -529,7 +533,7 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
     ...options
   })
 
-  const wsSend = async ({ message, sessionId, attachments, requestId, profileOverrideId, showToolCalls, showReasoning, goalMode, maxTurns, historyMessageId = 0, callbacks = {} }) => {
+  const wsSend = async ({ message, sessionId, attachments, requestId, profileOverrideId, enableMarkdown, showToolCalls, showReasoning, goalMode, maxTurns, historyMessageId = 0, callbacks = {} }) => {
     if (transportMode.value !== 'ws') return false
     const operationGeneration = transportGeneration
     const token = getToken()
@@ -583,11 +587,14 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
     if (profileOverrideId !== null && profileOverrideId !== undefined) {
       wsData.profile_override_id = profileOverrideId
     }
-    if (!sessionId && showToolCalls === false) {
-      wsData.show_tool_calls = false
+    if (!sessionId && typeof enableMarkdown === 'boolean') {
+      wsData.enable_markdown = enableMarkdown
     }
-    if (!sessionId && showReasoning === false) {
-      wsData.show_reasoning = false
+    if (!sessionId && typeof showToolCalls === 'boolean') {
+      wsData.show_tool_calls = showToolCalls
+    }
+    if (!sessionId && typeof showReasoning === 'boolean') {
+      wsData.show_reasoning = showReasoning
     }
     if (!sessionId && goalMode !== undefined) {
       wsData.goal_mode = goalMode

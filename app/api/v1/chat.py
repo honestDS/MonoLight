@@ -19,8 +19,6 @@ from app.adapters.chat_web import _response_has_background_tasks, web_chat_adapt
 from app.core.channel.router import select_channel
 from app.core.confirmation.lifecycle import stop_interactive_reply
 from app.core.constants import (
-    DEFAULT_SESSION_GOAL_MODE,
-    DEFAULT_SESSION_MAX_TURNS,
     ERR_BACKGROUND_TASK_NOT_FOUND,
     ERR_CHAT_MESSAGE_OR_ATTACHMENTS_REQUIRED,
     ERR_CHAT_REQUEST_ID_REQUIRED,
@@ -73,7 +71,6 @@ from app.core.provider_usage import ProviderUsageSource
 from app.core.security import get_current_user
 from app.core.session.cleanup import delete_session_data
 from app.core.session.notifier import session_notifier
-from app.core.session.source import default_show_tool_calls_for_source
 from app.core.session.subagent_board import get_session_subagent_detail, list_session_subagents
 from app.core.session_reply_queue.manager import (
     build_input_accepted_event,
@@ -94,7 +91,7 @@ from app.models.message import (
     MessageResponse,
     MessageRole,
 )
-from app.models.profile import ProfileConfig
+from app.models.profile import ProfileConfig, SessionDefaultsConfig
 from app.models.session import ChatSession
 from app.providers.database import AsyncSessionLocal, ensure_sqlite_outer_transaction, get_db
 from app.schemas.response import (
@@ -127,17 +124,18 @@ async def _create_new_web_session_with_profile_override(
     profile_override_id: int | None,
     show_tool_calls: bool | None = None,
     show_reasoning: bool | None = None,
-    goal_mode: bool = DEFAULT_SESSION_GOAL_MODE,
-    max_turns: int = DEFAULT_SESSION_MAX_TURNS,
+    enable_markdown: bool | None = None,
+    goal_mode: bool | None = None,
+    max_turns: int | None = None,
     force_create: bool = False,
 ) -> None:
-    if not force_create and profile_override_id is None and show_tool_calls is None and show_reasoning is None:
+    if not force_create and profile_override_id is None and show_tool_calls is None and show_reasoning is None and enable_markdown is None and goal_mode is None and max_turns is None:
         return
 
     existing_session = await session_crud.get_by_session_id(db, session_id)
+    if existing_session and existing_session.uid != uid:
+        raise ForbiddenException(ERR_SESSION_NO_PERMISSION)
     if existing_session:
-        if existing_session.uid != uid:
-            raise ForbiddenException(ERR_SESSION_NO_PERMISSION)
         return
 
     profile = None
@@ -147,17 +145,34 @@ async def _create_new_web_session_with_profile_override(
             profile_id=profile_override_id,
             uid=uid,
         )
+    else:
+        profile = await resolve_profile_for_session(db, uid=uid, session_id=session_id)
+
+    if profile is None:
+        profile_session_defaults = SessionDefaultsConfig()
+    else:
+        profile_session_defaults = ProfileConfig.model_validate(profile.configs).session
+
+    session_settings = profile_session_defaults.model_dump()
+    for setting_name, setting_value in (
+        ("goal_mode", goal_mode),
+        ("max_turns", max_turns),
+        ("show_tool_calls", show_tool_calls),
+        ("show_reasoning", show_reasoning),
+        ("enable_markdown", enable_markdown),
+    ):
+        if setting_value is not None:
+            session_settings[setting_name] = setting_value
+    session_settings["stream_llm_request"] = source == "ws"
+
     db.add(
         ChatSession(
             session_id=session_id,
             uid=uid,
-            profile_override_id=profile.id if profile else None,
+            profile_override_id=profile.id if profile_override_id is not None else None,
             source=source,
             reply_target_source=source,
-            show_tool_calls=show_tool_calls if show_tool_calls is not None else default_show_tool_calls_for_source(source),
-            show_reasoning=show_reasoning if show_reasoning is not None else True,
-            goal_mode=goal_mode,
-            max_turns=max_turns,
+            **session_settings,
         )
     )
     await db.commit()
@@ -179,8 +194,9 @@ class NewSessionProfileSetting(BaseModel):
     profile_override_id: int | None = Field(default=None, gt=0)
     show_tool_calls: bool | None = None
     show_reasoning: bool | None = None
-    goal_mode: StrictBool = DEFAULT_SESSION_GOAL_MODE
-    max_turns: StrictInt = Field(default=DEFAULT_SESSION_MAX_TURNS, ge=1, le=SESSION_MAX_TURNS_UPPER_BOUND)
+    goal_mode: StrictBool = Field(default=None)
+    max_turns: StrictInt = Field(default=None, ge=1, le=SESSION_MAX_TURNS_UPPER_BOUND)
+    enable_markdown: StrictBool | None = None
 
 
 async def _cancel_websocket_stream_task(state: _WebSocketChatState) -> None:
@@ -309,6 +325,7 @@ async def chat_completions(
             profile_override_id=request.profile_override_id,
             show_tool_calls=request.show_tool_calls,
             show_reasoning=request.show_reasoning,
+            enable_markdown=request.enable_markdown,
             goal_mode=request.goal_mode,
             max_turns=request.max_turns,
             force_create=True,
@@ -1124,15 +1141,17 @@ async def chat_websocket(
                     session_id = old_session_id
                 else:
                     try:
-                        profile_setting = NewSessionProfileSetting.model_validate(
-                            {
-                                "profile_override_id": profile_override_id,
-                                "show_tool_calls": data.get("show_tool_calls"),
-                                "show_reasoning": data.get("show_reasoning"),
-                                "goal_mode": data.get("goal_mode", DEFAULT_SESSION_GOAL_MODE),
-                                "max_turns": data.get("max_turns", DEFAULT_SESSION_MAX_TURNS),
-                            }
-                        )
+                        profile_setting_data = {
+                            "profile_override_id": profile_override_id,
+                            "show_tool_calls": data.get("show_tool_calls"),
+                            "show_reasoning": data.get("show_reasoning"),
+                            "enable_markdown": data.get("enable_markdown"),
+                        }
+                        if "goal_mode" in data:
+                            profile_setting_data["goal_mode"] = data.get("goal_mode")
+                        if "max_turns" in data:
+                            profile_setting_data["max_turns"] = data.get("max_turns")
+                        profile_setting = NewSessionProfileSetting.model_validate(profile_setting_data)
                     except ValidationError as exc:
                         await websocket.send_json(
                             {
@@ -1155,6 +1174,7 @@ async def chat_websocket(
                                 profile_override_id=profile_setting.profile_override_id,
                                 show_tool_calls=profile_setting.show_tool_calls,
                                 show_reasoning=profile_setting.show_reasoning,
+                                enable_markdown=profile_setting.enable_markdown,
                                 goal_mode=profile_setting.goal_mode,
                                 max_turns=profile_setting.max_turns,
                                 force_create=True,

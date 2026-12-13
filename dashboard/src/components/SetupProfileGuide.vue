@@ -55,6 +55,8 @@
                 </div>
               </el-form-item>
             </div>
+
+            <ProfileSessionSettings :settings="form.configs.session" />
           </section>
 
           <section v-else-if="activeSection === 1" class="setup-profile-guide__section">
@@ -255,6 +257,7 @@
 import { computed, ref, toRefs } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { SUPPORT_LOCALES } from '@/i18n'
+import ProfileSessionSettings from '@/components/ProfileSessionSettings.vue'
 
 const props = defineProps({
   activeSection: {

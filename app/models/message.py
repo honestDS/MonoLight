@@ -19,8 +19,6 @@ from sqlmodel import (
 )
 
 from app.core.constants import (
-    DEFAULT_SESSION_GOAL_MODE,
-    DEFAULT_SESSION_MAX_TURNS,
     SESSION_MAX_TURNS_UPPER_BOUND,
     TOOL_CALL_PLACEHOLDER,
 )
@@ -322,5 +320,6 @@ class ChatCompletionRequest(BaseModel):
     profile_override_id: int | None = PyField(default=None, gt=0)
     show_tool_calls: bool | None = None
     show_reasoning: bool | None = None
-    goal_mode: StrictBool = DEFAULT_SESSION_GOAL_MODE
-    max_turns: StrictInt = PyField(default=DEFAULT_SESSION_MAX_TURNS, ge=1, le=SESSION_MAX_TURNS_UPPER_BOUND)
+    goal_mode: StrictBool = PyField(default=None)
+    max_turns: StrictInt = PyField(default=None, ge=1, le=SESSION_MAX_TURNS_UPPER_BOUND)
+    enable_markdown: StrictBool | None = None

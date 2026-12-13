@@ -26,7 +26,8 @@ Monolight/
 ├── main.py                 # Web 应用入口
 ├── start.py                # Web、通知中心与后台进程启动协调
 ├── pytest.ini              # Pytest 配置
-├── requirements.txt        # 后端依赖
+├── requirements.txt        # 后端运行依赖
+├── requirements-dev.txt    # 后端开发与测试依赖（含运行依赖）
 └── ruff.toml               # Ruff 配置
 ```
 

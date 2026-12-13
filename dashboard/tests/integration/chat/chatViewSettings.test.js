@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { defaultSessionSettings } from '../../../src/constants/index.js'
 import { createSessionAgentSettingUpdater } from '../../../src/composables/chat/sessionAgentSettings.js'
 import {
   filterProfilesByUid,
@@ -38,6 +39,8 @@ const settingsSource = stripImports(readFileSync(
 const settingsContext = vm.createContext({
   computed,
   ref,
+  watch,
+  defaultSessionSettings,
   createSessionAgentSettingUpdater,
   filterProfilesByUid,
   resolveProfileOwnerUid,
@@ -113,6 +116,7 @@ const createFixture = ({
   const transportModeChangeBlockedRef = ref(transportModeChangeBlocked)
 
   const updateRequests = []
+  const newSessionDefaultsRequests = []
   const profileListRequests = []
   const reloadCalls = []
   const modeCalls = []
@@ -183,7 +187,8 @@ const createFixture = ({
     modeSettingSubmitting: modeSettingSubmittingRef,
     transportModeChangeBlocked: transportModeChangeBlockedRef,
     reloadCurrentSessionHistory,
-    setTransportMode
+    setTransportMode,
+    setNewSessionDefaults: settings => newSessionDefaultsRequests.push({ ...settings })
   }
 
   return {
@@ -193,6 +198,7 @@ const createFixture = ({
     sessions: sessionsRef,
     isCurrentSessionReadOnly,
     updateRequests,
+    newSessionDefaultsRequests,
     profileListRequests,
     reloadCalls,
     modeCalls,
@@ -218,6 +224,55 @@ const createSettings = fixture => useChatViewSettings({
   profileApi: fixture.profileApi,
   notify: fixture.notify,
   translate: fixture.translate
+})
+
+test('applies profile session defaults to new sessions as independent snapshots', () => {
+  const fixture = createFixture()
+  const settings = createSettings(fixture)
+  const defaultProfileSettings = { enable_markdown: false, show_tool_calls: false }
+  const selectedProfileSettings = { goal_mode: false, max_turns: 9 }
+  const otherUserProfileSettings = { show_reasoning: false }
+
+  settings.profiles.value = [
+    {
+      id: 11,
+      uid: 'user-a',
+      is_default: true,
+      configs: { session: defaultProfileSettings }
+    },
+    {
+      id: 12,
+      uid: 'user-a',
+      is_default: false,
+      configs: { session: selectedProfileSettings }
+    },
+    {
+      id: 21,
+      uid: 'other-user',
+      is_default: true,
+      configs: { session: otherUserProfileSettings }
+    }
+  ]
+
+  assert.deepEqual(fixture.newSessionDefaultsRequests, [
+    { ...defaultSessionSettings(), ...defaultProfileSettings }
+  ])
+
+  fixture.chat.newSessionProfileOverrideId.value = 12
+  assert.deepEqual(fixture.newSessionDefaultsRequests[1], {
+    ...defaultSessionSettings(),
+    ...selectedProfileSettings
+  })
+  assert.notStrictEqual(
+    fixture.newSessionDefaultsRequests[0],
+    fixture.newSessionDefaultsRequests[1]
+  )
+
+  fixture.currentUid.value = 'other-user'
+  assert.deepEqual(fixture.newSessionDefaultsRequests[2], {
+    ...defaultSessionSettings(),
+    ...otherUserProfileSettings
+  })
 })
 
 test('updates defaults without a session and never sends a session setting request', async () => {

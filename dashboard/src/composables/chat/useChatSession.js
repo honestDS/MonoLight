@@ -1,6 +1,7 @@
 // 聊天会话管理 composable，聚合状态、会话、通信与消息处理
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { defaultSessionSettings } from '../../constants/index.js'
 import { useChatState } from './useChatState'
 import { useChatDrafts } from './useChatDrafts.js'
 import { useSessionManager } from './useSessionManager'
@@ -47,8 +48,9 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
   const sessionManager = useSessionManager()
   let sessionScopeActive = true
 
+  const newSessionDefaults = ref(defaultSessionSettings())
   const attachments = ref([])
-  const enableMarkdownDefault = ref(false)
+  const enableMarkdownDefault = ref(newSessionDefaults.value.enable_markdown)
   const showToolCallsDefault = ref(true)
   const showReasoningDefault = ref(true)
   const newSessionProfileOverrideId = ref(null)
@@ -122,6 +124,18 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     isCurrentSessionReadOnly
   })
   const transport = useChatTransport()
+  const _resetNewSessionSettings = () => {
+    enableMarkdownDefault.value = newSessionDefaults.value.enable_markdown
+    showToolCallsDefault.value = newSessionDefaults.value.show_tool_calls
+    showReasoningDefault.value = newSessionDefaults.value.show_reasoning
+    goalModeDefault.value = newSessionDefaults.value.goal_mode
+    maxTurnsDefault.value = newSessionDefaults.value.max_turns
+    transport.setTransportMode(newSessionDefaults.value.stream_llm_request ? 'ws' : 'http')
+  }
+  const setNewSessionDefaults = settings => {
+    newSessionDefaults.value = { ...settings }
+    if (!sessionManager.currentSessionId.value) _resetNewSessionSettings()
+  }
   const messageProcessor = useMessageProcessor()
 
   const transportNotifier = createTransportNotifier({
@@ -455,17 +469,13 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     contextSummaryTracker.clearAllContextSummaryWorks(contextSummaryWorkKeys.value, contextSummaryRequestKeys)
     chatState.messages.value = workLifecycleTracker.resetWorkLifecycle(chatState.messages.value)
     initialHistoryLoaded.value = true
-    transport.setTransportMode('ws')
     sessionManager.createNewSession(transport.disconnectWebSocket)
     refreshSessionLoadingState()
     messageProcessor.resetStreamState()
     chatState.clearMessages()
     chatDrafts.restoreSession()
     newSessionProfileOverrideId.value = null
-    showToolCallsDefault.value = true
-    showReasoningDefault.value = true
-    goalModeDefault.value = true
-    maxTurnsDefault.value = 5
+    _resetNewSessionSettings()
     chatState.loading.value = false
   }
 
@@ -546,6 +556,7 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     handleDeleteSession,
     selectSession,
     createNewSession,
+    setNewSessionDefaults,
     reloadCurrentSessionHistory: history.reloadCurrentSessionHistory,
 
     // 方法 - 发送

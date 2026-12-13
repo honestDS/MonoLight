@@ -1,7 +1,6 @@
 """Profile 配置模型：含渠道管理的 Profile"""
 
 import copy
-import os
 from typing import (
     Any,
     Literal,
@@ -32,6 +31,8 @@ from app.core.constants import (
     AUDIT_DEFAULT_DEPTH,
     AUDIT_MAX_DEPTH,
     DEFAULT_IMAGE_COMPRESSION_THRESHOLD_KB,
+    DEFAULT_SESSION_GOAL_MODE,
+    DEFAULT_SESSION_MAX_TURNS,
     ERR_MEMORY_ORGANIZATION_MODEL_CONFIG_INVALID,
     ERR_PROFILE_AUDIT_REPORT_LANGUAGE_UNSUPPORTED,
     ERR_PROFILE_CHAT_HISTORY_CANDIDATE_K_TOO_SMALL,
@@ -44,6 +45,7 @@ from app.core.constants import (
     MANAGE_SCHEDULED_TASKS_TOOL_NAME,
     READ_MULTIMODAL_FILE_TOOL_NAME,
     SEND_FILE_TO_USER_TOOL_NAME,
+    SESSION_MAX_TURNS_UPPER_BOUND,
     SHELL_TOOL_NAME,
     WEB_TOOL_NAME,
 )
@@ -179,6 +181,15 @@ class OtherConfig(BaseModel):
     context_summary_max_concurrency: StrictInt = PydanticField(4, ge=1, le=20, description="单次上下文压缩允许同时发送的模型请求上限，设为 1 时逐片处理")
 
 
+class SessionDefaultsConfig(BaseModel):
+    goal_mode: StrictBool = DEFAULT_SESSION_GOAL_MODE
+    max_turns: StrictInt = PydanticField(DEFAULT_SESSION_MAX_TURNS, ge=1, le=SESSION_MAX_TURNS_UPPER_BOUND)
+    stream_llm_request: StrictBool = True
+    enable_markdown: StrictBool = True
+    show_tool_calls: StrictBool = True
+    show_reasoning: StrictBool = True
+
+
 class ChatHistoryRecallConfig(BaseModel):
     """聊天记录召回参数配置。"""
 
@@ -271,6 +282,7 @@ class ProfileConfig(BaseModel):
     security: SecurityConfig
     tool: ToolConfig
     other: OtherConfig
+    session: SessionDefaultsConfig = PydanticField(default_factory=SessionDefaultsConfig)
     memory: LongTermMemoryConfig = PydanticField(default_factory=LongTermMemoryConfig)
 
     @model_validator(mode="before")
@@ -315,6 +327,14 @@ class ProfileConfig(BaseModel):
                 "executor_max_workers",
             ],
             "other": ["context_summary_threshold_percent", "context_summary_max_concurrency"],
+            "session": [
+                "goal_mode",
+                "max_turns",
+                "stream_llm_request",
+                "enable_markdown",
+                "show_tool_calls",
+                "show_reasoning",
+            ],
             "memory": [
                 "enabled",
                 "precheck_enabled",
@@ -452,6 +472,14 @@ PROFILE_EXAMPLE = {
         "other": {
             "context_summary_threshold_percent": 90,
             "context_summary_max_concurrency": 4,
+        },
+        "session": {
+            "goal_mode": True,
+            "max_turns": 5,
+            "stream_llm_request": True,
+            "enable_markdown": True,
+            "show_tool_calls": True,
+            "show_reasoning": True,
         },
         "memory": {
             "enabled": False,

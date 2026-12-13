@@ -156,6 +156,15 @@
           <span class="read-only-notice-text">{{ $t('chat.external_session_read_only') }}</span>
         </div>
 
+        <div
+          v-if="newSessionSettingsPending && !profilesLoading"
+          class="read-only-notice"
+          role="alert"
+        >
+          <span class="read-only-notice-text">{{ $t('chat.load_profiles_failed') }}</span>
+          <el-button text type="primary" @click="settings.loadProfiles()">{{ $t('common.refresh') }}</el-button>
+        </div>
+
         <div class="input-wrapper">
           <ChatRequestMetadata
             v-if="sessionEngaged"
@@ -269,7 +278,7 @@
                       class="more-option-upload-hidden"
                     />
 
-                    <div class="more-options-groups">
+                    <div v-if="!newSessionSettingsPending" class="more-options-groups">
                       <fieldset class="more-options-group">
                         <legend class="more-options-group-title">{{ $t('chat.more_options_conversation_settings') }}</legend>
 
@@ -404,12 +413,12 @@
                   <el-button
                     :type="showStopReply ? 'danger' : 'primary'"
                     @click="showStopReply ? stopReply() : send()"
-                    :loading="showStopReply ? isStopping : (isCurrentSessionReadOnly && guidanceSubmitting)"
-                    :disabled="showStopReply ? (isStopping || !currentSessionId) : (isCurrentSessionReadOnly ? guidanceSubmitting || agentSettingSubmitting || !inputMsg.trim() : modeSettingSubmitting || agentSettingSubmitting || (!inputMsg.trim() && attachments.length === 0))"
+                    :loading="showStopReply ? isStopping : ((newSessionSettingsPending && profilesLoading) || (isCurrentSessionReadOnly && guidanceSubmitting))"
+                    :disabled="showStopReply ? (isStopping || !currentSessionId) : (newSessionSettingsPending || (isCurrentSessionReadOnly ? guidanceSubmitting || agentSettingSubmitting || !inputMsg.trim() : modeSettingSubmitting || agentSettingSubmitting || (!inputMsg.trim() && attachments.length === 0)))"
                     :class="{ 'is-stop-reply': showStopReply }"
                     :title="actionButtonLabel"
                     :aria-label="actionButtonLabel"
-                    :aria-busy="isStopping || (isCurrentSessionReadOnly && guidanceSubmitting)"
+                    :aria-busy="isStopping || (newSessionSettingsPending && profilesLoading) || (isCurrentSessionReadOnly && guidanceSubmitting)"
                     class="action-btn"
                     circle
                   >
@@ -432,7 +441,7 @@
 </template>
 
 <script setup>
-import { ref, inject } from 'vue'
+import { ref, inject, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ChatLineSquare, Delete, InfoFilled, Plus, Refresh, UploadFilled, ArrowDown } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -561,13 +570,14 @@ const {
   formatSessionSource
 } = settings
 
+const newSessionSettingsPending = computed(() => !currentSessionId.value && (profilesLoading.value || !currentUid.value))
+
 const {
   uploadTriggerRef,
   openUploadPicker,
   guidanceSubmitting,
   showStopReply,
   actionButtonLabel,
-  send,
   handleAuditDecision,
   uploadFileList,
   handleUpload,
@@ -583,6 +593,11 @@ const {
   handleCreateNewSession,
   handleWelcomeExitTransitionEnd
 } = navigation
+
+const send = () => {
+  if (newSessionSettingsPending.value) return
+  return composer.send()
+}
 </script>
 
 <style lang="scss">

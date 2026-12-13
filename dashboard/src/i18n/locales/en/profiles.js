@@ -29,6 +29,7 @@ export default {
   delete_impact_confirm: 'Delete Profile',
   edit_profile: 'Edit Profile',
   base_settings: 'Basic Settings',
+  session_defaults_hint: 'Used for new conversations. Message platform settings take priority, and existing conversations keep their own settings.',
   memory_settings: 'Memory Settings',
   model_settings: 'Model Settings',
   knowledge_base_settings: 'Knowledge Base',

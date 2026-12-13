@@ -258,7 +258,7 @@ async def test_web_session_lifecycle_creates_with_profile_updates_settings_and_e
         assert persisted.profile_override_id == primary_profile.id
         assert persisted.show_tool_calls is False
         assert persisted.show_reasoning is False
-        assert persisted.enable_markdown is False
+        assert persisted.enable_markdown is True
 
         updated = await client.post(
             "/api/v1/chat/sessions/setting",
@@ -332,7 +332,7 @@ async def test_web_session_lifecycle_creates_with_profile_updates_settings_and_e
 
 
 @pytest.mark.asyncio
-async def test_http_new_session_defaults_goal_mode_and_max_turns_independent_of_profile(
+async def test_http_new_session_uses_profile_goal_mode_and_max_turns_defaults(
     chat_session_database: AsyncSession,
 ) -> None:
     primary_profile, _alternate_profile, _other_profile = await _seed_profiles(chat_session_database)
@@ -744,11 +744,11 @@ async def test_max_turns_upper_bound_persists_across_session_settings(
         pytest.param("ws", None, True, True, id="ws-none"),
         pytest.param("ws", False, True, False, id="ws-false"),
         pytest.param("ws", True, True, True, id="ws-true"),
-        pytest.param("weixin-openclaw", None, False, False, id="weixin-openclaw-none"),
-        pytest.param("weixin-openclaw", False, False, False, id="weixin-openclaw-false"),
+        pytest.param("weixin-openclaw", None, True, False, id="weixin-openclaw-none"),
+        pytest.param("weixin-openclaw", False, True, False, id="weixin-openclaw-false"),
         pytest.param("weixin-openclaw", True, True, True, id="weixin-openclaw-true"),
-        pytest.param("other-message-platform", None, False, False, id="other-message-platform-none"),
-        pytest.param("other-message-platform", False, False, False, id="other-message-platform-false"),
+        pytest.param("other-message-platform", None, True, False, id="other-message-platform-none"),
+        pytest.param("other-message-platform", False, True, False, id="other-message-platform-false"),
         pytest.param("other-message-platform", True, True, True, id="other-message-platform-true"),
     ],
 )

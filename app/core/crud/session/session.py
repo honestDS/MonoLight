@@ -8,7 +8,6 @@ from app.core.crud.base import CRUDBase
 from app.core.crud.message_platform.platform import message_platform_crud
 from app.core.crud.profile.profile import profile_crud
 from app.core.crud.session.reply_stream_event import context_summary_running_expression
-from app.core.session.source import default_show_tool_calls_for_source
 from app.core.utils.request_token_baseline import (
     MAIN_DIALOGUE_REQUEST_PURPOSE,
     build_session_cache_metrics,
@@ -20,7 +19,7 @@ from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus
 from app.models.context_summary_stage import ContextSummaryFragment, ContextSummaryStage
 from app.models.message import Message
 from app.models.message_platform import MessagePlatform
-from app.models.profile import Profile
+from app.models.profile import Profile, ProfileConfig
 from app.models.session import ChatSession
 from app.models.session_event import SessionEvent
 from app.models.session_reply_work_item import SESSION_REPLY_ACTIVE_STATUSES, SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
@@ -697,13 +696,16 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
             session.reply_target_source = session.source
             db.add(session)
         else:
+            session_settings = ProfileConfig.model_validate(profile.configs).session.model_dump()
+            if source in {"http", "ws"}:
+                session_settings["stream_llm_request"] = stream_requested if stream_requested is not None else source == "ws"
             session = ChatSession(
                 session_id=session_id,
                 uid=uid,
                 profile_id=profile_id,
                 source=source,
                 reply_target_source=source,
-                show_tool_calls=default_show_tool_calls_for_source(source, stream_requested=stream_requested),
+                **session_settings,
             )
             db.add(session)
         await db.flush()

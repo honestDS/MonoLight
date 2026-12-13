@@ -757,7 +757,7 @@ test('builds audit candidates from the complete request snapshot', async t => {
   ])
 })
 
-test('loads the setup profile guide prompt, saves edits, and reloads them', async t => {
+test('loads and saves setup profile guide defaults and prompt edits across reloads', async t => {
   const harness = createHarness(t)
   const { module, profileApi, promptApi } = harness
   const profileId = 47
@@ -766,6 +766,7 @@ test('loads the setup profile guide prompt, saves edits, and reloads them', asyn
   const editedPromptContent = ' \n  edited prompt text\nwith preserved spacing  \n'
   const profileUpdates = []
   const promptUpdates = []
+  let storedConfigs = normalize(defaultProfileConfigs())
   let storedPrompt = {
     id: promptId,
     name: 'default',
@@ -779,15 +780,16 @@ test('loads the setup profile guide prompt, saves edits, and reloads them', asyn
         items: [{
           id: profileId,
           prompt_id: promptId,
-          configs: normalize(defaultProfileConfigs()),
+          configs: normalize(storedConfigs),
         }],
         meta: { tool_options: [] },
       },
     },
   })
   profileApi.update = async (id, payload) => {
-    profileUpdates.push({ id, payload })
-    return { data: { data: { configs: payload.configs } } }
+    profileUpdates.push({ id, payload: normalize(payload) })
+    storedConfigs = normalize(payload.configs)
+    return { data: { data: { configs: normalize(storedConfigs) } } }
   }
   promptApi.list = async () => ({
     data: { data: { items: [{ ...storedPrompt }] } },
@@ -804,13 +806,33 @@ test('loads the setup profile guide prompt, saves edits, and reloads them', asyn
   assert.equal(module.profileGuideForm.prompt.id, promptId)
   assert.equal(module.profileGuideForm.prompt.content, defaultPromptContent)
   assert.equal(module.profileGuideStep.value, 0)
+  assert.deepEqual(normalize(module.profileGuideForm.configs.session), {
+    goal_mode: true,
+    max_turns: 5,
+    stream_llm_request: true,
+    enable_markdown: true,
+    show_tool_calls: true,
+    show_reasoning: true,
+  })
 
+  const editedSessionSettings = {
+    goal_mode: false,
+    max_turns: 11,
+    stream_llm_request: false,
+    enable_markdown: false,
+    show_tool_calls: false,
+    show_reasoning: false,
+  }
+  Object.assign(module.profileGuideForm.configs.session, editedSessionSettings)
   module.profileGuideForm.prompt.content = editedPromptContent
   await module.saveProfileGuideStep()
 
   assert.equal(profileUpdates.length, 1)
   assert.equal(profileUpdates[0].id, profileId)
-  assert.deepEqual(normalize(profileUpdates[0].payload.configs), normalize(defaultProfileConfigs()))
+  const expectedSavedConfigs = normalize(defaultProfileConfigs())
+  expectedSavedConfigs.session = editedSessionSettings
+  assert.deepEqual(normalize(profileUpdates[0].payload.configs), expectedSavedConfigs)
+  assert.deepEqual(normalize(profileUpdates[0].payload.configs.session), editedSessionSettings)
   assert.deepEqual(promptUpdates, [{ id: promptId, payload: { content: editedPromptContent } }])
   assert.equal(module.profileGuideStep.value, 1)
 
@@ -819,4 +841,5 @@ test('loads the setup profile guide prompt, saves edits, and reloads them', asyn
   assert.equal(module.profileGuideReady.value, true)
   assert.equal(module.profileGuideForm.prompt.id, promptId)
   assert.equal(module.profileGuideForm.prompt.content, editedPromptContent)
+  assert.deepEqual(normalize(module.profileGuideForm.configs.session), editedSessionSettings)
 })

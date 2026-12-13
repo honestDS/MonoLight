@@ -9,7 +9,10 @@ import {
 } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createSessionAgentSettingUpdater } from '../../../src/composables/chat/sessionAgentSettings.js'
-import { SESSION_MAX_TURNS_UPPER_BOUND } from '../../../src/constants/index.js'
+import {
+  defaultSessionSettings,
+  SESSION_MAX_TURNS_UPPER_BOUND
+} from '../../../src/constants/index.js'
 import enChat from '../../../src/i18n/locales/en/chat.js'
 import {
   filterProfilesByUid,
@@ -218,6 +221,7 @@ const createHarness = async (t, options = {}) => {
     send: async () => {},
     stopReply: () => {},
     setTransportMode: async mode => { chat.transportMode.value = mode },
+    setNewSessionDefaults: () => {},
     disconnectWebSocket: () => {},
     handleScroll: () => {},
     enqueueMessage: () => {}
@@ -279,6 +283,7 @@ const createHarness = async (t, options = {}) => {
     HelpTooltip: {},
     useChatSession: () => chat,
     SESSION_TASKS_KEY: Symbol('session-tasks'),
+    defaultSessionSettings,
     createSessionAgentSettingUpdater,
     fileApi: { upload: async () => ({ data: {} }) },
     chatApi,

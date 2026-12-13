@@ -25,7 +25,6 @@ export function useChatHttpSend({
   applyNonStreamSessionEvents,
   finishRequestLifecycle,
   workLifecycleTracker,
-  api,
   notify,
   translate
 }) {
@@ -72,6 +71,7 @@ export function useChatHttpSend({
     nextTick(() => chatState.scrollToBottom())
 
     const requestSessionId = sessionManager.currentSessionId.value
+    const enableMarkdown = enableMarkdownDefault.value
     const newProfileOverrideId = getNewSessionProfileOverrideId(
       requestSessionId,
       newSessionProfileOverrideId.value
@@ -86,14 +86,15 @@ export function useChatHttpSend({
       currentSessionShowToolCalls.value,
       currentSessionShowReasoning.value,
       currentSessionGoalMode.value,
-      currentSessionMaxTurns.value
+      currentSessionMaxTurns.value,
+      enableMarkdown
     )
   }
 
   /**
    * 实际执行 HTTP 请求（支持自动二次请求）
    */
-  const performHttpSend = async (text, attachmentsToSent = [], userMsgId = null, requestSessionId = null, requestId = null, profileOverrideId = null, showToolCalls = true, showReasoning = true, goalMode = true, maxTurns = 5) => {
+  const performHttpSend = async (text, attachmentsToSent = [], userMsgId = null, requestSessionId = null, requestId = null, profileOverrideId = null, showToolCalls = true, showReasoning = true, goalMode = true, maxTurns = 5, enableMarkdown = true) => {
     if (requestSessionId) {
       ensureIncrementalHistoryCursor(requestSessionId)
       if (
@@ -119,7 +120,8 @@ export function useChatHttpSend({
           showToolCalls,
           showReasoning,
           goalMode,
-          maxTurns
+          maxTurns,
+          enableMarkdown
         })
       )
 
@@ -134,7 +136,7 @@ export function useChatHttpSend({
         selectNewSession({
           session_id: newId,
           title: t('chat.default_title'),
-          enable_markdown: enableMarkdownDefault.value,
+          enable_markdown: enableMarkdown,
           show_tool_calls: showToolCalls,
           show_reasoning: showReasoning,
           goal_mode: goalMode,
@@ -143,16 +145,11 @@ export function useChatHttpSend({
           source: 'http'
         })
 
-        // 同步新建会话的 Markdown 设置
-        if (enableMarkdownDefault.value) {
-          api.updateSessionSetting(newId, { enable_markdown: true }).catch(() => {})
-        }
-
         // 2. 收到 ID 后立即调用标题生成
         sessionManager.updateSessionTitle(newId, text)
 
         // 3. 自动发起第二次真实请求
-        return performHttpSend(text, attachmentsToSent, userMsgId, newId, requestId, profileOverrideId, showToolCalls, showReasoning, goalMode, maxTurns)
+        return performHttpSend(text, attachmentsToSent, userMsgId, newId, requestId, profileOverrideId, showToolCalls, showReasoning, goalMode, maxTurns, enableMarkdown)
       }
 
       if (requestSessionId !== sessionManager.currentSessionId.value) return

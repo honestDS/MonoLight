@@ -544,6 +544,158 @@ async def test_message_platform_defaults_do_not_overwrite_existing_and_legacy_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "platform_stream_mode",
+    [
+        pytest.param(True, id="platform-stream"),
+        pytest.param(False, id="platform-non-stream"),
+        pytest.param(None, id="profile-stream-fallback"),
+    ],
+)
+async def test_message_platform_profile_session_defaults_are_applied_once(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_stream_mode: bool | None,
+) -> None:
+    _patch_external_dependencies(monkeypatch)
+    async with database_factory(wal=True, foreign_keys=True) as factory:
+        data = await _seed_platform_data(
+            factory,
+            stream_llm_request=platform_stream_mode if platform_stream_mode is not None else True,
+            session_settings={
+                "goal_mode": True,
+                "max_turns": 5,
+                "enable_markdown": False,
+            },
+        )
+        profile_defaults = {
+            "goal_mode": False,
+            "max_turns": 11,
+            "stream_llm_request": True,
+            "enable_markdown": True,
+            "show_tool_calls": False,
+            "show_reasoning": True,
+        }
+        expected_settings = {
+            "goal_mode": True,
+            "max_turns": 5,
+            "stream_llm_request": platform_stream_mode if platform_stream_mode is not None else True,
+            "enable_markdown": False,
+            "show_tool_calls": False,
+            "show_reasoning": True,
+        }
+
+        async with factory() as db:
+            profile = await db.get(Profile, data["primary_profile_id"])
+            platform = await db.get(MessagePlatform, data["platform_id"])
+            assert profile is not None
+            assert platform is not None
+            profile.configs = {**(profile.configs or {}), "session": profile_defaults}
+            platform_config = dict(platform.config or {})
+            if platform_stream_mode is None:
+                platform_config.pop("stream_llm_request", None)
+            platform.config = platform_config
+            await db.commit()
+
+        _patch_runtime_database(monkeypatch, factory)
+        adapter = object.__new__(WeixinOpenClawAdapter)
+
+        async with factory() as db:
+            first = await adapter.chat(
+                db,
+                "first",
+                UID,
+                SESSION_ID,
+                message_platform_id=data["platform_id"],
+            )
+            assert first.text == ""
+            assert first.files == []
+
+        async with factory() as db:
+            session = await db.get(ChatSession, SESSION_ID)
+            assert session is not None
+            assert {
+                "goal_mode": session.goal_mode,
+                "max_turns": session.max_turns,
+                "stream_llm_request": session.stream_llm_request,
+                "enable_markdown": session.enable_markdown,
+                "show_tool_calls": session.show_tool_calls,
+                "show_reasoning": session.show_reasoning,
+            } == expected_settings
+
+            messages = (await db.execute(select(Message).where(Message.session_id == SESSION_ID).order_by(Message.id))).scalars().all()
+            assert len(messages) == 1
+            assert messages[0].id is not None
+            assert messages[0].role == MessageRole.USER
+            assert messages[0].type == MessageType.TEXT
+            assert messages[0].content == "first"
+
+            works = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.session_id == SESSION_ID).order_by(SessionReplyWorkItem.id))).scalars().all()
+            assert len(works) == 1
+            assert works[0].id is not None
+            assert works[0].status == SessionReplyWorkStatus.READY_FOR_LLM
+
+        updated_profile_defaults = {
+            "goal_mode": True,
+            "max_turns": 2,
+            "stream_llm_request": False,
+            "enable_markdown": False,
+            "show_tool_calls": True,
+            "show_reasoning": False,
+        }
+        async with factory() as db:
+            profile = await db.get(Profile, data["primary_profile_id"])
+            platform = await db.get(MessagePlatform, data["platform_id"])
+            assert profile is not None
+            assert platform is not None
+            profile.configs = {**(profile.configs or {}), "session": updated_profile_defaults}
+            platform.config = {
+                **(platform.config or {}),
+                "stream_llm_request": not expected_settings["stream_llm_request"],
+                "session_settings": {
+                    "goal_mode": False,
+                    "max_turns": 8,
+                    "enable_markdown": True,
+                    "show_tool_calls": True,
+                    "show_reasoning": False,
+                },
+            }
+            await db.commit()
+
+        async with factory() as db:
+            second = await adapter.chat(
+                db,
+                "second",
+                UID,
+                SESSION_ID,
+                message_platform_id=data["platform_id"],
+            )
+            assert second.text == ""
+            assert second.files == []
+
+        async with factory() as db:
+            session = await db.get(ChatSession, SESSION_ID)
+            assert session is not None
+            assert {
+                "goal_mode": session.goal_mode,
+                "max_turns": session.max_turns,
+                "stream_llm_request": session.stream_llm_request,
+                "enable_markdown": session.enable_markdown,
+                "show_tool_calls": session.show_tool_calls,
+                "show_reasoning": session.show_reasoning,
+            } == expected_settings
+
+            messages = (await db.execute(select(Message).where(Message.session_id == SESSION_ID).order_by(Message.id))).scalars().all()
+            assert len(messages) == 2
+            assert [message.content for message in messages] == ["first", "second"]
+            assert all(message.role == MessageRole.USER for message in messages)
+
+            works = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.session_id == SESSION_ID).order_by(SessionReplyWorkItem.id))).scalars().all()
+            assert len(works) == 2
+            assert all(work.status == SessionReplyWorkStatus.READY_FOR_LLM for work in works)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("upstream_stream", [False, True], ids=["upstream-non-stream", "upstream-stream"])
 async def test_chat_session_settings_survive_next_external_message_without_affecting_sibling(
     database_factory,

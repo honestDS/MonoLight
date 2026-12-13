@@ -767,3 +767,97 @@ test('ordinary profile editor preserves context summary concurrency defaults and
     assert.equal(harness.module.form.configs.tool.image_compression_threshold_kb, 1536)
   }
 })
+
+test('session create defaults are saved and isolated when reopening the form', async t => {
+  const harness = await createHarness(t, { superuser: true })
+  const defaultSession = {
+    goal_mode: true,
+    max_turns: 5,
+    stream_llm_request: true,
+    enable_markdown: true,
+    show_tool_calls: true,
+    show_reasoning: true,
+  }
+
+  harness.module.showDialog('create')
+  await flush()
+  assert.equal(harness.module.memorySettingsReady.value, true)
+  assert.deepEqual(normalize(harness.module.form.configs.session), defaultSession)
+
+  harness.module.form.name = 'custom session defaults profile'
+  harness.module.form.configs.session.goal_mode = false
+  harness.module.form.configs.session.max_turns = 11
+  harness.module.form.configs.session.stream_llm_request = false
+  harness.module.form.configs.session.enable_markdown = false
+  harness.module.form.configs.session.show_tool_calls = false
+  harness.module.form.configs.session.show_reasoning = false
+  await harness.module.submitForm()
+  await flush()
+
+  assert.equal(harness.api.creates.length, 1)
+  const firstPayload = harness.api.creates[0]
+  const firstPayloadSnapshot = normalize(firstPayload)
+  assert.deepEqual(normalize(firstPayload.configs.session), {
+    goal_mode: false,
+    max_turns: 11,
+    stream_llm_request: false,
+    enable_markdown: false,
+    show_tool_calls: false,
+    show_reasoning: false,
+  })
+
+  harness.module.showDialog('create')
+  await flush()
+  assert.equal(harness.module.memorySettingsReady.value, true)
+  assert.deepEqual(normalize(harness.module.form.configs.session), defaultSession)
+  harness.module.form.configs.session.goal_mode = false
+  harness.module.form.configs.session.max_turns = 1
+  assert.deepEqual(normalize(firstPayload), firstPayloadSnapshot)
+})
+
+test('editing session settings preserves other config groups and the source row', async t => {
+  const harness = await createHarness(t, { superuser: true })
+  const configs = defaultProfileConfigs()
+  configs.channel.chat_channel.chat_timeout = 37
+  configs.security.audit_depth = 4
+  configs.tool.file_send_max_count = 6
+  configs.other.context_summary_threshold_percent = 70
+  configs.memory.precheck_enabled = false
+  configs.session.goal_mode = false
+  configs.session.max_turns = 11
+  const row = {
+    id: 131,
+    uid: 'user-a',
+    name: 'custom session settings profile',
+    prompt_id: null,
+    knowledge_base_ids: [],
+    configs,
+  }
+  const originalRow = normalize(row)
+
+  harness.module.showDialog('edit', row)
+  await flush()
+  assert.equal(harness.module.memorySettingsReady.value, true)
+  assert.deepEqual(normalize(harness.module.form.configs.session), normalize(row.configs.session))
+
+  harness.module.form.configs.session.goal_mode = true
+  harness.module.form.configs.session.max_turns = 6
+  await harness.module.submitForm()
+  await flush()
+
+  assert.equal(harness.api.updates.length, 1)
+  const update = harness.api.updates[0]
+  assert.equal(update.id, row.id)
+  assert.deepEqual(normalize(update.payload.configs.session), {
+    goal_mode: true,
+    max_turns: 6,
+    stream_llm_request: true,
+    enable_markdown: true,
+    show_tool_calls: true,
+    show_reasoning: true,
+  })
+  for (const group of ['channel', 'security', 'tool', 'other', 'memory']) {
+    assert.deepEqual(normalize(update.payload.configs[group]), originalRow.configs[group], group)
+  }
+  assert.deepEqual(normalize(row), originalRow)
+})

@@ -44,7 +44,7 @@ import * as chatTransportRuntime from '../src/composables/chat/chatTransportRunt
 import { useChatState } from '../src/composables/chat/useChatState.js'
 import { CHAT_DRAFT_STORAGE_PREFIX, useChatDrafts } from '../src/composables/chat/useChatDrafts.js'
 import { createSessionTaskController } from '../src/composables/chat/sessionTasks.js'
-import { PAGE_SIZE, SESSION_MAX_TURNS_UPPER_BOUND } from '../src/constants/index.js'
+import { defaultSessionSettings, PAGE_SIZE, SESSION_MAX_TURNS_UPPER_BOUND } from '../src/constants/index.js'
 import { loadUseConfirmDialog } from './confirmDialogHarness.js'
 
 const source = relativePath => readFileSync(new URL(relativePath, import.meta.url), 'utf8')
@@ -676,6 +676,7 @@ export const createHarness = async (t, options = {}) => {
     onScopeDispose,
     ref,
     watch,
+    defaultSessionSettings,
     ElMessage,
     useChatState,
     useChatDrafts: optionsForDrafts => useChatDrafts({
@@ -776,6 +777,7 @@ export const createHarness = async (t, options = {}) => {
     onMounted: callback => mountedCallbacks.push(callback),
     onUnmounted: callback => unmountedCallbacks.push(callback),
     ElMessage,
+    defaultSessionSettings,
     ClickOutside: {},
     ChatLineSquare: {},
     Delete: {},
@@ -832,7 +834,7 @@ export const createHarness = async (t, options = {}) => {
   let module
   scope.run(() => {
     vm.runInContext(
-      `${stripImports(chatViewScript)}\nglobalThis.__module = {\n        chat,\n        handleSelectSession,\n        handleCreateNewSession,\n        handleDeleteSession,\n        send,\n        loadSessions,\n        currentUid,\n        currentSessionId,\n        inputMsg,\n        messages,\n        sessions,\n        isCurrentSessionReadOnly,\n        sessionEngaged,\n        deferredContentSessionId\n      }`,
+      `${stripImports(chatViewScript)}\nglobalThis.__module = {\n        chat,\n        settings,\n        handleSelectSession,\n        handleCreateNewSession,\n        handleDeleteSession,\n        send,\n        loadSessions,\n        currentUid,\n        currentSessionId,\n        inputMsg,\n        messages,\n        sessions,\n        isCurrentSessionReadOnly,\n        sessionEngaged,\n        deferredContentSessionId\n      }`,
       viewContext,
       { filename: 'ChatView.vue?script-setup' }
     )

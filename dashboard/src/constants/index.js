@@ -46,6 +46,15 @@ const defaultChannelConfig = () => ({
   rules: []
 })
 
+export const defaultSessionSettings = () => ({
+  goal_mode: true,
+  max_turns: 5,
+  stream_llm_request: true,
+  enable_markdown: true,
+  show_tool_calls: true,
+  show_reasoning: true
+})
+
 // 默认配置结构（用于 ProfilesView.vue）—— 渠道管理架构
 export const defaultProfileConfigs = (defaults = {}) => ({
   channel: {
@@ -56,6 +65,7 @@ export const defaultProfileConfigs = (defaults = {}) => ({
     rerank_channel: defaultChannelConfig(),
     image_generation_channel: defaultChannelConfig(),
   },
+  session: defaultSessionSettings(),
   security: { audit_channel_id: null, audit_model_id: null, audit_threshold: 5, audit_confirmation_timeout_seconds: 600, audit_report_language: 'zh', audit_depth: 3, protect_system_directories: true },
   tool: {
     tool_timeout: 30,

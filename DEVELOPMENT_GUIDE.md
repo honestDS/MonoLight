@@ -84,7 +84,8 @@ Monolight 是一个基于 **FastAPI** 与 **SQLAlchemy** 的轻量级 AI 转发�
 - 代码变更后必须按业务域分批运行全量测试，确保新增功能与已存在功能无冲突。
 - 所有一次性迁移脚本的测试用例应在测试完成后及时删除，不应提交到git。
 - **后端目录结构**：单元测试存放在 `tests/unit`，集成测试存放在 `tests/integration`。
-- **后端测试框架**：统一使用 `pytest` 与 `pytest-asyncio`。
+- **后端测试框架**：使用 `pytest`、`pytest-asyncio`，并通过 `pytest-xdist` 并行运行。
+- **后端测试运行要求**：在项目虚拟环境中从项目根目录按业务域分批运行后端测试，当前批次结束后再开始下一批。每次调用 `pytest`（包括运行单个用例和失败重跑）都必须显式带 `-n 4`，例如 `python -m pytest -n 4 tests/unit/profiles tests/integration/profiles -q`。
 - **通用测试要求**：
   - 测试必须以对外可观察的业务行为为主要断言，覆盖必要的状态变化、持久化结果、协议输出和错误语义；不得将“某文件/类/函数/常量存在”、源码包含特定文本或内部辅助函数被调用作为功能正确性的主要依据。
   - 单元测试可以隔离真实外部依赖或不确定因素，但不得为贴合当前实现而复制内部调用顺序；在业务契约不变的前提下重构内部实现，测试应继续通过。
@@ -118,7 +119,9 @@ Monolight 是一个基于 **FastAPI** 与 **SQLAlchemy** 的轻量级 AI 转发�
 3. 所有面向用户的提示文本**禁止**在代码中拼装字符串。Agent 必须先读取 `app/core/constants.py`，查找对应的 `ERR_*` 或 `MSG_*` 常量。如果不存在，则必须先在常量库中新增，严禁临时硬编码。
 
 ## 八、 依赖管理
-1. 所有新依赖必须同步至 `requirements.txt`。
+1. 后端运行依赖（包括运行与测试共用的包）写入 `requirements.txt`；仅开发和测试用的包写入 `requirements-dev.txt`，后者通过 `-r requirements.txt` 包含运行依赖。
+   - 在项目虚拟环境中，运行环境执行 `python -m pip install -r requirements.txt`。
+   - 在项目虚拟环境中，开发环境需额外执行 `python -m pip install -r requirements-dev.txt`。
 2. 优先使用异步库，如 `aiohttp` 代替 `requests`。
 
 ## 九、 多语言文案（i18n）

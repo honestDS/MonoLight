@@ -58,7 +58,7 @@ def _task_rows(activity_rows: list[dict]) -> list[dict]:
     return [row for row in activity_rows if row["is_owned"] and (row["is_running"] or row["has_unread_result"])]
 
 
-ACTIVE_WORK_STATUSES = tuple(SESSION_REPLY_ACTIVE_STATUSES)
+ACTIVE_WORK_STATUSES = tuple(sorted(SESSION_REPLY_ACTIVE_STATUSES))
 ACTIVE_WORK_CASES = tuple((work_type, status) for work_type in SessionReplyWorkType for status in ACTIVE_WORK_STATUSES)
 NON_COMPLETING_WORK_STATUSES = (
     SessionReplyWorkStatus.MERGED,

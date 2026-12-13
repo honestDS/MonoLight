@@ -57,6 +57,7 @@
                   </el-col>
                 </el-row>
               </div>
+              <ProfileSessionSettings :settings="form.configs.session" />
             </div>
           </el-tab-pane>
 
@@ -704,6 +705,7 @@
 import { computed, watch } from 'vue'
 import ChannelEditor from './ChannelEditor.vue'
 import HelpTooltip from './HelpTooltip.vue'
+import ProfileSessionSettings from './ProfileSessionSettings.vue'
 
 const props = defineProps({
   activeTab: { type: String, required: true },

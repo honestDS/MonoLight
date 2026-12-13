@@ -29,6 +29,7 @@ export default {
   delete_impact_confirm: '确认删除',
   edit_profile: '编辑配置',
   base_settings: '基础设置',
+  session_defaults_hint: '用于新建对话，消息平台设置优先于此处设置，已有对话保留各自设置。',
   memory_settings: '记忆设置',
   model_settings: '模型设置',
   knowledge_base_settings: '知识库',

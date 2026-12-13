@@ -21,22 +21,13 @@ def test_chat_session_defaults_to_goal_mode_and_max_turns() -> None:
     assert session.max_turns == 5
 
 
-@pytest.mark.parametrize(
-    ("model", "payload"),
-    REQUEST_MODELS[:2],
-)
-def test_new_session_requests_default_to_goal_mode_and_max_turns(model: type, payload: dict[str, object]) -> None:
+@pytest.mark.parametrize(("model", "payload"), REQUEST_MODELS)
+def test_session_requests_leave_omitted_agent_settings_unset(model: type, payload: dict[str, object]) -> None:
     request = model.model_validate(payload)
-
-    assert request.goal_mode is True
-    assert request.max_turns == 5
-
-
-def test_session_setting_request_omits_partial_update_fields_as_none() -> None:
-    request = SessionSettingRequest(session_id="s")
 
     assert request.goal_mode is None
     assert request.max_turns is None
+    assert request.model_dump(exclude_unset=True) == payload
 
 
 @pytest.mark.parametrize("max_turns", [1, 20, 21, 1_000_000, SESSION_MAX_TURNS_UPPER_BOUND])

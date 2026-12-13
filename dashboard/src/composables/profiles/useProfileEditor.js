@@ -190,6 +190,7 @@ export function useProfileEditor({
         if (row.configs.tool) Object.assign(base.tool, row.configs.tool)
         if (row.configs.other) Object.assign(base.other, row.configs.other)
         if (row.configs.memory) Object.assign(base.memory, JSON.parse(JSON.stringify(row.configs.memory)))
+        if (row.configs.session) Object.assign(base.session, JSON.parse(JSON.stringify(row.configs.session)))
       }
       form.configs = base
       memory.initializeMemoryState(base.memory, row.memory_runtime || {})

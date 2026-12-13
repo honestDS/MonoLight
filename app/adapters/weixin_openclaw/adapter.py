@@ -238,7 +238,9 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                     validated_settings = MessagePlatformSessionSettings.model_validate(platform_config["session_settings"])
                     if is_new_session:
                         settings = validated_settings.model_dump(exclude_unset=True)
-                if is_new_session or (session is not None and session.stream_llm_request is None):
+                if is_new_session and isinstance(platform_config, dict) and "stream_llm_request" in platform_config:
+                    settings["stream_llm_request"] = bool(platform_config["stream_llm_request"])
+                elif session is not None and session.stream_llm_request is None:
                     settings["stream_llm_request"] = bool((platform.config or {}).get("stream_llm_request", False))
                 session = await session_crud.upsert_profile(
                     db,
