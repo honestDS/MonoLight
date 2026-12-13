@@ -18,6 +18,7 @@ export default {
   task_summary: '{running} 个进行中，{unread} 个未读',
   context_summarizing: '正在压缩上下文…',
   context_summary_usage: '自动总结阈值',
+  context_summary_usage_hint: '聊天内容变多时，系统为防止遗忘会把较早的对话进行压缩，防止超出模型上下文窗口，方便继续聊天。进度达到阈值时会自动整理；原始聊天记录会保留，不会删除。',
   context_summary_used: '已占用 {percent}',
   context_summary_remaining: '距触发还剩 {percent}',
   context_summary_reached: '已达到总结条件',

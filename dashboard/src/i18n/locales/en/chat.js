@@ -64,6 +64,7 @@ export default {
   context_limit: 'Context limit',
   max_output: 'Max output',
   context_summary_usage: 'Automatic summary threshold',
+  context_summary_usage_hint: 'As the conversation grows, the system condenses earlier messages to help retain important context and stay within the model context window. This makes it easier to continue chatting. The system summarizes automatically when progress reaches the threshold; the original chat history is kept and is not deleted.',
   context_summary_used: '{percent} used',
   context_summary_remaining: '{percent} remaining',
   context_summary_reached: 'Compression threshold reached',

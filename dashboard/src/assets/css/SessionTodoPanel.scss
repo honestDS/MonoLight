@@ -198,16 +198,8 @@
   }
 
   &.is-completed {
-    color: var(--el-text-color-secondary);
-
     .session-todo-status-icon {
       color: var(--el-color-success-dark-2);
-    }
-
-    .session-todo-content {
-      text-decoration: line-through;
-      text-decoration-thickness: 1px;
-      text-decoration-color: var(--el-text-color-secondary);
     }
   }
 }
