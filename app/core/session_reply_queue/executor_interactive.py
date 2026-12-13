@@ -38,6 +38,7 @@ from app.core.session_reply_queue.manager_common import is_scheduled_task_work, 
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
 from app.core.utils.llm_request_params import build_session_cache_key
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.reply_activity import build_reply_activity, resolve_reply_event_phase
 from app.core.utils.request_token_baseline import build_session_cache_metrics
 from app.models.message import InternalMessage, MessageRole, MessageType
 from app.models.provider_usage import ProviderUsageType
@@ -137,6 +138,16 @@ async def _persist_interactive_work_stream_event(
         if not updated:
             await event_db.rollback()
             raise asyncio.CancelledError(t(ERR_SESSION_REPLY_LEASE_LOST))
+        activity_phase = resolve_reply_event_phase(event.get("type"), event.get("phase"))
+        if activity_phase is not None:
+            activity_work = await session_reply_work_item_crud.get(event_db, work_id)
+            persisted_event["reply_activity"] = build_reply_activity(
+                phase=activity_phase,
+                work_id=activity_work.id,
+                work_sequence_no=activity_work.sequence_no,
+                event_sequence_no=stream_state.next_sequence,
+                updated_at=activity_work.updated_at,
+            )
         persisted_event = await _persist_interactive_work_stream_event_metadata(
             event_db,
             stream_state=stream_state,
@@ -730,16 +741,18 @@ async def _dispatch_interactive_work(
     )
     if additional_system_prompt is not None:
         dispatch_kwargs["additional_system_prompt"] = additional_system_prompt
-    context_summary_lifecycle_callback = None
-    if update_session_context:
-        context_summary_lifecycle_callback = partial(
+    publish_session_event = None
+    if not stream_requested and update_session_context:
+        publish_session_event = partial(
             _publish_interactive_work_stream_event,
             stream_state,
         )
+
     if not stream_requested:
         response = await ChatDispatcher.dispatch(
             **dispatch_kwargs,
-            context_summary_lifecycle_callback=context_summary_lifecycle_callback,
+            reply_activity_callback=publish_session_event,
+            context_summary_lifecycle_callback=publish_session_event,
         )
         return await _finalize_interactive_work_response_metadata(
             response,

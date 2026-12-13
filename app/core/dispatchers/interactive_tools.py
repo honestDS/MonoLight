@@ -41,6 +41,7 @@ from app.core.utils.dispatcher.session_todo_snapshot import (
     parse_session_todo_snapshot,
     persist_session_todo_snapshot_on_tool_results,
 )
+from app.core.utils.reply_activity import ReplyPhase
 from app.models.audit import AuditExecutionStatus, AuditRecordStatus
 from app.models.channel import resolve_model_protocol
 from app.models.message import InternalMessage, MessageRole
@@ -572,6 +573,8 @@ async def handle_interactive_tool_round(
     # 在任何工具开始前持久化完整调用意图。恢复时未落库的工具结果会被视为
     # 执行状态未知并交给模型核实，而不会重新执行原工具。
     await _save_execution_checkpoint(state.checkpoint_state, state.messages, state.current_turn)
+
+    await state.notify_phase(ReplyPhase.TOOLS)
 
     parallel_tool_context = _ParallelToolExecutionContext(
         semaphore=asyncio.Semaphore(state.cfg.tool.executor_max_workers),

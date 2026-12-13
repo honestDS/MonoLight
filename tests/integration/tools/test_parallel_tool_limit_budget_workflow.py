@@ -23,6 +23,7 @@ from app.core.dispatchers import background as background_module
 from app.core.dispatchers.background import BackgroundDispatcherMixin
 from app.core.tools.file_tool import FILE_TOOL_SCHEMA
 from app.core.tools.todo import MANAGE_TODO_TOOL_NAME, MANAGE_TODO_TOOL_SCHEMA
+from app.core.utils.reply_activity import create_reply_phase_notifier
 from app.models.message import InternalMessage, InternalResponse, InternalToolCall, Message, MessageRole, MessageType
 from app.models.profile import Profile, ProfileConfig
 from app.models.prompt import PromptLibrary
@@ -171,6 +172,7 @@ def _build_interactive_state(
         dispatcher_mode="non_stream",
         request_metadata_callback=None,
         stream_event_callback=None,
+        notify_phase=create_reply_phase_notifier(None),
         dispatch_logger=None,
         username=UID,
         profile=profile,

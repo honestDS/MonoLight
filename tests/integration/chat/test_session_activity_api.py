@@ -35,6 +35,7 @@ ACTIVITY_FIELDS = {
     "is_reply_running",
     "is_loading",
     "is_context_summarizing",
+    "reply_activity",
 }
 ACTIVITY_EXTENDED_FIELDS = {
     "title",
@@ -60,6 +61,7 @@ def _activity_defaults(*, is_owned: bool, **overrides: object) -> dict[str, obje
     defaults: dict[str, object] = {
         "title": None,
         "is_owned": is_owned,
+        "reply_activity": None,
         "last_read_message_id": None,
         "last_read_at": None,
         "is_running": False,
@@ -870,7 +872,7 @@ async def test_activity_matches_full_list_and_successful_work_remains_recoverabl
 
 
 @pytest.mark.asyncio
-async def test_activity_uses_one_lightweight_select_without_message_or_full_work_read(api_context) -> None:
+async def test_activity_uses_batched_lightweight_selects_without_message_or_full_work_read(api_context) -> None:
     db, _auth_state, client = api_context
     session = _make_session(
         "performance-session",
@@ -879,7 +881,7 @@ async def test_activity_uses_one_lightweight_select_without_message_or_full_work
     )
     db.add(session)
     await db.commit()
-    await _add_work(
+    work = await _add_work(
         db,
         session_id=session.session_id,
         uid=session.uid,
@@ -911,17 +913,37 @@ async def test_activity_uses_one_lightweight_select_without_message_or_full_work
             "source": "http",
             "is_reply_running": True,
             "is_loading": True,
-            **_activity_defaults(is_owned=True, is_running=True),
+            **_activity_defaults(
+                is_owned=True,
+                is_running=True,
+                reply_activity={
+                    "phase": "tools",
+                    "work_id": work.id,
+                    "work_sequence_no": work.sequence_no,
+                    "event_sequence_no": 0,
+                    "revision": work.updated_at.replace(tzinfo=None).isoformat(timespec="microseconds"),
+                },
+            ),
         }
     ]
-    assert len(statements) == 1
-    sql = statements[0].lower()
-    assert re.search(r"\bfrom\s+message\b", sql) is None
-    assert re.search(r"\bjoin\s+message\b", sql) is None
-    assert "content" not in sql
-    assert "llm_request_metadata" not in sql
-    assert "execution_state" not in sql
-    assert "subagent_board_post" not in sql
-    assert "subagent_work" not in sql
-    assert "row_number" not in sql
-    assert " over " not in sql
+    assert len(statements) == 2
+    work_sql, activity_sql = (statement.lower() for statement in statements)
+    for sql in (work_sql, activity_sql):
+        assert re.search(r"\bfrom\s+message\b", sql) is None
+        assert re.search(r"\bjoin\s+message\b", sql) is None
+        assert "content" not in sql
+        assert "llm_request_metadata" not in sql
+        assert "session_reply_work_checkpoint" not in sql
+        assert "subagent_board_post" not in sql
+
+    assert "execution_state" not in work_sql
+    assert "subagent_work" not in work_sql
+    assert "row_number" not in work_sql
+    assert " over " not in work_sql
+    assert (
+        re.search(
+            r"(?:\bselect|,)\s+session_reply_work_item\.execution_state(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*(?:,|\bfrom\b)",
+            activity_sql,
+        )
+        is None
+    )

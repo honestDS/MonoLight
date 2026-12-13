@@ -1,14 +1,26 @@
 from typing import Any
 
-from sqlalchemy import exists, func
+from sqlalchemy import and_, case, exists, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.core.constants import SESSION_REPLY_ACTIVITY_EVENTS, SESSION_REPLY_NON_OUTPUT_EVENTS
+from app.core.utils.reply_activity import build_reply_activity, resolve_reply_event_phase, resolve_reply_work_phase
 from app.models.session import ChatSession
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
+from app.models.subagent import SubagentWork
 from app.providers.database import ensure_sqlite_outer_transaction
+
+
+def _child_work_id(slot: Any) -> int | None:
+    if not isinstance(slot, dict):
+        return None
+    child_work_id = slot.get("child_work_id")
+    if not isinstance(child_work_id, int) or isinstance(child_work_id, bool) or child_work_id <= 0:
+        return None
+    return child_work_id
 
 
 def context_summary_running_expression():
@@ -82,6 +94,156 @@ class CRUDSessionReplyStreamEvent:
         result = await db.execute(select(func.max(SessionReplyStreamEvent.sequence_no)).where(SessionReplyStreamEvent.work_id == work_id))
         return int(result.scalar() or 0)
 
+    async def get_reply_activities_for_sessions(
+        self,
+        db: AsyncSession,
+        *,
+        uid: str,
+        session_ids: list[str],
+        is_admin: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        if not session_ids:
+            return {}
+
+        latest_event_id = (
+            select(SessionReplyStreamEvent.id)
+            .where(
+                SessionReplyStreamEvent.work_id == SessionReplyWorkItem.id,
+                SessionReplyStreamEvent.event["type"].as_string().in_(SESSION_REPLY_ACTIVITY_EVENTS),
+                SessionReplyStreamEvent.event["work_sequence_no"].as_integer() == SessionReplyWorkItem.sequence_no,
+            )
+            .order_by(SessionReplyStreamEvent.sequence_no.desc())
+            .limit(1)
+            .correlate(SessionReplyWorkItem)
+            .scalar_subquery()
+        )
+        work_status_rank = case(
+            (SessionReplyWorkItem.status == SessionReplyWorkStatus.RUNNING, 0),
+            (SessionReplyWorkItem.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK, 1),
+            (SessionReplyWorkItem.status == SessionReplyWorkStatus.READY_FOR_LLM, 2),
+            else_=3,
+        )
+        statement = (
+            select(
+                SessionReplyWorkItem.id.label("work_id"),
+                func.max(SessionReplyWorkItem.updated_at).over(partition_by=SessionReplyWorkItem.session_id).label("revision_at"),
+                func.row_number()
+                .over(
+                    partition_by=SessionReplyWorkItem.session_id,
+                    order_by=(work_status_rank, SessionReplyWorkItem.sequence_no.desc()),
+                )
+                .label("session_rank"),
+            )
+            .select_from(SessionReplyWorkItem)
+            .join(
+                ChatSession,
+                and_(
+                    ChatSession.session_id == SessionReplyWorkItem.session_id,
+                    ChatSession.uid == SessionReplyWorkItem.uid,
+                ),
+            )
+            .where(
+                ChatSession.session_id.in_(session_ids),
+                SessionReplyWorkItem.subagent_id.is_(None),
+                SessionReplyWorkItem.work_type.in_(
+                    (
+                        SessionReplyWorkType.FOREGROUND_REPLY,
+                        SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION,
+                    )
+                ),
+                func.coalesce(SessionReplyWorkItem.execution_state["work_category"].as_string(), "foreground") == "foreground",
+            )
+        )
+        if not is_admin:
+            statement = statement.where(ChatSession.uid == uid)
+
+        ranked_works = statement.subquery()
+        result = await db.execute(
+            select(
+                SessionReplyWorkItem.session_id.label("session_id"),
+                SessionReplyWorkItem.id.label("work_id"),
+                SessionReplyWorkItem.sequence_no.label("work_sequence_no"),
+                SessionReplyWorkItem.status.label("status"),
+                SessionReplyWorkItem.work_type.label("work_type"),
+                SessionReplyWorkItem.execution_state["pending_tools"].label("pending_tools"),
+                SessionReplyWorkItem.execution_state["terminal_watch_waits"].label("terminal_watch_waits"),
+                SessionReplyWorkItem.execution_state["child_work_waits"].label("child_work_waits"),
+                SessionReplyStreamEvent.sequence_no.label("event_sequence_no"),
+                SessionReplyStreamEvent.event["type"].as_string().label("event_type"),
+                SessionReplyStreamEvent.event["phase"].as_string().label("event_phase"),
+                ranked_works.c.revision_at,
+            )
+            .select_from(ranked_works)
+            .join(SessionReplyWorkItem, SessionReplyWorkItem.id == ranked_works.c.work_id)
+            .outerjoin(SessionReplyStreamEvent, SessionReplyStreamEvent.id == latest_event_id)
+            .where(ranked_works.c.session_rank == 1)
+        )
+        rows = result.mappings().all()
+
+        child_work_ids: set[int] = set()
+        for row in rows:
+            if row["status"] != SessionReplyWorkStatus.WAITING_EXTERNAL_WORK:
+                continue
+            child_work_waits = row["child_work_waits"]
+            if not isinstance(child_work_waits, list) or not child_work_waits:
+                continue
+            for slot in child_work_waits:
+                child_work_id = _child_work_id(slot)
+                if child_work_id is None:
+                    continue
+                child_work_ids.add(child_work_id)
+
+        waiting_confirmation_ids: set[int] = set()
+        if child_work_ids:
+            child_result = await db.execute(
+                select(SubagentWork.child_work_id).where(
+                    SubagentWork.child_work_id.in_(child_work_ids),
+                    SubagentWork.waiting_confirmation.is_(True),
+                )
+            )
+            waiting_confirmation_ids = set(child_result.scalars().all())
+
+        activities: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            status = row["status"]
+            work_type = row["work_type"]
+            pending_tools = row["pending_tools"]
+            terminal_watch_waits = row["terminal_watch_waits"]
+            child_work_waits = row["child_work_waits"]
+            if not isinstance(pending_tools, list):
+                pending_tools = []
+            if not isinstance(terminal_watch_waits, list):
+                terminal_watch_waits = []
+            if not isinstance(child_work_waits, list):
+                child_work_waits = []
+
+            has_other_backend_wait = bool(pending_tools) or bool(terminal_watch_waits)
+            has_child_waits = bool(child_work_waits)
+            all_children_waiting_confirmation = has_child_waits
+            for slot in child_work_waits:
+                if _child_work_id(slot) not in waiting_confirmation_ids:
+                    all_children_waiting_confirmation = False
+                    break
+
+            event_phase = resolve_reply_event_phase(row["event_type"], row["event_phase"])
+            phase = resolve_reply_work_phase(
+                status=status,
+                work_type=work_type,
+                event_phase=event_phase,
+                has_other_backend_wait=has_other_backend_wait,
+                has_child_waits=has_child_waits,
+                all_children_waiting_confirmation=all_children_waiting_confirmation,
+            )
+
+            activities[row["session_id"]] = build_reply_activity(
+                phase=phase,
+                work_id=row["work_id"],
+                work_sequence_no=row["work_sequence_no"],
+                event_sequence_no=row["event_sequence_no"] or 0,
+                updated_at=row["revision_at"],
+            )
+        return activities
+
     async def get_latest_resume_boundary_sequence(self, db: AsyncSession, *, work_id: int, history_message_id: int) -> int:
         result = await db.execute(
             select(func.max(SessionReplyStreamEvent.sequence_no)).where(
@@ -109,7 +271,7 @@ class CRUDSessionReplyStreamEvent:
             select(SessionReplyStreamEvent.id)
             .where(
                 SessionReplyStreamEvent.work_id == work_id,
-                func.coalesce(SessionReplyStreamEvent.event["type"].as_string(), "") != "work_suspended",
+                func.coalesce(SessionReplyStreamEvent.event["type"].as_string(), "").not_in(SESSION_REPLY_NON_OUTPUT_EVENTS),
             )
             .limit(1)
         )

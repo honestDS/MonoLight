@@ -417,7 +417,7 @@ app/core/session_reply_queue/
 ├── executor_audit.py       # 审计执行绑定、未知终态与文件快照校验
 ├── executor_common.py      # 工作身份、去重键与响应事件辅助
 ├── executor_confirmed.py   # 已确认工具执行与原工作上下文继承
-├── executor_interactive.py # 交互回复执行、主/独立工作隔离与检查点/流事件持久化
+├── executor_interactive.py # 交互回复执行、主对话与独立工作隔离、检查点持久化，阶段快照随回复流事件保存
 ├── executor_lifecycle.py   # 工作执行、失败、重试、租约生命周期与复核静默等待协调
 ├── executor_metadata.py    # 请求用量记录、跨工作汇总与主对话信息隔离
 ├── executor_replies.py     # 前台回复与冻结上下文的后台续接
@@ -536,7 +536,7 @@ app/core/crud/
 │   ├── event.py                # 会话事件数据访问
 │   ├── external_work.py        # 外部异步操作关联数据访问
 │   ├── todo.py                 # 会话 Todo 计划数据访问
-│   ├── reply_stream_event.py   # 回复流事件数据访问
+│   ├── reply_stream_event.py   # 回复流事件数据访问与工作阶段查询
 │   ├── reply_work_item.py      # 回复工作认领、父子任务分类、队列序号与并发限制、检查点/恢复状态持久化及复核排序、依赖记录保留
 │   └── terminal_watch.py       # 终端观察通知数据访问
 ├── system/
@@ -563,8 +563,8 @@ app/core/dispatchers/
 ├── interactive.py          # 交互式对话分发兼容导出入口
 ├── interactive_generation.py # 单轮模型生成与流输出
 ├── interactive_helpers.py  # 交互式分发辅助
-├── interactive_runtime.py  # 交互式代理循环协调
-├── interactive_state.py    # 分发运行状态构建
+├── interactive_runtime.py  # 交互式代理循环协调、按回复绑定阶段通知并声明运行阶段
+├── interactive_state.py    # 构建交互运行状态，持有当前回复的阶段通知方法
 ├── interactive_tools.py    # 工具轮次执行与审计状态持久化
 ├── memory/                 # 长期记忆召回组件
 │   ├── __init__.py         # 记忆召回公开导出
@@ -699,6 +699,7 @@ app/core/utils/
 ├── llm_request_params.py   # 内部任务模型请求参数策略
 ├── llm_request_policy.py   # 模型请求大小限制与超限拦截策略
 ├── operation_directories.py # 操作目录白名单与共享技能目录保护
+├── reply_activity.py       # 回复阶段定义、按回复绑定的统一通知、阶段判定与版本快照构造
 ├── request_token_baseline.py # 请求用量识别、累计用量与缓存统计
 ├── scheduled_time.py       # 间隔、Cron 与时区校验及执行时间计算
 ├── session.py              # 会话辅助
@@ -896,7 +897,7 @@ dashboard/src/components/
 ├── ChannelEditor.vue            # 渠道配置与模型条目编辑
 ├── ChannelFormDialog.vue        # 渠道新增与编辑弹窗
 ├── ChannelModelEntry.vue        # 模型能力、协议与请求参数编辑
-├── ChatMessageList.vue          # 消息、工具结果与请求用量展示
+├── ChatMessageList.vue          # 消息、工具结果、请求用量与顶部运行阶段提示展示
 ├── ChatRequestMetadata.vue      # 主对话用量与上下文压缩状态展示
 ├── CollapsibleMessageText.vue    # 长消息折叠展示
 ├── ConfirmDialogContent.vue      # 确认弹窗正文
@@ -944,7 +945,7 @@ dashboard/src/composables/
 │   ├── reasoningTracker.js       # 流式推理文本追加与完成处理
 │   ├── replyControl.js           # 回复停止与在途提交协调
 │   ├── requestUsagePresentation.js # 按上下文版本区分当前用量与可参考的上次用量
-│   ├── sessionActivity.js        # 会话活跃时间与顺序维护
+│   ├── sessionActivity.js        # 维护会话活跃时间和排序，按会话合并查询结果与实时阶段通知
 │   ├── sessionAgentSettings.js   # 目标模式与轮次设置
 │   ├── sessionListLoading.js     # 会话列表工作状态轮询
 │   ├── sessionTasks.js           # 会话任务列表与状态协调
@@ -964,7 +965,7 @@ dashboard/src/composables/
 │   ├── useChatMessageFiles.js    # 消息文件下载与预览
 │   ├── useChatMessagePresentation.js # 消息渲染、工具分组与用量展示
 │   ├── useChatSession.js         # 聊天会话与回复流程装配
-│   ├── useChatSessionEvents.js   # 会话通知、总结状态、用量与工作事件处理
+│   ├── useChatSessionEvents.js   # 会话通知、总结状态、用量、工作事件与回复阶段事件处理
 │   ├── useChatState.js           # 聊天响应式状态
 │   ├── useChatStreamResume.js    # 当前会话流恢复
 │   ├── useChatTransport.js       # 聊天传输方式封装

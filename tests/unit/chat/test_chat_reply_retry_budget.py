@@ -368,7 +368,9 @@ async def test_stream_retry_refreshes_max_tokens_instruction_for_new_channel(mon
     assert persisted_environment_prompts[-1] == (1, _build_runtime_snapshot(256))
     assert model_requests[1]["max_tokens"] == 256
     assert saved_created_at == [datetime(2026, 7, 21, 6, 1, tzinfo=UTC)]
-    assert [event["type"] for event in events] == [
+    reply_activity_events = [event for event in events if event["type"] == "reply_activity"]
+    assert [event["phase"] for event in reply_activity_events] == ["thinking"]
+    assert [event["type"] for event in events if event["type"] != "reply_activity"] == [
         "task_start",
         "llm_request_metadata",
         "agent_loop_start",

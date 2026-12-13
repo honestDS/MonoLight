@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dispatchers.interactive import dispatch_interactive
 from app.core.utils.context_summary.common import ContextSummaryWorkValidityChecker
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
+from app.core.utils.reply_activity import ReplyActivityCallback
 from app.models.message import InternalMessage, MessageType
 
 __all__ = [
@@ -31,6 +32,7 @@ class NonStreamDispatcherMixin:
         final_message_dedupe_key: str | None = None,
         persisted_profile_id: int | None = None,
         stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        reply_activity_callback: ReplyActivityCallback | None = None,
         context_summary_lifecycle_callback: Callable[[dict[str, object]], Awaitable[None]] | None = None,
         additional_user_messages_fetcher: Callable[[], Awaitable[UserInputBatch | list[InternalMessage] | None]] | None = None,
         execution_resume_state: dict[str, Any] | None = None,
@@ -64,6 +66,7 @@ class NonStreamDispatcherMixin:
             final_message_dedupe_key=final_message_dedupe_key,
             persisted_profile_id=persisted_profile_id,
             stream_event_callback=stream_event_callback,
+            reply_activity_callback=reply_activity_callback,
             context_summary_lifecycle_callback=context_summary_lifecycle_callback,
             additional_user_messages_fetcher=additional_user_messages_fetcher,
             execution_resume_state=execution_resume_state,

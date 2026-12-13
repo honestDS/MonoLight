@@ -335,6 +335,9 @@ async def test_streamed_pending_audit_bundle_is_superseded_when_batch_arrives_du
     assert cancelled_checkpoint["current_turn"] == 0
     assert cancelled_checkpoint["context_summary_fixed_upper_message_id"] == 60
     assert tool_calls == []
+    reply_activity_events = [event for event in events if event["type"] == "reply_activity"]
+    assert [event["phase"] for event in reply_activity_events] == ["thinking", "thinking"]
+    events = [event for event in events if event["type"] != "reply_activity"]
     assert [event["type"] for event in events] == [
         "task_start",
         "llm_request_metadata",

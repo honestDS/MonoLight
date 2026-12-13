@@ -692,6 +692,7 @@ export const createHarness = async (t, options = {}) => {
     ...historyIncrementalSync,
     ...streamResume,
     withSessionActivity: sessionActivity.withSessionActivity,
+    mergeReplyActivity: sessionActivity.mergeReplyActivity,
     ...workLifecycleTracker,
     ...sessionAgentSettings,
     ...replyControl,

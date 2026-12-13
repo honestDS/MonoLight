@@ -150,7 +150,18 @@ async def test_dispatcher_stream_event_contract_with_file_tool_and_persistence(
             assert all(call["api_key"] == "test-key" for call in generation_calls)
             assert all(call["model_id"] == "contract-model" for call in generation_calls)
 
-            excluded_types = {"task_start", "metadata", "llm_request_metadata", "agent_loop_output"}
+            reply_activity_events = [event for event in events if event["type"] == "reply_activity"]
+            assert [event["phase"] for event in reply_activity_events] == ["thinking", "tools", "thinking"]
+            assert [(event["session_id"], event["request_id"]) for event in reply_activity_events] == [
+                (session_id, request_id),
+                (session_id, request_id),
+                (session_id, request_id),
+            ]
+            event_types = [event["type"] for event in events]
+            tools_activity_index = events.index(reply_activity_events[1])
+            assert event_types.index("tool_start") < tools_activity_index < event_types.index("tool_end")
+
+            excluded_types = {"task_start", "metadata", "llm_request_metadata", "agent_loop_output", "reply_activity"}
             contract_events = [event for event in events if event["type"] not in excluded_types]
             assert [event["type"] for event in contract_events] == [
                 "agent_loop_start",

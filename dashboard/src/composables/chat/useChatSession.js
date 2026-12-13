@@ -177,6 +177,7 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     workLifecycleTracker,
     isContextSummarizing,
     llmRequestMetadata,
+    replyActivity,
     invalidateCurrentLlmRequestInput,
     processAiResponse,
     createStreamCallbacks,
@@ -395,9 +396,25 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     httpSend
   })
 
+  const submittedAfterWorkId = ref(null)
+  // 仅在新输入等待首个阶段时略过上一轮结束记录。
+  const displayReplyActivity = computed(() => {
+    if (
+      chatState.loading.value &&
+      submittedAfterWorkId.value !== null &&
+      replyActivity.value?.work_id === submittedAfterWorkId.value &&
+      replyActivity.value?.phase === null
+    ) return null
+    return replyActivity.value
+  })
+
   const send = async () => {
     if (isStopping.value) return
     if (sendOptions.rejectReadOnlySession()) return
+    submittedAfterWorkId.value = null
+    if (!isReplyRunning.value || replyActivity.value?.finished === true) {
+      submittedAfterWorkId.value = replyActivity.value?.work_id ?? null
+    }
     if (transport.transportMode.value === 'ws') {
       return wsSend(chatState.inputMsg.value, attachments.value.map(a => a.path))
     }
@@ -428,6 +445,7 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
 
   // ==================== 会话选择 ====================
   const selectSession = (session) => {
+    submittedAfterWorkId.value = null
     transportNotifier.close()
     resetHttpPollingState()
     history.invalidateHistory()
@@ -515,6 +533,7 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     messageList: chatState.messageList,
     isContextSummarizing,
     llmRequestMetadata,
+    replyActivity: displayReplyActivity,
     initialHistoryLoaded,
 
     // 状态 - 附件与默认设置

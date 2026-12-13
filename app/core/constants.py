@@ -1153,6 +1153,11 @@ SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY = "active_audit_execution"
 SESSION_REPLY_WORK_CLAIM_INFO_KEY = "session_reply_work_claim"
 TOOL_CANCELLATION_SOURCE_MESSAGE_ID_KEY = "tool_cancellation_source_message_id"
 
+# 回复阶段事件协议
+SESSION_REPLY_ACTIVITY_EVENT = "reply_activity"
+SESSION_REPLY_NON_OUTPUT_EVENTS = ("work_suspended", SESSION_REPLY_ACTIVITY_EVENT)
+SESSION_REPLY_ACTIVITY_EVENTS = (*SESSION_REPLY_NON_OUTPUT_EVENTS, "context_summary_start", "context_summary_end")
+
 # Session reply execution constants
 SESSION_REPLY_LEASE_SECONDS = 300
 SESSION_REPLY_LEASE_RENEW_INTERVAL_SECONDS = 100

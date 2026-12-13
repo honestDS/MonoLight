@@ -295,6 +295,7 @@ export function useSessionManager() {
     setSessionActivityUpdatedCallback,
     loadSessions,
     refreshSessionLoadingState,
+    markLiveReplyActivity: sessionActivityController.markLiveReplyActivity,
     selectSession,
     createNewSession,
     handleDeleteSession,

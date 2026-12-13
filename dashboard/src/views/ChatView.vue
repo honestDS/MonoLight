@@ -136,6 +136,8 @@
         :history-loading="historyLoading"
         :initial-history-loaded="renderedInitialHistoryLoaded"
         :context-summarizing="isContextSummarizing"
+        :reply-activity="replyActivity"
+        :reply-running="isReplyRunning"
         :hide-empty-tip="!currentSessionId"
         @audit-decision="handleAuditDecision"
       />
@@ -511,6 +513,8 @@ const {
   attachments,
   isCurrentSessionReadOnly,
   isContextSummarizing,
+  replyActivity,
+  isReplyRunning,
   llmRequestMetadata,
   historyLoading,
   currentSessionShowToolCalls,

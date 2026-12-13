@@ -17,6 +17,7 @@ const lifecycleEventTypes = new Set([
   'agent_loop_start',
   'agent_loop_output',
   'llm_request_metadata',
+  'reply_activity',
   'reasoning',
   'content',
   'turn_end',
@@ -226,6 +227,7 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
       onAgentLoopStart,
       onAgentLoopOutput,
       onLlmRequestMetadata,
+      onReplyActivity,
       onWorkFinished,
       onWorkEvent,
       onWorkSuspended,
@@ -257,6 +259,11 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
 
     if (type === 'llm_request_metadata') {
       if (onLlmRequestMetadata) onLlmRequestMetadata(data)
+      return
+    }
+
+    if (type === 'reply_activity') {
+      onReplyActivity?.(data)
       return
     }
 

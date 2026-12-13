@@ -121,11 +121,27 @@ test('reasoning collapse identity falls back to work and turn when response iden
   assert.equal(getReasoningCollapseName({}), 'reasoning:message:unknown')
 })
 
-test('chat activity notice uses one explicit priority order', () => {
-  assert.equal(resolveChatActivityNotice({ contextSummarizing: true, thinking: true, historyLoading: true }), 'context_summary')
-  assert.equal(resolveChatActivityNotice({ contextSummarizing: false, thinking: true, historyLoading: true }), 'thinking')
-  assert.equal(resolveChatActivityNotice({ contextSummarizing: false, thinking: false, historyLoading: true }), 'history_loading')
-  assert.equal(resolveChatActivityNotice({ contextSummarizing: false, thinking: false, historyLoading: false }), null)
+test('chat activity notice reflects reply phases and activity priority', () => {
+  const phases = ['thinking', 'tools', 'subagents', 'context_summary']
+
+  for (const phase of phases) {
+    assert.equal(resolveChatActivityNotice({
+      replyRunning: true,
+      replyActivity: { phase },
+    }), phase)
+  }
+
+  assert.equal(resolveChatActivityNotice({ replyRunning: true }), 'thinking')
+  assert.equal(resolveChatActivityNotice({
+    contextSummarizing: true,
+    replyRunning: true,
+    replyActivity: { phase: 'tools' },
+    historyLoading: true,
+  }), 'context_summary')
+  assert.equal(resolveChatActivityNotice({ replyRunning: true, replyActivity: { phase: null } }), null)
+  assert.equal(resolveChatActivityNotice({ replyRunning: false, replyActivity: { phase: 'tools' } }), null)
+  assert.equal(resolveChatActivityNotice({ historyLoading: true }), 'history_loading')
+  assert.equal(resolveChatActivityNotice({}), null)
 })
 
 test('streamed reasoning is followable output just like assistant and tool messages', () => {

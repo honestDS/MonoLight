@@ -67,6 +67,7 @@ from app.core.utils.dispatcher.user_input_batch import UserInputBatch
 from app.core.utils.dispatcher.validate_profile_and_cfg import validate_profile_and_cfg
 from app.core.utils.message_assembler import MessageAssembler
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.reply_activity import ReplyActivityCallback, ReplyPhase, create_reply_phase_notifier
 from app.models.message import InternalMessage, MessageRole, MessageType
 from app.schemas.response import LLMChoice, LLMChoiceMessage, LLMResponse
 
@@ -150,6 +151,7 @@ async def dispatch_interactive(
     final_message_dedupe_key: str | None = None,
     persisted_profile_id: int | None = None,
     stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    reply_activity_callback: ReplyActivityCallback | None = None,
     context_summary_lifecycle_callback: Callable[[dict[str, object]], Awaitable[None]] | None = None,
     additional_user_messages_fetcher: Callable[[], Awaitable[UserInputBatch | list[InternalMessage] | None]] | None = None,
     execution_resume_state: dict[str, Any] | None = None,
@@ -173,6 +175,12 @@ async def dispatch_interactive(
     validate_initial_message_before_save: Callable[..., Awaitable[None]],
 ):
     try:
+        activity_callback = stream_event_callback
+        if reply_activity_callback is not None:
+            activity_callback = reply_activity_callback
+        notify_phase = create_reply_phase_notifier(activity_callback)
+        await notify_phase(ReplyPhase.THINKING)
+
         dispatch_logger = logger if dispatcher_mode == "non_stream" else get_logger("app.core.dispatchers.stream")
         if actor_username:
             username = actor_username
@@ -233,6 +241,7 @@ async def dispatch_interactive(
             dispatcher_mode=dispatcher_mode,
             request_metadata_callback=request_metadata_callback,
             stream_event_callback=stream_event_callback,
+            notify_phase=notify_phase,
             dispatch_logger=dispatch_logger,
             username=username,
             profile=profile,
@@ -872,6 +881,7 @@ async def dispatch_interactive(
                     )
                     if tool_response is not None:
                         return tool_response
+                    await state.notify_phase(ReplyPhase.THINKING)
 
             finally:
                 state.is_first_iter = False

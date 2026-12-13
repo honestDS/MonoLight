@@ -1,6 +1,6 @@
 export default {
   sessions_title: 'Sessions',
-  context_summarizing: 'Compressing conversation context…',
+  context_summarizing: 'Compressing conversation context',
   llm_request_metadata_label: 'Model request usage',
   collapse_request_metadata: 'Collapse information overview',
   expand_request_metadata: 'Expand information overview',
@@ -97,7 +97,9 @@ export default {
   tool_arguments: 'Arguments',
   tool_output: 'Result',
   thinking_process: 'Thinking',
-  thinking_in_progress: 'Thinking...',
+  thinking_in_progress: 'Thinking',
+  tools_in_progress: 'Executing commands',
+  subagents_in_progress: 'Subagents running',
   tool: '{name}',
   tool_call: 'Tool call: {name}',
   tool_result: 'Tool result: {name}',

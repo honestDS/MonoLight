@@ -254,6 +254,9 @@ async def test_streamed_pending_audit_publishes_tool_events_before_confirmation(
         stream_dispatch=True,
     )
 
+    reply_activity_events = [event for event in events if event["type"] == "reply_activity"]
+    assert [event["phase"] for event in reply_activity_events] == ["thinking"]
+    events = [event for event in events if event["type"] != "reply_activity"]
     assert [event["type"] for event in events] == [
         "task_start",
         "llm_request_metadata",
@@ -356,7 +359,10 @@ async def test_pending_audit_publishes_tool_start_before_audit_finishes(monkeypa
     )
 
     await asyncio.wait_for(audit_started.wait(), timeout=1)
-    assert [event["type"] for event in published_events] == [
+    reply_activity_events_before_audit = [event for event in published_events if event["type"] == "reply_activity"]
+    assert [event["phase"] for event in reply_activity_events_before_audit] == ["thinking"]
+    events_before_audit = [event for event in published_events if event["type"] != "reply_activity"]
+    assert [event["type"] for event in events_before_audit] == [
         "llm_request_metadata",
         "agent_loop_start",
         "agent_loop_output",
@@ -367,7 +373,10 @@ async def test_pending_audit_publishes_tool_start_before_audit_finishes(monkeypa
     release_audit.set()
     response, unknown_calls = await dispatch_task
 
-    assert [event["type"] for event in published_events] == [
+    reply_activity_events_after_audit = [event for event in published_events if event["type"] == "reply_activity"]
+    assert [event["phase"] for event in reply_activity_events_after_audit] == ["thinking"]
+    events_after_audit = [event for event in published_events if event["type"] != "reply_activity"]
+    assert [event["type"] for event in events_after_audit] == [
         "llm_request_metadata",
         "agent_loop_start",
         "agent_loop_output",
@@ -398,6 +407,9 @@ async def test_streamed_audit_claim_failure_closes_started_tool_event(monkeypatc
         stream_dispatch=True,
     )
 
+    reply_activity_events = [event for event in events if event["type"] == "reply_activity"]
+    assert [event["phase"] for event in reply_activity_events] == ["thinking", "thinking"]
+    events = [event for event in events if event["type"] != "reply_activity"]
     event_types = [event["type"] for event in events]
     assert event_types == [
         "task_start",

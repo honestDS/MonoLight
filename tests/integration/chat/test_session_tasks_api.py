@@ -44,6 +44,7 @@ ACTIVITY_FIELDS = TASK_FIELDS | {
     "is_owned",
     "is_loading",
     "is_reply_running",
+    "reply_activity",
     "is_context_summarizing",
     "subagent_board_revision",
     "subagent_board_profile_id",
@@ -200,6 +201,7 @@ async def test_tasks_are_owned_only_nonempty_and_lightweight(api_context) -> Non
         "is_owned": True,
         "is_loading": True,
         "is_reply_running": False,
+        "reply_activity": None,
         "is_context_summarizing": False,
         "subagent_board_revision": 0,
         "subagent_board_profile_id": None,
@@ -247,12 +249,14 @@ async def test_tasks_are_owned_only_nonempty_and_lightweight(api_context) -> Non
         event.remove(sync_engine, "before_cursor_execute", capture_sql)
 
     assert lightweight_response.status_code == 200
-    assert len(statements) == 1
-    sql = statements[0].lower()
-    assert "message.content" not in sql
-    assert "message.reasoning_content" not in sql
-    assert "message.provider_metadata" not in sql
-    assert "execution_state" not in sql
+    assert len(statements) == 2
+    for statement in statements:
+        sql = statement.lower()
+        assert "message.content" not in sql
+        assert "message.reasoning_content" not in sql
+        assert "message.provider_metadata" not in sql
+        assert "session_reply_work_checkpoint" not in sql
+    assert "execution_state" not in statements[0].lower()
 
 
 @pytest.mark.asyncio

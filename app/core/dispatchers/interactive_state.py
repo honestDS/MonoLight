@@ -24,6 +24,7 @@ from app.core.tools.end_session import (
 )
 from app.core.utils.context_summary import ContextSummaryTriggerMode
 from app.core.utils.context_summary.common import ContextSummaryWorkValidityChecker
+from app.core.utils.reply_activity import ReplyPhaseNotifier
 from app.core.utils.request_token_baseline import merge_session_cache_token_totals
 from app.models.message import InternalMessage, MessageType
 
@@ -53,6 +54,7 @@ class InteractiveDispatchState:
     dispatcher_mode: Literal["non_stream", "stream"]
     request_metadata_callback: Callable[[dict[str, Any]], Awaitable[None]] | None
     stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None
+    notify_phase: ReplyPhaseNotifier
     dispatch_logger: Any
     username: str
     profile: Any
@@ -114,6 +116,7 @@ def build_interactive_dispatch_state(
     dispatcher_mode: Literal["non_stream", "stream"] = "non_stream",
     request_metadata_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    notify_phase: ReplyPhaseNotifier,
     dispatch_logger: Any,
     username: str,
     profile: Any,
@@ -196,6 +199,7 @@ def build_interactive_dispatch_state(
         dispatcher_mode=dispatcher_mode,
         request_metadata_callback=request_metadata_callback,
         stream_event_callback=stream_event_callback,
+        notify_phase=notify_phase,
         dispatch_logger=dispatch_logger,
         username=username,
         profile=profile,

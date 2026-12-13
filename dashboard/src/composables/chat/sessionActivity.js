@@ -22,8 +22,57 @@ const sessionActivityFields = [
   'source',
   'is_loading',
   'is_reply_running',
-  'is_context_summarizing'
+  'is_context_summarizing',
+  'reply_activity'
 ]
+
+const replyActivityStatusFields = ['is_reply_running', 'is_context_summarizing']
+
+const restoreReplyActivityStatus = (current, target) => {
+  for (const field of replyActivityStatusFields) {
+    delete target[field]
+    if (Object.prototype.hasOwnProperty.call(current, field)) target[field] = current[field]
+  }
+}
+
+const isOlderReplyActivity = (current, incoming) => {
+  if (!current || typeof current !== 'object' || Array.isArray(current)
+    || !incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return false
+
+  if (current.finished === true
+    && current.work_id !== undefined
+    && current.work_id !== null
+    && incoming.work_id === current.work_id
+    && Number.isFinite(current.work_sequence_no)
+    && Number.isFinite(incoming.work_sequence_no)
+    && incoming.work_sequence_no <= current.work_sequence_no
+    && incoming.phase !== null) return true
+
+  if (typeof current.revision !== 'string' || typeof incoming.revision !== 'string') return false
+
+  if (incoming.revision !== current.revision) return incoming.revision < current.revision
+
+  if (Number.isFinite(current.work_sequence_no)
+    && Number.isFinite(incoming.work_sequence_no)
+    && incoming.work_sequence_no !== current.work_sequence_no) {
+    return incoming.work_sequence_no < current.work_sequence_no
+  }
+
+  return current.work_id !== undefined
+    && current.work_sequence_no !== undefined
+    && current.work_id === incoming.work_id
+    && current.work_sequence_no === incoming.work_sequence_no
+    && current.event_sequence_no !== undefined
+    && incoming.event_sequence_no !== undefined
+    && incoming.event_sequence_no < current.event_sequence_no
+}
+
+export const mergeReplyActivity = (current, incoming) => {
+  if (incoming === undefined) return current
+  if (incoming === null) return null
+  if (isOlderReplyActivity(current, incoming)) return current
+  return incoming
+}
 
 export const mergeSessionActivities = (sessions, activities) => {
   if (!Array.isArray(sessions)) return []
@@ -37,10 +86,16 @@ export const mergeSessionActivities = (sessions, activities) => {
     if (sessionId === null || sessionId === undefined || (typeof sessionId === 'string' && sessionId.trim() === '')) continue
 
     const mergedActivity = activitiesBySessionId.get(sessionId) || {}
+    const staleReplyActivity = Object.prototype.hasOwnProperty.call(activity, 'reply_activity')
+      && isOlderReplyActivity(mergedActivity.reply_activity, activity.reply_activity)
     for (const field of sessionActivityFields) {
-      if (Object.prototype.hasOwnProperty.call(activity, field)) {
-        mergedActivity[field] = activity[field]
+      if (!Object.prototype.hasOwnProperty.call(activity, field)) continue
+      if (staleReplyActivity && replyActivityStatusFields.includes(field)) continue
+      if (field === 'reply_activity') {
+        mergedActivity[field] = mergeReplyActivity(mergedActivity[field], activity[field])
+        continue
       }
+      mergedActivity[field] = activity[field]
     }
     activitiesBySessionId.set(sessionId, mergedActivity)
   }
@@ -51,7 +106,15 @@ export const mergeSessionActivities = (sessions, activities) => {
     if (!session || typeof session !== 'object') return session
 
     const activity = activitiesBySessionId.get(session.session_id)
-    return activity ? { ...session, ...activity } : session
+    if (!activity) return session
+
+    const staleReplyActivity = isOlderReplyActivity(session.reply_activity, activity.reply_activity)
+    const mergedSession = { ...session, ...activity }
+    if (Object.prototype.hasOwnProperty.call(activity, 'reply_activity')) {
+      mergedSession.reply_activity = mergeReplyActivity(session.reply_activity, activity.reply_activity)
+    }
+    if (staleReplyActivity) restoreReplyActivityStatus(session, mergedSession)
+    return mergedSession
   }).sort((left, right) => {
     const leftTimestamp = Date.parse(left?.last_active)
     const rightTimestamp = Date.parse(right?.last_active)
@@ -118,6 +181,7 @@ export const createSessionActivityController = ({
   let replyObservation = null
   const activityCache = new Map()
   const unknownSessionIds = new Set()
+  const liveReplyActivitySequences = new Map()
   const takeSequence = typeof nextSequence === 'function' ? nextSequence : () => ++requestSequence
 
   const notify = (callback, value) => Promise.resolve()
@@ -136,6 +200,36 @@ export const createSessionActivityController = ({
     .filter(entry => entry.sequence > sequence)
     .map(entry => entry.activity)
 
+  const restoreCurrentReplyActivities = (activities, sequence) => {
+    const currentSessionsById = new Map()
+    for (const session of getSessions() || []) {
+      if (!isValidActivity(session)) continue
+      currentSessionsById.set(session.session_id, session)
+    }
+
+    return activities.map((activity) => {
+      if (!isValidActivity(activity)) return activity
+
+      const sessionId = activity.session_id
+      const liveSequence = liveReplyActivitySequences.get(sessionId)
+      if (liveSequence !== undefined && sequence > liveSequence) liveReplyActivitySequences.delete(sessionId)
+
+      const current = currentSessionsById.get(sessionId)
+      if (!current) return activity
+
+      const staleReplyActivity = activity.reply_activity === null
+        && liveSequence !== undefined
+        && sequence < liveSequence
+      const olderVersionedActivity = isOlderReplyActivity(current.reply_activity, activity.reply_activity)
+      if (!staleReplyActivity && !olderVersionedActivity) return activity
+
+      const restored = { ...activity }
+      restored.reply_activity = current.reply_activity
+      restoreReplyActivityStatus(current, restored)
+      return restored
+    })
+  }
+
   const startFullRefresh = () => {
     let pending
     pending = (async () => {
@@ -152,11 +246,12 @@ export const createSessionActivityController = ({
 
           const sessions = validateSessions(response)
           const mergedSessions = mergeSessionActivities(sessions, newerActivities(sequence))
+          const sessionsWithCurrentReplyActivity = restoreCurrentReplyActivities(mergedSessions, sequence)
           if (disposed) return getSessions()
 
-          setSessions(mergedSessions)
+          setSessions(sessionsWithCurrentReplyActivity)
           fullSequence = sequence
-          result = mergedSessions
+          result = sessionsWithCurrentReplyActivity
 
           for (const [sessionId, entry] of activityCache) {
             if (entry.sequence <= sequence) activityCache.delete(sessionId)
@@ -165,7 +260,7 @@ export const createSessionActivityController = ({
           for (const sessionId of unknownSessionIds) {
             if (completeIds.has(sessionId)) unknownSessionIds.delete(sessionId)
           }
-          notify(onSessionsUpdated, mergedSessions)
+          notify(onSessionsUpdated, sessionsWithCurrentReplyActivity)
         } catch (error) {
           if (disposed) return getSessions()
           unknownSessionIds.clear()
@@ -217,8 +312,9 @@ export const createSessionActivityController = ({
       if (sequence <= fullSequence || sequence <= latestActivitySequence) return []
       latestActivitySequence = sequence
 
-      const { lightweight, bySessionId } = normalizeActivities(response)
       const sessions = getSessions()
+      const currentReplyActivities = restoreCurrentReplyActivities(response, sequence)
+      const { lightweight, bySessionId } = normalizeActivities(currentReplyActivities)
       const completeIds = knownSessionIds(sessions)
       const missing = [...completeIds].some(sessionId => !bySessionId.has(sessionId))
 
@@ -300,6 +396,11 @@ export const createSessionActivityController = ({
     return pending
   }
 
+  const markLiveReplyActivity = (sessionId) => {
+    if (disposed || !isValidSessionId(sessionId)) return
+    liveReplyActivitySequences.set(sessionId, takeSequence())
+  }
+
   const resetReplyObservation = () => {
     replyObservation = null
   }
@@ -310,8 +411,9 @@ export const createSessionActivityController = ({
     fullTrailing = false
     activityCache.clear()
     unknownSessionIds.clear()
+    liveReplyActivitySequences.clear()
     replyObservation = null
   }
 
-  return { refreshSessions, refreshActivity, resetReplyObservation, dispose }
+  return { refreshSessions, refreshActivity, markLiveReplyActivity, resetReplyObservation, dispose }
 }

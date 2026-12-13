@@ -31,9 +31,15 @@ export const getReasoningCollapseName = (message) => {
   return `reasoning:message:${messageId || 'unknown'}`
 }
 
-export const resolveChatActivityNotice = ({ contextSummarizing = false, thinking = false, historyLoading = false } = {}) => {
+export const resolveChatActivityNotice = ({ contextSummarizing = false, replyRunning = false, replyActivity = null, historyLoading = false } = {}) => {
+  const activity = replyActivity && typeof replyActivity === 'object' ? replyActivity : null
+  const phases = ['thinking', 'tools', 'subagents', 'context_summary']
+
+  if (replyRunning && activity?.phase === null && historyLoading) return 'history_loading'
+  if (replyRunning && activity?.phase === null) return null
   if (contextSummarizing) return 'context_summary'
-  if (thinking) return 'thinking'
+  if (replyRunning && activity === null) return 'thinking'
+  if (replyRunning && phases.includes(activity?.phase)) return activity.phase
   if (historyLoading) return 'history_loading'
   return null
 }

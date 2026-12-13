@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
 from app.core.constants import SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY
+from app.core.crud.session.reply_stream_event import session_reply_stream_event_crud
 from app.core.crud.session.reply_work_item import CRUDSessionReplyWorkItem
 from app.models.background_task import BackgroundTask
 from app.models.message import Message
@@ -259,7 +260,11 @@ async def test_cancel_session_only_cancels_owned_non_terminal_work(db_session: A
 
 
 @pytest.mark.asyncio
-async def test_recover_expired_does_not_retry_work_with_emitted_stream_content(db_session: AsyncSession):
+@pytest.mark.parametrize("activity_phase", [None, "thinking", "tools"])
+async def test_recover_expired_does_not_retry_work_with_emitted_stream_content(
+    db_session: AsyncSession,
+    activity_phase: str | None,
+):
     crud = CRUDSessionReplyWorkItem()
     streamed = await enqueue(
         crud,
@@ -288,7 +293,18 @@ async def test_recover_expired_does_not_retry_work_with_emitted_stream_content(d
             event={"type": "content", "content": "partial"},
         )
     )
+    if activity_phase is not None:
+        db_session.add(
+            SessionReplyStreamEvent(
+                work_id=retryable.id,
+                sequence_no=1,
+                event={"type": "reply_activity", "phase": activity_phase},
+            )
+        )
     await db_session.commit()
+
+    assert await session_reply_stream_event_crud.has_events(db_session, work_id=streamed.id) is True
+    assert await session_reply_stream_event_crud.has_events(db_session, work_id=retryable.id) is False
 
     recovered_count, exhausted_claims = await crud.recover_expired(db_session)
 

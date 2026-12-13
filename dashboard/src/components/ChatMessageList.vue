@@ -291,13 +291,13 @@
         <img src="@/assets/svg/new_msg.svg" alt="" />
       </button>
     </Transition>
-    <Transition name="activity-status-notice" mode="out-in">
+    <Transition name="activity-status-notice">
       <div
         v-if="activityNotice"
-        :key="activityNotice.type"
         class="activity-status-notice glass-surface"
         role="status"
         aria-live="polite"
+        aria-atomic="true"
       >
         <span class="activity-status-notice-spinner"></span>
         <span>{{ activityNotice.text }}</span>
@@ -338,6 +338,8 @@ const props = defineProps({
   historyLoading: { type: Boolean, default: false },
   initialHistoryLoaded: { type: Boolean, default: true },
   contextSummarizing: { type: Boolean, default: false },
+  replyRunning: { type: Boolean, default: false },
+  replyActivity: { type: Object, default: null },
   hideEmptyTip: { type: Boolean, default: false }
 })
 const emit = defineEmits(['update:activeCollapse', 'audit-decision'])

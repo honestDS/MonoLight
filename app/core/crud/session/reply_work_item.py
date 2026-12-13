@@ -18,6 +18,7 @@ from app.core.constants import (
     ERR_SESSION_REPLY_LEASE_LOST,
     SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY,
     SESSION_REPLY_CLEANUP_BATCH_SIZE,
+    SESSION_REPLY_NON_OUTPUT_EVENTS,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
     SESSION_REPLY_WORK_RETENTION_LIMIT,
 )
@@ -1566,7 +1567,7 @@ class CRUDSessionReplyWorkItem:
             stream_result = await db.execute(
                 select(SessionReplyStreamEvent.work_id).where(
                     SessionReplyStreamEvent.work_id.in_(expired_work_ids),
-                    func.coalesce(SessionReplyStreamEvent.event["type"].as_string(), "") != "work_suspended",
+                    func.coalesce(SessionReplyStreamEvent.event["type"].as_string(), "").not_in(SESSION_REPLY_NON_OUTPUT_EVENTS),
                 )
             )
             streamed_work_ids = {work_id for work_id in stream_result.scalars().all() if work_id is not None}

@@ -10,6 +10,7 @@ from app.core.prompts import ERR_PARALLEL_LIMIT_EXCEEDED
 from app.core.tools.background_tasks import MANAGE_BACKGROUND_TASKS_TOOL_SCHEMA
 from app.core.tools.todo import MANAGE_TODO_TOOL_NAME, MANAGE_TODO_TOOL_SCHEMA, ManageTodoExecutor
 from app.core.utils.dispatcher.handle_parallel_tool_limit import handle_parallel_tool_limit
+from app.core.utils.reply_activity import create_reply_phase_notifier
 from app.models.message import InternalMessage, InternalToolCall, MessageRole
 
 
@@ -42,6 +43,7 @@ def _state(tool_limit: int = 5, tools: list[dict] | None = None) -> SimpleNamesp
         goal_mode=False,
         final_message_dedupe_key=None,
         stream_event_callback=None,
+        notify_phase=create_reply_phase_notifier(None),
         show_tool_calls=False,
         username="tester",
         profile=SimpleNamespace(id=1),

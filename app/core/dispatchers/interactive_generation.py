@@ -393,7 +393,9 @@ async def generate_interactive_turn(
                 await state.stream_event_callback(dict(state.latest_llm_request_metadata))
             provider_request_id = str(uuid.uuid4())
             attempt_started_at = get_local_time()
-            upstream_streaming = state.stream_llm_request if state.stream_llm_request is not None else state.stream_event_callback is not None
+            upstream_streaming = state.stream_event_callback is not None
+            if state.stream_llm_request is not None:
+                upstream_streaming = state.stream_llm_request
             if state.stream_event_callback is not None and not emitted_agent_loop_start:
                 await state.stream_event_callback(
                     {

@@ -145,7 +145,7 @@ async def test_fixed_old_cursor_does_not_consume_a_new_result(api_context) -> No
         200,
     )
 
-    _new_work, new_result = await _add_result_work(
+    new_work, new_result = await _add_result_work(
         db,
         session_id=session.session_id,
         uid=session.uid,
@@ -176,6 +176,7 @@ async def test_fixed_old_cursor_does_not_consume_a_new_result(api_context) -> No
         "is_context_summarizing",
         "subagent_board_revision",
         "subagent_board_profile_id",
+        "reply_activity",
     }
     assert row["session_id"] == session.session_id
     assert row["title"] is None
@@ -191,6 +192,13 @@ async def test_fixed_old_cursor_does_not_consume_a_new_result(api_context) -> No
     assert row["is_context_summarizing"] is False
     assert row["subagent_board_revision"] == 0
     assert row["subagent_board_profile_id"] is None
+    assert row["reply_activity"] == {
+        "phase": None,
+        "work_id": new_work.id,
+        "work_sequence_no": new_work.sequence_no,
+        "event_sequence_no": 0,
+        "revision": new_work.updated_at.replace(tzinfo=None).isoformat(timespec="microseconds"),
+    }
 
     stale_body = _assert_code(
         await client.post(

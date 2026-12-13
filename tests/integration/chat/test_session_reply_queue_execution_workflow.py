@@ -845,7 +845,12 @@ async def test_context_summary_lifecycle_events_are_committed_and_visible_to_ses
 
     monkeypatch.setattr(executor_interactive_module, "AsyncSessionLocal", concurrent_session_factory)
 
-    async def observe_published_event(expected_type: str, expected_running: bool, expected_sequence_no: int) -> None:
+    async def observe_published_event(
+        expected_type: str,
+        expected_running: bool,
+        expected_sequence_no: int,
+        expected_activity_phase: str,
+    ) -> None:
         async with concurrent_session_factory() as verify_db:
             events = await session_reply_stream_event_crud.list_after_sequence(
                 verify_db,
@@ -854,19 +859,33 @@ async def test_context_summary_lifecycle_events_are_committed_and_visible_to_ses
             )
             assert [event.sequence_no for event in events] == list(range(1, expected_sequence_no + 1))
             latest_event = events[-1]
+            persisted_work = await crud.get(verify_db, work_id)
+            assert persisted_work is not None
+            expected_revision = persisted_work.updated_at.replace(tzinfo=None).isoformat(timespec="microseconds")
             assert latest_event.event == {
                 "type": expected_type,
                 "session_id": session_id,
                 "work_id": work_id,
                 "work_sequence_no": work_sequence_no,
                 "event_sequence_no": expected_sequence_no,
+                "reply_activity": {
+                    "phase": expected_activity_phase,
+                    "work_id": work_id,
+                    "work_sequence_no": work_sequence_no,
+                    "event_sequence_no": expected_sequence_no,
+                    "revision": expected_revision,
+                },
             }
+            activities = await session_reply_stream_event_crud.get_reply_activities_for_sessions(
+                verify_db,
+                uid=uid,
+                session_ids=[session_id],
+            )
+            assert activities[session_id] == latest_event.event["reply_activity"]
 
             projection = await verify_db.execute(select(context_summary_running_expression()).select_from(ChatSession).where(ChatSession.session_id == session_id, ChatSession.uid == uid))
             assert bool(projection.scalar_one()) is expected_running
 
-            persisted_work = await crud.get(verify_db, work_id)
-            assert persisted_work is not None
             assert persisted_work.status == SessionReplyWorkStatus.RUNNING
             assert persisted_work.locked_by == worker_id
             assert persisted_work.lock_until == lock_until
@@ -883,9 +902,9 @@ async def test_context_summary_lifecycle_events_are_committed_and_visible_to_ses
         assert lifecycle_callback is not None
 
         await lifecycle_callback({"type": "context_summary_start"})
-        await observe_published_event("context_summary_start", True, 1)
+        await observe_published_event("context_summary_start", True, 1, "context_summary")
         await lifecycle_callback({"type": "context_summary_end"})
-        await observe_published_event("context_summary_end", False, 2)
+        await observe_published_event("context_summary_end", False, 2, "thinking")
         return llm_response_payload("stubbed reply", history=[])
 
     monkeypatch.setattr(executor_interactive_module.ChatDispatcher, "dispatch", dispatch)

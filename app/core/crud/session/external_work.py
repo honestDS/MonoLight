@@ -489,18 +489,30 @@ class CRUDExternalWork:
             return False
 
         latest_sequence = await session_reply_stream_event_crud.get_latest_sequence(db, work_id=work.id)
+        reply_activities = await session_reply_stream_event_crud.get_reply_activities_for_sessions(
+            db,
+            uid=work.uid,
+            session_ids=[work.session_id],
+        )
+        reply_activity = reply_activities.get(work.session_id)
+        event = {
+            "type": "work_suspended",
+            "work_id": work.id,
+            "session_id": work.session_id,
+            "work_sequence_no": work.sequence_no,
+            "event_sequence_no": latest_sequence + 1,
+            "request_ids": _request_ids(state),
+        }
+        if isinstance(reply_activity, dict) and reply_activity.get("work_id") == work.id:
+            event["reply_activity"] = {
+                **reply_activity,
+                "event_sequence_no": latest_sequence + 1,
+            }
         await session_reply_stream_event_crud.publish(
             db,
             work_id=work.id,
             sequence_no=latest_sequence + 1,
-            event={
-                "type": "work_suspended",
-                "work_id": work.id,
-                "session_id": work.session_id,
-                "work_sequence_no": work.sequence_no,
-                "event_sequence_no": latest_sequence + 1,
-                "request_ids": _request_ids(state),
-            },
+            event=event,
             commit=False,
         )
         if commit:

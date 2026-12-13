@@ -285,17 +285,19 @@ export function useChatMessagePresentation({ props, t }) {
   const displayMessages = computed(() => buildDisplayMessages(props.messages).filter(message => (
     message.role !== 'thinking' && (props.currentSessionShowReasoning || message.role !== 'reasoning')
   )))
-  const hasActiveThinking = computed(() => props.messages.some(message => message?.role === 'thinking'))
   const activityNotice = computed(() => {
     const type = resolveChatActivityNotice({
       contextSummarizing: props.contextSummarizing,
-      thinking: hasActiveThinking.value,
+      replyRunning: props.replyRunning,
+      replyActivity: props.replyActivity,
       historyLoading: props.historyLoading
     })
     if (!type) return null
     const textKeys = {
       context_summary: 'chat.context_summarizing',
       thinking: 'chat.thinking_in_progress',
+      tools: 'chat.tools_in_progress',
+      subagents: 'chat.subagents_in_progress',
       history_loading: 'chat.loading_history'
     }
     return { type, text: t(textKeys[type]) }

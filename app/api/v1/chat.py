@@ -49,6 +49,7 @@ from app.core.constants import (
 )
 from app.core.crud.message_platform.platform import message_platform_crud
 from app.core.crud.session.message import message_crud
+from app.core.crud.session.reply_stream_event import session_reply_stream_event_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.session import session_crud
 from app.core.crud.session.todo import session_todo_crud
@@ -402,9 +403,16 @@ async def get_user_sessions_activity(db: AsyncSession = Depends(get_db), current
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     sessions = await session_crud.get_user_activity(db, uid=uid, is_admin=is_admin)
+    activities_by_session = await session_reply_stream_event_crud.get_reply_activities_for_sessions(
+        db,
+        uid=uid,
+        session_ids=[row.session_id for row in sessions],
+        is_admin=is_admin,
+    )
     data = [
         {
             "session_id": row.session_id,
+            "reply_activity": activities_by_session.get(row.session_id),
             "latest_message_id": row.latest_message_id,
             "last_active": row.last_active.strftime("%Y-%m-%d %H:%M:%S") if row.last_active else None,
             "source": row.source or "http",
@@ -433,6 +441,12 @@ async def get_user_sessions(db: AsyncSession = Depends(get_db), current_user: di
     is_admin = getattr(current_user, "is_superuser", False)
     sessions = await message_crud.get_user_sessions(db, uid=uid, is_admin=is_admin)
     session_ids = [row.session_id for row in sessions]
+    activities_by_session = await session_reply_stream_event_crud.get_reply_activities_for_sessions(
+        db,
+        uid=uid,
+        session_ids=session_ids,
+        is_admin=is_admin,
+    )
     works = await session_reply_work_item_crud.list_recent_http_for_sessions(
         db,
         uid=uid,
@@ -490,6 +504,7 @@ async def get_user_sessions(db: AsyncSession = Depends(get_db), current_user: di
                 "context_summary_revision": row.context_summary_revision,
                 "context_content_revision": row.context_content_revision,
                 "reply_works": reply_works_by_session.get(row.session_id, []),
+                "reply_activity": activities_by_session.get(row.session_id),
             }
         )
     return StandardResponse.success(data=data, message=MSG_SESSION_LIST_SUCCESS)

@@ -46,6 +46,7 @@ from app.core.tools.file_tool import FILE_TOOL_SCHEMA
 from app.core.tools.file_tool import executor as file_tool_executor_module
 from app.core.utils.dispatcher.process_single_tool import get_tool_execution_status, process_single_tool
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.reply_activity import create_reply_phase_notifier
 from app.core.utils.time import get_local_time
 from app.models.audit import (
     AuditExecutionRecord,
@@ -960,6 +961,7 @@ async def test_interactive_unconfirmed_file_tool_timeout_persists_execution_unkn
                     show_tool_calls=True,
                     goal_mode=False,
                     stream_event_callback=None,
+                    notify_phase=create_reply_phase_notifier(None),
                     username="timeout-owner",
                     profile=profile,
                     additional_user_messages_context=SimpleNamespace(

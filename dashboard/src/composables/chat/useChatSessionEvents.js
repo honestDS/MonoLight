@@ -20,6 +20,7 @@ import {
   normalizeTodoPlan,
   readTodoPlanFromTransport
 } from '../../utils/todoPresentation.js'
+import { mergeReplyActivity } from './sessionActivity.js'
 import { truncateErrorMessage } from '../../utils/errorMessage.js'
 import { filterResponseHistoryToolOutput } from '../../utils/toolOutputVisibility'
 
@@ -35,6 +36,7 @@ export function useChatSessionEvents({
   translate
 }) {
   const currentTodoPlan = ref(null)
+  const replyActivity = computed(() => currentSession.value?.reply_activity ?? null)
   const skipTodoInitialLoadSessionIds = new Set()
   let todoLoadVersion = 0
 
@@ -272,6 +274,66 @@ export function useChatSessionEvents({
     void sessionManager.refreshSessionLoadingState()
   }
 
+  const applyReplyActivity = (event, isCurrentRequestSession) => {
+    if (!isCurrentRequestSession()) return false
+    const currentSessionId = sessionManager.currentSessionId.value
+    if (event?.session_id && currentSessionId && event.session_id !== currentSessionId) return false
+
+    const activity = event?.reply_activity
+    if (!activity || typeof activity !== 'object' || workLifecycleTracker.isWorkTerminal(activity.work_id)) return false
+
+    const sessionIndex = sessionManager.sessions.value.findIndex(session => session.session_id === currentSessionId)
+    if (sessionIndex === -1) return false
+
+    const session = sessionManager.sessions.value[sessionIndex]
+    const current = session.reply_activity
+    // 子代理进入确认后，会话查询可能更新同一挂起事件的阶段。
+    if (
+      current
+      && current.work_id === activity.work_id
+      && current.work_sequence_no === activity.work_sequence_no
+      && typeof activity.event_sequence_no === 'number'
+      && current.event_sequence_no === activity.event_sequence_no
+    ) return current.phase === activity.phase
+
+    const mergedActivity = mergeReplyActivity(current, activity)
+    if (mergedActivity === current) return false
+
+    sessionManager.markLiveReplyActivity(currentSessionId)
+    sessionManager.sessions.value[sessionIndex] = {
+      ...session,
+      reply_activity: mergedActivity,
+      is_reply_running: true
+    }
+    return true
+  }
+
+  const finishReplyActivity = (event, isCurrentRequestSession) => {
+    if (!isCurrentRequestSession()) return
+    const currentSessionId = sessionManager.currentSessionId.value
+    if (!currentSessionId || (event?.session_id && event.session_id !== currentSessionId)) return
+
+    const workId = event?.work_id
+    if (workId === undefined || workId === null || workId === '') return
+    if (!workLifecycleTracker.isWorkTerminal(workId)) return
+
+    const sessionIndex = sessionManager.sessions.value.findIndex(session => session.session_id === currentSessionId)
+    if (sessionIndex === -1) return
+
+    const session = sessionManager.sessions.value[sessionIndex]
+    if (session?.reply_activity?.work_id !== workId) return
+
+    sessionManager.markLiveReplyActivity(currentSessionId)
+    sessionManager.sessions.value[sessionIndex] = {
+      ...session,
+      reply_activity: {
+        ...session.reply_activity,
+        phase: null,
+        finished: true
+      }
+    }
+  }
+
   const createLifecycleCallbacks = isCurrentRequestSession => ({
     onWorkEvent: event => {
       if (!isCurrentRequestSession()) return false
@@ -295,10 +357,12 @@ export function useChatSessionEvents({
       }))
     },
     onLlmRequestMetadata: event => updateLlmRequestMetadata(event, isCurrentRequestSession),
+    onReplyActivity: event => applyReplyActivity(event, isCurrentRequestSession),
     onTodoUpdate: event => {
       if (isCurrentRequestSession()) applyTodoTransportPayload(event)
     },
     onWorkSuspended: event => {
+      if (event?.reply_activity) applyReplyActivity(event, isCurrentRequestSession)
       refreshSessionLoadingState()
       applyLifecycleEvent(workLifecycleTracker.suspendWorkLifecycle, event, isCurrentRequestSession)
       if (
@@ -316,6 +380,7 @@ export function useChatSessionEvents({
     onWorkFinished: event => {
       refreshSessionLoadingState()
       applyLifecycleEvent(workLifecycleTracker.finishWorkLifecycle, event, isCurrentRequestSession)
+      finishReplyActivity(event, isCurrentRequestSession)
       if (
         isCurrentRequestSession()
         && (!event?.session_id || event.session_id === sessionManager.currentSessionId.value)
@@ -403,6 +468,7 @@ export function useChatSessionEvents({
           || workLifecycleTracker.isWorkTerminal(data.work_id)
         ) return
 
+        if (data.reply_activity && !applyReplyActivity(data, isCurrentSession)) return
         invalidateCurrentLlmRequestInput(data)
         contextSummaryTracker.startContextSummaryWork(
           contextSummaryWorkKeys.value,
@@ -416,6 +482,7 @@ export function useChatSessionEvents({
           !isCurrentStreamEvent(data)
           || contextSummaryTracker.shouldIgnoreExternalSessionEvent(data, sessionManager.currentSessionId.value)
         ) return
+        applyReplyActivity(data, isCurrentSession)
         invalidateCurrentLlmRequestInput(data)
         contextSummaryTracker.endContextSummaryWork(
           contextSummaryWorkKeys.value,
@@ -692,6 +759,7 @@ export function useChatSessionEvents({
     workLifecycleTracker,
     isContextSummarizing,
     llmRequestMetadata,
+    replyActivity,
     invalidateCurrentLlmRequestInput,
     processAiResponse,
     createStreamCallbacks,
