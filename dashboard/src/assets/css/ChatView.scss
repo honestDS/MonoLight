@@ -5,17 +5,236 @@
 }
 
 .message-item.ai .message-sent-files {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: min(100%, 720px);
+  gap: 8px;
   margin-top: 8px;
   margin-bottom: 0;
 }
 
-.message-sent-files .msg-attachment-file {
-  gap: 6px;
+.chat-main .message-list .message-sent-files .message-attachments {
+  flex: 0 0 auto;
+  width: min(100%, 720px);
+  margin-bottom: 0;
 }
 
-.message-sent-files .sent-file-meta {
-  color: #909399;
+.chat-main .message-list .message-attachments.message-sent-images {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chat-main .message-list .message-sent-images .message-attachment-item {
+  flex: initial;
+  min-width: 0;
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.chat-main .message-list .message-sent-images .message-attachment-item .msg-attachment-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 4px;
+  box-sizing: border-box;
+  background: var(--color-slate-50);
+  border: 1px solid rgba(var(--color-slate-400-rgb), 0.2);
+  border-radius: var(--radius-10);
+}
+
+.chat-main .message-list .message-sent-images .msg-attachment-image .el-image__inner {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.chat-main .message-list .message-sent-images .message-attachment-item .msg-attachment-image.is-loading {
+  background: linear-gradient(110deg, var(--color-slate-50) 8%, var(--color-slate-100) 18%, var(--color-slate-50) 33%);
+  background-size: 200% 100%;
+  animation: sent-image-loading 1.4s ease infinite;
+}
+
+.chat-main .message-list .message-attachments.message-sent-documents {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chat-main .message-list .message-sent-documents .message-attachment-item {
+  flex: initial;
+  min-width: 0;
+}
+
+.chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 58px;
+  gap: 10px;
+  padding: 9px 12px;
+  box-sizing: border-box;
+  color: var(--color-slate-800);
+  text-decoration: none;
+  background: var(--color-slate-50);
+  border: 1px solid rgba(var(--color-slate-400-rgb), 0.2);
+  border-radius: var(--radius-12);
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file:hover {
+  background: var(--color-white);
+  border-color: rgba(var(--color-blue-500-rgb), 0.42);
+  box-shadow: 0 4px 12px rgba(var(--color-slate-900-rgb), 0.06);
+}
+
+.chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon {
+  display: grid;
+  flex: 0 0 34px;
+  place-items: center;
+  width: 34px;
+  height: 38px;
+  box-sizing: border-box;
+  color: var(--color-white);
+  background: var(--color-slate-500);
+  border-radius: var(--radius-6);
   font-size: 12px;
+  font-weight: 750;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-word {
+  background: #2b579a;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-spreadsheet {
+  background: #217346;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-presentation {
+  background: #d24726;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-pdf {
+  background: #c83f49;
+  font-size: 9px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-archive {
+  background: #7650a8;
+  font-size: 9px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-code {
+  background: #475569;
+  font-size: 10px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-text {
+  background: #64748b;
+  font-size: 9px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-audio,
+.chat-main .message-list .message-sent-documents .sent-file-type-icon.is-video {
+  background: #5b6474;
+  font-size: 8px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-type-icon .el-icon {
+  font-size: 19px;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-details {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+
+.chat-main .message-list .message-attachments.message-sent-documents .message-attachment-item .msg-attachment-file .file-name {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: none;
+  gap: 0;
+  color: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.chat-main .message-list .message-attachments.message-sent-documents .message-attachment-item .msg-attachment-file .file-name-base {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-main .message-list .message-attachments.message-sent-documents .message-attachment-item .msg-attachment-file .file-name-extension {
+  flex: 0 0 auto;
+}
+
+.chat-main .message-list .message-sent-documents .sent-file-size {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes sent-image-loading {
+  to {
+    background-position-x: -200%;
+  }
+}
+
+@media (max-width: 640px) {
+  .chat-main .message-list .message-attachments.message-sent-images {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .chat-main .message-list .message-attachments.message-sent-documents {
+    gap: 6px;
+  }
+
+  .chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file {
+    min-height: 54px;
+    gap: 7px;
+    padding: 8px;
+  }
+
+  .chat-main .message-list .message-sent-documents .sent-file-type-icon {
+    flex-basis: 30px;
+    width: 30px;
+    height: 35px;
+  }
+
+  .chat-main .message-list .message-sent-documents .sent-file-size {
+    font-size: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-main .message-list .message-sent-images .message-attachment-item .msg-attachment-image.is-loading {
+    animation: none;
+  }
+
+  .chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file {
+    transition: none;
+  }
 }
 
 .chat-main {
