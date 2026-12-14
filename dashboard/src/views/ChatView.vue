@@ -255,30 +255,7 @@
                   </template>
 
                   <div class="more-options-content">
-                    <div class="more-options-header">
-                      <span class="more-options-title">{{ $t('chat.more_options_session_settings') }}</span>
-                      <el-button
-                        class="more-option-upload-button"
-                        size="small"
-                        :aria-label="$t('chat.more_options_upload')"
-                        :disabled="isCurrentSessionReadOnly"
-                        @click="openUploadPicker"
-                      >
-                        <el-icon aria-hidden="true"><UploadFilled /></el-icon>
-                        {{ $t('chat.more_options_upload') }}
-                      </el-button>
-                    </div>
-
-                    <el-upload
-                      ref="uploadTriggerRef"
-                      action=""
-                      :http-request="handleUpload"
-                      :show-file-list="false"
-                      multiple
-                      :disabled="isCurrentSessionReadOnly"
-                      :before-upload="() => !isCurrentSessionReadOnly"
-                      class="more-option-upload-hidden"
-                    />
+                    <div class="more-options-title">{{ $t('chat.more_options_session_settings') }}</div>
 
                     <div v-if="!newSessionSettingsPending" class="more-options-groups">
                       <fieldset class="more-options-group">
@@ -412,6 +389,27 @@
                 />
 
                 <div class="action-btn-container">
+                  <el-upload
+                    ref="uploadTriggerRef"
+                    action=""
+                    :http-request="handleUpload"
+                    :show-file-list="false"
+                    multiple
+                    :disabled="isCurrentSessionReadOnly"
+                    :before-upload="() => !isCurrentSessionReadOnly"
+                    hidden
+                  />
+                  <el-button
+                    type="primary"
+                    class="action-btn"
+                    :title="$t('chat.more_options_upload')"
+                    :aria-label="$t('chat.more_options_upload')"
+                    :disabled="isCurrentSessionReadOnly"
+                    @click="openUploadPicker"
+                    circle
+                  >
+                    <el-icon aria-hidden="true"><Folder /></el-icon>
+                  </el-button>
                   <el-button
                     :type="showStopReply ? 'danger' : 'primary'"
                     @click="showStopReply ? stopReply() : send()"
@@ -445,7 +443,7 @@
 <script setup>
 import { ref, inject, computed } from 'vue'
 import { ElMessage } from 'element-plus'
-import { ChatLineSquare, Delete, InfoFilled, Plus, Refresh, UploadFilled, ArrowDown } from '@element-plus/icons-vue'
+import { ChatLineSquare, Delete, InfoFilled, Plus, Refresh, Folder, ArrowDown } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import ChatMessageList from '../components/ChatMessageList.vue'

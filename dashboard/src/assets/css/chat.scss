@@ -981,11 +981,10 @@
           }
 
           .chat-input-row {
-            position: relative;
             display: flex;
             align-items: center;
             gap: 6px;
-            padding: 6px 44px 6px 4px;
+            padding: 6px 8px 6px 4px;
           }
 
           .more-options-trigger {
@@ -1120,10 +1119,10 @@
           }
 
           .action-btn-container {
-            position: absolute;
-            top: 50%;
-            right: 8px;
-            transform: translateY(-50%);
+            display: flex;
+            flex: 0 0 auto;
+            align-items: center;
+            gap: 8px;
 
             .action-btn {
               width: 32px !important;
@@ -1482,71 +1481,16 @@
     display: grid;
     padding: 16px;
 
-    .more-options-header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px 12px;
+    .more-options-title {
       min-width: 0;
       padding-bottom: 12px;
       margin-bottom: 16px;
       border-bottom: 1px solid rgba(var(--color-slate-400-rgb), 0.16);
-    }
-
-    .more-options-title {
-      min-width: 0;
       color: var(--color-slate-900);
       font-size: 14px;
       font-weight: 600;
       line-height: 1.4;
       overflow-wrap: anywhere;
-    }
-
-    .more-option-upload-button {
-      display: inline-flex;
-      flex: 0 0 auto;
-      align-items: center;
-      justify-content: center;
-      height: 32px;
-      min-height: 32px;
-      padding: 0 10px;
-      color: var(--color-slate-700);
-      background: var(--color-slate-50);
-      border: 1px solid rgba(var(--color-slate-400-rgb), 0.24);
-      border-radius: var(--radius-8);
-      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-
-      &:hover {
-        color: var(--color-slate-900);
-        background: var(--color-slate-100);
-        border-color: rgba(var(--color-slate-400-rgb), 0.34);
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--color-sky-400);
-        outline-offset: 2px;
-      }
-
-      &:disabled {
-        color: var(--color-slate-400);
-        background: var(--color-slate-100);
-        border-color: rgba(var(--color-slate-400-rgb), 0.16);
-        cursor: not-allowed;
-      }
-
-      > .el-icon {
-        flex: 0 0 auto;
-      }
-    }
-
-    .more-option-upload-hidden {
-      position: absolute;
-      width: 0;
-      height: 0;
-      overflow: hidden;
-      pointer-events: none;
-      opacity: 0;
     }
 
     .more-options-groups {
