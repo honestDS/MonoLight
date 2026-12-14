@@ -1,9 +1,8 @@
 <template>
-  <div class="llm-request-metadata">
+  <div class="llm-request-metadata" v-show="!requestMetadataCollapsed">
     <section
       id="llm-request-metadata-content"
       class="request-metadata-details"
-      v-show="!requestMetadataCollapsed"
       ref="detailsRef"
       tabindex="-1"
       role="region"
@@ -54,78 +53,16 @@
         </span>
       </div>
 
-      <div class="context-usage-details">
-        <div class="context-usage-heading" role="status" aria-live="polite">
-          <span class="context-usage-details-title">{{ $t('chat.context_summary_usage') }}</span>
-          <HelpTooltip :content="$t('chat.context_summary_usage_hint')" />
-          <template v-if="hasContextSummaryProgress">
-            <strong class="context-usage-value">
-              {{ formatPercent(contextSummaryProgress.ratio) }}
-            </strong>
-            <span>
-              {{ $t('chat.context_summary_remaining', { percent: formatPercent(contextSummaryProgress.remainingRatio) }) }}
-            </span>
-          </template>
-          <span v-if="!hasContextSummaryProgress || contextSummaryProgress.status === 'threshold_reached'">{{ contextSummaryStatusText }}</span>
+      <dl v-if="sessionInfo" class="request-metadata-session-times">
+        <div class="request-metadata-session-time">
+          <dt>{{ $t('chat.session_created_at') }}</dt>
+          <dd>{{ sessionInfo.created_at || '-' }}</dd>
         </div>
-        <div v-if="hasContextSummaryProgress">
-          {{ $t('chat.context_summary_usage_details', {
-            input: formatTokenCount(contextSummaryProgress.inputTokens),
-            threshold: formatTokenCount(contextSummaryProgress.triggerTokens),
-            remaining: formatTokenCount(contextSummaryProgress.remainingTokens)
-          }) }}
+        <div class="request-metadata-session-time">
+          <dt>{{ $t('chat.session_last_active') }}</dt>
+          <dd>{{ sessionInfo.last_active || '-' }}</dd>
         </div>
-      </div>
-
-      <div class="request-metadata-detail-footer">
-        <span v-if="contextSummaryProgress.status !== 'previous'">{{ $t('chat.context_summary_last_request') }}</span>
-        <dl v-if="sessionInfo" class="request-metadata-session-times">
-          <div class="request-metadata-session-time">
-            <dt>{{ $t('chat.session_created_at') }}</dt>
-            <dd>{{ sessionInfo.created_at || '-' }}</dd>
-          </div>
-          <div class="request-metadata-session-time">
-            <dt>{{ $t('chat.session_last_active') }}</dt>
-            <dd>{{ sessionInfo.last_active || '-' }}</dd>
-          </div>
-        </dl>
-      </div>
-    </section>
-
-    <section
-      class="context-usage"
-      v-show="requestMetadataCollapsed"
-      :class="{ 'is-near-threshold': contextSummaryProgress.nearThreshold === true }"
-      role="status"
-      aria-live="polite"
-    >
-      <div class="context-usage-heading">
-        <span>{{ $t('chat.context_summary_usage') }}</span>
-        <HelpTooltip :content="$t('chat.context_summary_usage_hint')" />
-        <strong v-if="hasContextSummaryProgress" class="context-usage-value">
-          {{ formatPercent(contextSummaryProgress.ratio) }}
-        </strong>
-        <span v-else>{{ contextSummaryStatusText }}</span>
-      </div>
-      <div
-        v-if="contextSummaryProgress.status === 'threshold_reached'"
-        class="context-usage-status"
-      >
-        {{ $t('chat.context_summary_reached') }}
-      </div>
-      <progress
-        v-if="hasContextSummaryProgress"
-        class="context-usage-progress"
-        :value="contextSummaryProgress.ratio"
-        max="1"
-        :aria-label="$t('chat.context_summary_usage')"
-        :aria-valuetext="contextSummaryAriaValueText"
-      ></progress>
-      <span
-        v-else
-        class="context-usage-placeholder"
-        aria-hidden="true"
-      ></span>
+      </dl>
     </section>
   </div>
 
@@ -144,6 +81,45 @@
       <el-icon aria-hidden="true"><DataAnalysis /></el-icon>
       <span>{{ $t('chat.request_metadata_short_label') }}</span>
     </button>
+    <el-tooltip placement="top-end" :show-after="200" :trigger="['hover', 'focus']">
+      <section
+        class="context-usage"
+        :class="{ 'is-near-threshold': contextSummaryProgress.nearThreshold === true }"
+        tabindex="0"
+        :aria-label="$t('chat.context_summary_usage')"
+        role="status"
+        aria-live="polite"
+      >
+        <el-progress
+          v-if="hasContextSummaryProgress"
+          class="context-usage-progress"
+          :aria-label="$t('chat.context_summary_usage')"
+          :aria-valuetext="contextSummaryAriaValueText"
+          :percentage="contextSummaryProgress.ratio * 100"
+          type="circle"
+          :width="44"
+          :stroke-width="3"
+        >
+          <span class="context-usage-percent">
+            {{ formatPercent(contextSummaryProgress.ratio) }}
+          </span>
+        </el-progress>
+        <span
+          v-else
+          class="context-usage-placeholder"
+          role="img"
+          :aria-label="contextSummaryStatusText"
+        >-</span>
+      </section>
+      <template #content>
+        <div class="context-usage-tooltip">
+          <div v-if="!hasContextSummaryProgress || contextSummaryProgress.status === 'threshold_reached'">{{ contextSummaryStatusText }}</div>
+          <div v-else>{{ $t('chat.context_summary_remaining', { percent: formatPercent(contextSummaryProgress.remainingRatio) }) }}</div>
+          <div v-if="hasContextSummaryProgress">{{ contextSummaryUsageDetails }}</div>
+          <div>{{ $t('chat.context_summary_usage_hint') }}</div>
+        </div>
+      </template>
+    </el-tooltip>
   </Teleport>
 </template>
 
@@ -151,7 +127,6 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DataAnalysis } from '@element-plus/icons-vue'
-import HelpTooltip from './HelpTooltip.vue'
 
 import {
   formatTokenCount,
@@ -209,6 +184,15 @@ const formatPercent = value => percentNumberFormatter.format(value)
 const formatPercentOrUnknown = value => Number.isFinite(value) ? formatPercent(value) : t('chat.usage_unknown')
 
 const cacheHitRateText = computed(() => formatPercentOrUnknown(getSessionCacheHitRate(props.metadata)))
+
+const contextSummaryUsageDetails = computed(() => {
+  const { inputTokens, triggerTokens, remainingTokens } = contextSummaryProgress.value
+  return t('chat.context_summary_usage_details', {
+    input: formatTokenCount(inputTokens),
+    threshold: formatTokenCount(triggerTokens),
+    remaining: formatTokenCount(remainingTokens)
+  })
+})
 
 const contextSummaryStatusText = computed(() => {
   if (contextSummaryProgress.value.status === 'summarizing') return t('chat.context_summarizing')

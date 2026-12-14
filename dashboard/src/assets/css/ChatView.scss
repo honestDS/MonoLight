@@ -46,7 +46,8 @@
 }
 
 .request-metadata-details:focus-visible,
-.llm-request-metadata-item[tabindex]:focus-visible {
+.llm-request-metadata-item[tabindex]:focus-visible,
+.context-usage:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
@@ -100,38 +101,6 @@
   white-space: nowrap;
 }
 
-.context-usage-details {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  margin-top: 12px;
-  padding-top: 10px;
-  color: var(--color-text-regular);
-  font-size: 12px;
-  line-height: 18px;
-  border-top: 1px solid var(--chat-metadata-surface-border);
-  overflow-wrap: anywhere;
-}
-
-.context-usage-details-title {
-  color: var(--color-text-main);
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.request-metadata-detail-footer {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  min-width: 0;
-  gap: 12px 24px;
-  margin-top: 8px;
-  color: var(--color-text-regular);
-  font-size: 12px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
-}
-
 .request-metadata-session-times {
   display: flex;
   align-items: baseline;
@@ -140,7 +109,10 @@
   min-width: 0;
   max-width: 100%;
   gap: 8px 24px;
-  margin: 0 0 0 auto;
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--chat-metadata-surface-border);
+  overflow-wrap: anywhere;
 }
 
 .request-metadata-session-time {
@@ -168,84 +140,66 @@
 
 .context-usage {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
-  color: var(--color-text-regular);
-  font-size: 12px;
-  line-height: 18px;
+  place-items: center;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  border-radius: var(--radius-circle);
+  font-variant-numeric: tabular-nums;
+  cursor: help;
   --context-usage-fill: var(--color-blue-500);
 }
 
-.context-usage-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+.context-usage-progress .el-progress__text {
   min-width: 0;
-  gap: 8px;
-  overflow-wrap: anywhere;
 }
 
-.context-usage-heading > * {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.context-usage-percent {
+  display: block;
+  color: var(--chat-activity-text);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.context-usage-value {
-  color: var(--color-text-main);
-  font-weight: 650;
+.context-usage-progress .el-progress-circle__track {
+  stroke: var(--color-slate-200);
 }
 
-.context-usage-status {
-  grid-row: 3;
-  min-width: 0;
-  color: var(--color-text-main);
+.context-usage-progress .el-progress-circle__path {
+  stroke: var(--context-usage-fill);
+  transition: stroke-dasharray 0.3s ease, stroke 0.3s ease, opacity 0.3s ease !important;
+}
+
+.context-usage-placeholder {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  border: 3px solid var(--color-slate-200);
+  border-radius: var(--radius-circle);
+  color: var(--color-text-regular);
   font-size: 12px;
-  line-height: 18px;
-  overflow-wrap: anywhere;
 }
 
-.context-usage-progress,
-.context-usage-placeholder {
-  grid-row: 2;
-  width: 100%;
-  height: 4px;
-  min-height: 4px;
-  margin: 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--color-slate-200);
-}
-
-.context-usage-progress {
-  display: block;
-  overflow: hidden;
-  appearance: none;
-  -webkit-appearance: none;
-}
-
-.context-usage-progress::-webkit-progress-bar {
-  background: var(--color-slate-200);
-  border-radius: var(--radius-pill);
-}
-
-.context-usage-progress::-webkit-progress-value {
-  background: var(--context-usage-fill);
-  border-radius: var(--radius-pill);
-}
-
-.context-usage-progress::-moz-progress-bar {
-  background: var(--context-usage-fill);
-  border-radius: var(--radius-pill);
-}
-
-.context-usage-placeholder {
-  display: block;
+@media (prefers-reduced-motion: reduce) {
+  .context-usage-progress .el-progress-circle__path {
+    transition: none !important;
+  }
 }
 
 .context-usage.is-near-threshold {
   --context-usage-fill: var(--el-color-warning-dark-2);
+}
+
+.context-usage-tooltip {
+  display: grid;
+  gap: 6px;
+  max-width: 360px;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .chat-main .message-list {
