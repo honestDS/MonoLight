@@ -4,32 +4,35 @@
   max-width: 100%;
 }
 
-.message-item.ai .message-sent-files {
+.message-item .message-sent-files {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   width: min(100%, 720px);
   gap: 8px;
+}
+
+.message-item.ai .message-sent-files {
   margin-top: 8px;
-  margin-bottom: 0;
+}
+
+.message-item.user .message-sent-files {
+  margin-bottom: 8px;
 }
 
 .chat-main .message-list .message-sent-files .message-attachments {
   flex: 0 0 auto;
-  width: min(100%, 720px);
+  --attachment-gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  gap: var(--attachment-gap);
   margin-bottom: 0;
 }
 
-.chat-main .message-list .message-attachments.message-sent-images {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-
 .chat-main .message-list .message-sent-images .message-attachment-item {
-  flex: initial;
+  flex: 0 0 calc((100% - 3 * var(--attachment-gap)) / 4);
   min-width: 0;
-  width: 100%;
   aspect-ratio: 1;
 }
 
@@ -56,14 +59,8 @@
   animation: sent-image-loading 1.4s ease infinite;
 }
 
-.chat-main .message-list .message-attachments.message-sent-documents {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
 .chat-main .message-list .message-sent-documents .message-attachment-item {
-  flex: initial;
+  flex: 0 0 calc((100% - var(--attachment-gap)) / 2);
   min-width: 0;
 }
 
@@ -87,6 +84,7 @@
   background: var(--color-white);
   border-color: rgba(var(--color-blue-500-rgb), 0.42);
   box-shadow: 0 4px 12px rgba(var(--color-slate-900-rgb), 0.06);
+  color: #409eff;
 }
 
 .chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file:focus-visible {
@@ -181,6 +179,9 @@
 
 .chat-main .message-list .message-attachments.message-sent-documents .message-attachment-item .msg-attachment-file .file-name-extension {
   flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-main .message-list .message-sent-documents .sent-file-size {
@@ -202,12 +203,11 @@
 
 @media (max-width: 640px) {
   .chat-main .message-list .message-attachments.message-sent-images {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 5px;
+    --attachment-gap: 5px;
   }
 
   .chat-main .message-list .message-attachments.message-sent-documents {
-    gap: 6px;
+    --attachment-gap: 6px;
   }
 
   .chat-main .message-list .message-sent-documents .message-attachment-item .msg-attachment-file {
@@ -224,6 +224,12 @@
 
   .chat-main .message-list .message-sent-documents .sent-file-size {
     font-size: 10px;
+  }
+}
+
+@container (max-width: 620px) {
+  .chat-main .message-list .message-item.user .message-sent-documents .message-attachment-item {
+    flex-basis: 100%;
   }
 }
 

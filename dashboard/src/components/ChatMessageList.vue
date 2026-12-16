@@ -156,28 +156,13 @@
             :rendered-content="renderMarkdown(getReasoningContent(msg))"
           />
 
-          <div v-if="msg.attachments && msg.attachments.length > 0" class="message-attachments">
-            <div v-for="(att, idx) in msg.attachments" :key="idx" class="message-attachment-item">
-              <el-image
-                v-if="isImageFile(att)"
-                :src="getFileObjectUrl(getAttachmentSourceUrl(att))"
-                :preview-src-list="getAttachmentImageUrls(msg)"
-                preview-teleported
-                :hide-on-click-modal="true"
-                class="msg-attachment-image"
-                @load="handleImageLoad"
-              ></el-image>
-              <a
-                v-else
-                :href="getFileObjectUrl(getAttachmentSourceUrl(att)) || '#'"
-                class="msg-attachment-file"
-                @click.prevent="handleFileDownload(getAttachmentSourceUrl(att), getFilename(att))"
-              >
-                <img src="@/assets/svg/document.svg" class="icon-document" />
-                <span class="file-name" :title="getFilename(att)">{{ getFilename(att) }}</span>
-              </a>
-            </div>
-          </div>
+          <ChatMessageAttachments
+            v-if="msg.attachments?.length > 0"
+            :files="msg.attachments.map(toUserAttachment)"
+            :preview-urls="getAttachmentImageUrls(msg)"
+            @image-load="handleImageLoad"
+            @download="handleFileDownload"
+          />
 
           <div v-if="typeof getMessageText(msg) === 'string' && getMessageText(msg).trim() && currentSessionEnableMarkdown" class="content markdown-body">
             <div v-if="msg.status === 'queued'" class="queued-indicator">
@@ -247,46 +232,13 @@
             </CollapsibleMessageText>
           </div>
 
-          <div v-if="getMessageFiles(msg).length > 0" class="message-sent-files">
-            <div v-if="getSentImageFiles(msg).length > 0" class="message-attachments message-sent-images">
-              <div v-for="file in getSentImageFiles(msg)" :key="file.id" class="message-attachment-item">
-                <el-image
-                  v-if="getFileObjectUrl(getSentFileUrl(file))"
-                  :src="getFileObjectUrl(getSentFileUrl(file))"
-                  :alt="file.name"
-                  :preview-src-list="getSentFileImageUrls(msg)"
-                  preview-teleported
-                  :hide-on-click-modal="true"
-                  fit="contain"
-                  class="msg-attachment-image"
-                  @load="handleImageLoad"
-                ></el-image>
-                <div v-else class="msg-attachment-image is-loading" aria-hidden="true"></div>
-              </div>
-            </div>
-            <div v-if="getSentDocumentFiles(msg).length > 0" class="message-attachments message-sent-documents">
-              <div v-for="file in getSentDocumentFiles(msg)" :key="file.id" class="message-attachment-item">
-                <a
-                  :href="getFileObjectUrl(getSentFileUrl(file)) || '#'"
-                  rel="noopener noreferrer"
-                  class="msg-attachment-file"
-                  @click.prevent="handleFileDownload(getSentFileUrl(file), file.name)"
-                >
-                  <span :class="['sent-file-type-icon', `is-${file.presentation.type}`]" aria-hidden="true">
-                    <span v-if="file.presentation.label">{{ file.presentation.label }}</span>
-                    <el-icon v-else><Document /></el-icon>
-                  </span>
-                  <span class="sent-file-details">
-                    <span class="file-name" :title="file.name">
-                      <span class="file-name-base">{{ file.presentation.baseName }}</span>
-                      <span v-if="file.presentation.extension" class="file-name-extension">{{ file.presentation.extension }}</span>
-                    </span>
-                    <span class="sent-file-size">{{ formatFileSize(file.size) }}</span>
-                  </span>
-                </a>
-              </div>
-            </div>
-          </div>
+          <ChatMessageAttachments
+            v-if="getMessageFiles(msg).length > 0"
+            :files="getMessageFiles(msg).map(toSentAttachment)"
+            :preview-urls="getSentFileImageUrls(msg)"
+            @image-load="handleImageLoad"
+            @download="handleFileDownload"
+          />
         </template>
           </div>
         </div>
@@ -326,12 +278,13 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { VList } from 'virtua/vue'
 import { useI18n } from 'vue-i18n'
-import { Document, WarningFilled } from '@element-plus/icons-vue'
+import { WarningFilled } from '@element-plus/icons-vue'
 import 'highlight.js/styles/github.css'
 import 'github-markdown-css/github-markdown.css'
 import VirtualizedCode from './VirtualizedCode.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import CollapsibleMessageText from './CollapsibleMessageText.vue'
+import ChatMessageAttachments from './ChatMessageAttachments.vue'
 import {
   formatTimestamp,
   getMessageTimestamp,
@@ -342,7 +295,6 @@ import { getMessageListScrollState, getReasoningCollapseName, isFollowableLlmOut
 import { useChatMessagePresentation } from '../composables/chat/useChatMessagePresentation.js'
 import { useChatAuditConfirmation } from '../composables/chat/useChatAuditConfirmation.js'
 import { useChatMessageFiles } from '../composables/chat/useChatMessageFiles.js'
-import { getSentFilePresentation } from '../utils/sentFilePresentation.js'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
@@ -404,10 +356,27 @@ const {
   getSentFileImageUrls,
   handleFileDownload
 } = useChatMessageFiles({ props, t, getMessageFiles })
-const getSentImageFiles = message => getMessageFiles(message).filter(isPreviewImage)
-const getSentDocumentFiles = message => getMessageFiles(message)
-  .filter(file => !isPreviewImage(file))
-  .map(file => ({ ...file, presentation: getSentFilePresentation(file.name) }))
+const toUserAttachment = (path, index) => {
+  const sourceUrl = getAttachmentSourceUrl(path)
+  return {
+    id: index,
+    name: getFilename(path),
+    isImage: isImageFile(path),
+    sourceUrl,
+    objectUrl: getFileObjectUrl(sourceUrl)
+  }
+}
+const toSentAttachment = (file) => {
+  const sourceUrl = getSentFileUrl(file)
+  return {
+    id: file.id,
+    name: file.name,
+    isImage: isPreviewImage(file),
+    sourceUrl,
+    objectUrl: getFileObjectUrl(sourceUrl),
+    sizeLabel: formatFileSize(file.size)
+  }
+}
 const virtualList = ref(null)
 const maintainScrollPosition = ref(false)
 let bottomScrollRequest = 0
