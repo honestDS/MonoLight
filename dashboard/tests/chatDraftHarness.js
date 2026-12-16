@@ -42,6 +42,7 @@ import { groupChatSessions } from '../src/utils/chatPresentation.js'
 import * as historyPagination from '../src/composables/chat/historyPagination.js'
 import * as chatTransportRuntime from '../src/composables/chat/chatTransportRuntime.js'
 import { useChatState } from '../src/composables/chat/useChatState.js'
+import { useChatComposer } from '../src/composables/chat/useChatComposer.js'
 import { CHAT_DRAFT_STORAGE_PREFIX, useChatDrafts } from '../src/composables/chat/useChatDrafts.js'
 import { createSessionTaskController } from '../src/composables/chat/sessionTasks.js'
 import { defaultSessionSettings, PAGE_SIZE, SESSION_MAX_TURNS_UPPER_BOUND } from '../src/constants/index.js'
@@ -776,7 +777,9 @@ export const createHarness = async (t, options = {}) => {
     watch,
     inject: key => provided.get(key) ?? null,
     onMounted: callback => mountedCallbacks.push(callback),
+    onBeforeUnmount: callback => onBeforeUnmountCallbacks.push(callback),
     onUnmounted: callback => unmountedCallbacks.push(callback),
+    document: new EventTarget(),
     ElMessage,
     defaultSessionSettings,
     ClickOutside: {},
@@ -793,6 +796,7 @@ export const createHarness = async (t, options = {}) => {
     ChatMessageList: {},
     SessionTodoPanel: {},
     HelpTooltip: {},
+    useChatComposer,
     useChatSession,
     SESSION_TASKS_KEY: 'sessionTasks',
     createSessionAgentSettingUpdater: sessionAgentSettings.createSessionAgentSettingUpdater,
@@ -819,7 +823,6 @@ export const createHarness = async (t, options = {}) => {
   for (const name of [
     'useChatViewLayout',
     'useChatViewSettings',
-    'useChatComposer',
     'useChatViewNavigation'
   ]) {
     Object.assign(viewDependencies, loadPath(

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { nextTick, ref } from 'vue'
 import { useChatComposer } from '../../../src/composables/chat/useChatComposer.js'
+import { createHarness } from './sessionNavigationHarness.js'
 
 function deferred() {
   let resolve
@@ -11,6 +12,18 @@ function deferred() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+function _dragEvent(target, dataTransfer = { types: ['Files'], files: [] }, relatedTarget = null) {
+  return {
+    target,
+    dataTransfer,
+    relatedTarget,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true
+    }
+  }
 }
 
 function makeFixture() {
@@ -106,7 +119,8 @@ function makeFixture() {
     api,
     fileApi,
     notify,
-    translate: key => key
+    translate: key => key,
+    chatMainRef: ref({ contains: target => target === 'message' || target === 'input' })
   })
 
   return {
@@ -618,4 +632,191 @@ test('pastes explicit clipboard files through upload, ignores directories, and l
     uid: 'existing',
     name: 'existing.txt'
   }])
+})
+
+test('shows file drag guidance across chat children and clears it when leaving the window', () => {
+  const { chat, composer, uploadRequests } = makeFixture()
+  const { fileDragEvents: events, isFileDragActive } = composer
+
+  for (const action of ['dragenter', 'dragover', 'dragover']) {
+    const event = _dragEvent('message')
+    events[action](event)
+
+    assert.equal(event.defaultPrevented, true)
+    assert.equal(event.dataTransfer.dropEffect, 'copy')
+    assert.equal(isFileDragActive.value, true)
+  }
+
+  events.dragenter(_dragEvent('input'))
+  events.dragleave(_dragEvent('message'))
+  assert.equal(isFileDragActive.value, true)
+
+  events.dragleave(_dragEvent('input', undefined, 'message'))
+  assert.equal(isFileDragActive.value, true)
+
+  events.dragenter(_dragEvent('message'))
+
+  const windowDragLeave = _dragEvent('message', { types: [] })
+  events.dragleave(windowDragLeave)
+  assert.equal(isFileDragActive.value, false)
+
+  events.dragleave(windowDragLeave)
+  assert.equal(isFileDragActive.value, false)
+  assert.deepEqual(chat.attachments.value, [])
+  assert.deepEqual(composer.uploadFileList.value, [])
+  assert.deepEqual(uploadRequests, [])
+})
+
+test('uploads eligible files dropped into the chat and keeps attachments independent', async t => {
+  const { chat, composer, uploadRequests, sendPayloads, enqueuePayloads } = makeFixture()
+  const { fileDragEvents: events, isFileDragActive } = composer
+
+  chat.inputMsg.value = 'keep this draft'
+  const imageFile = new File(['image'], 'image.png', { type: 'image/png' })
+  const emptyFile = new File([], 'empty.bin')
+  const directoryFile = new File([], 'folder')
+  const transfer = {
+    types: ['Files'],
+    files: [imageFile, emptyFile, directoryFile],
+    items: [
+      { kind: 'file', getAsFile: () => imageFile },
+      { kind: 'file', getAsFile: () => emptyFile },
+      { kind: 'string' },
+      { kind: 'file', getAsFile: () => directoryFile, webkitGetAsEntry: () => ({ isDirectory: true }) },
+      { kind: 'file', getAsFile: () => null }
+    ]
+  }
+
+  events.dragenter(_dragEvent('input', transfer))
+  assert.equal(isFileDragActive.value, true)
+
+  const dropEvent = _dragEvent('input', transfer)
+  events.drop(dropEvent)
+  assert.equal(dropEvent.defaultPrevented, true)
+  assert.equal(isFileDragActive.value, false)
+  await nextTick()
+
+  assert.deepEqual(uploadRequests.map(({ file, sessionId }) => [file.name, sessionId]), [
+    ['image.png', 'session-a'],
+    ['empty.bin', 'session-a']
+  ])
+  assert.equal(chat.attachments.value.length, 2)
+  assert.notEqual(chat.attachments.value[0].uid, chat.attachments.value[1].uid)
+
+  const imageUpload = composer.uploadFileList.value.find(file => file.name === 'image.png')
+  const emptyUpload = composer.uploadFileList.value.find(file => file.name === 'empty.bin')
+  t.after(() => URL.revokeObjectURL(imageUpload.url))
+  assert.match(imageUpload.url, /^blob:/)
+  assert.equal(emptyUpload.url, '')
+  const imageAttachment = chat.attachments.value.find(({ uid }) => uid === imageUpload.uid)
+  assert.ok(imageAttachment)
+
+  composer.handleRemoveCustomFile(emptyUpload)
+  assert.deepEqual(chat.attachments.value, [imageAttachment])
+  assert.deepEqual(composer.uploadFileList.value, [imageUpload])
+  assert.equal(chat.inputMsg.value, 'keep this draft')
+  assert.deepEqual(sendPayloads, [])
+  assert.deepEqual(enqueuePayloads, [])
+})
+
+test('blocks external file drops outside writable chat targets', () => {
+  for (const target of ['sidebar', 'input']) {
+    const { chat, composer, uploadRequests } = makeFixture()
+    const { fileDragEvents: events, isFileDragActive } = composer
+    const existingAttachment = { uid: 'existing', name: 'existing.txt', path: '/existing' }
+    const existingUpload = { uid: 'existing', name: 'existing.txt' }
+    const transfer = {
+      types: ['Files'],
+      files: [new File(['blocked'], 'blocked.txt')]
+    }
+
+    chat.attachments.value = [existingAttachment]
+    composer.uploadFileList.value = [existingUpload]
+    events.dragenter(_dragEvent('input', transfer))
+    assert.equal(isFileDragActive.value, true)
+
+    chat.isCurrentSessionReadOnly.value = target === 'input'
+    const dropEvent = _dragEvent(target, transfer)
+    events.drop(dropEvent)
+    assert.equal(dropEvent.defaultPrevented, true)
+    assert.equal(isFileDragActive.value, false)
+
+    const dragOverEvent = _dragEvent(target, transfer)
+    events.dragover(dragOverEvent)
+    assert.equal(dragOverEvent.defaultPrevented, true)
+    assert.equal(dragOverEvent.dataTransfer.dropEffect, 'none')
+    assert.deepEqual(uploadRequests, [])
+    assert.deepEqual(chat.attachments.value, [existingAttachment])
+    assert.deepEqual(composer.uploadFileList.value, [existingUpload])
+  }
+})
+
+test('preserves default handling for text and link drops', () => {
+  const { composer, uploadRequests } = makeFixture()
+  const { fileDragEvents: events, isFileDragActive } = composer
+
+  for (const types of [['text/plain'], ['text/uri-list', 'text/plain']]) {
+    for (const action of ['dragenter', 'dragover', 'drop']) {
+      const event = _dragEvent('input', { types })
+      events[action](event)
+
+      assert.equal(event.defaultPrevented, false)
+      assert.equal(isFileDragActive.value, false)
+      assert.deepEqual(uploadRequests, [])
+    }
+  }
+})
+
+test('accepts external file drops after an internal drag ends and removes page listeners', async t => {
+  const uploads = []
+  const harness = await createHarness(t, {
+    fileApi: {
+      async upload(file, sessionId) {
+        uploads.push({ file, sessionId })
+        return { data: { path: `/uploads/${file.name}` } }
+      }
+    }
+  })
+  const input = {}
+  harness.module.chatMainRef.value = { contains: target => target === input }
+  const { isFileDragActive } = harness.module
+  const file = new File(['external'], 'external.txt', { type: 'text/plain' })
+  const _dispatch = type => {
+    const event = new Event(type, { cancelable: true })
+    Object.defineProperty(event, 'target', { value: input })
+    event.dataTransfer = { types: ['Files'], files: type === 'drop' ? [file] : [] }
+    harness.document.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  assert.equal(_dispatch('dragstart'), false)
+  assert.equal(_dispatch('dragover'), false)
+  assert.equal(_dispatch('drop'), false)
+  assert.equal(isFileDragActive.value, false)
+  assert.deepEqual(uploads, [])
+
+  assert.equal(_dispatch('dragend'), false)
+  assert.equal(_dispatch('dragenter'), true)
+  assert.equal(isFileDragActive.value, true)
+  assert.equal(_dispatch('dragover'), true)
+  assert.equal(_dispatch('dragleave'), false)
+  assert.equal(isFileDragActive.value, false)
+  assert.equal(_dispatch('dragenter'), true)
+
+  assert.equal(_dispatch('drop'), true)
+  assert.equal(isFileDragActive.value, false)
+  await harness.flush()
+
+  assert.deepEqual(uploads, [{ file, sessionId: '' }])
+  assert.deepEqual(harness.chat.attachments.value, [{
+    uid: file.uid,
+    name: file.name,
+    path: `/uploads/${file.name}`
+  }])
+
+  harness.unmount()
+  for (const type of ['dragenter', 'dragover', 'drop']) {
+    assert.equal(_dispatch(type), false)
+  }
+  assert.deepEqual(uploads, [{ file, sessionId: '' }])
 })

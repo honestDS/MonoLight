@@ -9,6 +9,7 @@ import {
 } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createSessionAgentSettingUpdater } from '../../../src/composables/chat/sessionAgentSettings.js'
+import { useChatComposer } from '../../../src/composables/chat/useChatComposer.js'
 import {
   defaultSessionSettings,
   SESSION_MAX_TURNS_UPPER_BOUND
@@ -62,10 +63,6 @@ const useChatViewSettingsScript = stripImports(readFileSync(
   new URL('../../../src/composables/chat/useChatViewSettings.js', import.meta.url),
   'utf8'
 )).replace(/\bexport\s+function\b/g, 'function')
-const useChatComposerScript = stripImports(readFileSync(
-  new URL('../../../src/composables/chat/useChatComposer.js', import.meta.url),
-  'utf8'
-)).replace(/\bexport\s+function\b/g, 'function')
 const useChatViewNavigationScript = stripImports(readFileSync(
   new URL('../../../src/composables/chat/useChatViewNavigation.js', import.meta.url),
   'utf8'
@@ -73,7 +70,6 @@ const useChatViewNavigationScript = stripImports(readFileSync(
 const chatViewScript = [
   useChatViewLayoutScript,
   useChatViewSettingsScript,
-  useChatComposerScript,
   useChatViewNavigationScript,
   stripImports(scriptMatch[1])
 ].join('\n')
@@ -228,6 +224,7 @@ const createHarness = async (t, options = {}) => {
   }
 
   const mountedCallbacks = []
+  const beforeUnmountCallbacks = []
   const unmountedCallbacks = []
   const tTranslate = typeof options.translate === 'function'
     ? options.translate
@@ -261,7 +258,9 @@ const createHarness = async (t, options = {}) => {
   const context = vm.createContext({
     ref,
     onMounted: callback => mountedCallbacks.push(callback),
+    onBeforeUnmount: callback => beforeUnmountCallbacks.push(callback),
     onUnmounted: callback => unmountedCallbacks.push(callback),
+    document: new EventTarget(),
     computed,
     nextTick,
     watch,
@@ -285,7 +284,7 @@ const createHarness = async (t, options = {}) => {
     SESSION_TASKS_KEY: Symbol('session-tasks'),
     defaultSessionSettings,
     createSessionAgentSettingUpdater,
-    fileApi: { upload: async () => ({ data: {} }) },
+    fileApi: options.fileApi ?? { upload: async () => ({ data: {} }) },
     chatApi,
     profileApi,
     SESSION_MAX_TURNS_UPPER_BOUND,
@@ -294,6 +293,7 @@ const createHarness = async (t, options = {}) => {
     resolveSessionProfileDisplayId,
     resolveSessionProfilePlaceholder,
     resolveProfileOwnerUid,
+    useChatComposer,
     shouldDeferChatContent,
     shouldExposeChatContent,
     shouldReleaseChatContent,
@@ -308,7 +308,24 @@ const createHarness = async (t, options = {}) => {
   let module
   scope.run(() => {
     vm.runInContext(
-      `${chatViewScript}\nglobalThis.__module = { handleSelectSession, handleCreateNewSession, currentSessionId, inputMsg, messages, sessionEngaged, deferredContentSessionId, currentUid, groupedSessions, collapsedGroups, toggleGroup, sessionsPanelOpen, toggleSessionsPanel, closeSessionsPanel }`,
+      `${chatViewScript}\nglobalThis.__module = {
+        handleSelectSession,
+        handleCreateNewSession,
+        currentSessionId,
+        inputMsg,
+        messages,
+        sessionEngaged,
+        deferredContentSessionId,
+        currentUid,
+        groupedSessions,
+        collapsedGroups,
+        toggleGroup,
+        sessionsPanelOpen,
+        toggleSessionsPanel,
+        closeSessionsPanel,
+        chatMainRef,
+        isFileDragActive
+      }`,
       context,
       { filename: 'ChatView.vue?script-setup' }
     )
@@ -320,6 +337,7 @@ const createHarness = async (t, options = {}) => {
   const harness = {
     chat,
     module,
+    document: context.document,
     router,
     loadRequests,
     selectCalls,
@@ -342,6 +360,7 @@ const createHarness = async (t, options = {}) => {
     unmount: () => {
       if (unmounted) return
       unmounted = true
+      for (const callback of beforeUnmountCallbacks.splice(0)) callback()
       for (const callback of unmountedCallbacks.splice(0)) callback()
       scope.stop()
     }

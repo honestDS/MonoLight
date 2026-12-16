@@ -1,4 +1,20 @@
-import { computed, nextTick, ref } from 'vue'
+import { genFileId } from 'element-plus'
+import { computed, nextTick, ref, shallowRef } from 'vue'
+
+function _getTransferFiles(transfer) {
+  const items = transfer?.items
+  if (!items || items.length === 0) return transfer?.files || []
+
+  const files = []
+  for (const item of items) {
+    if (item.kind !== 'file') continue
+    if (item.webkitGetAsEntry?.()?.isDirectory) continue
+    const file = item.getAsFile()
+    if (!file) continue
+    files.push(file)
+  }
+  return files
+}
 
 export function useChatComposer({
   chat,
@@ -6,7 +22,8 @@ export function useChatComposer({
   api,
   fileApi,
   notify,
-  translate
+  translate,
+  chatMainRef
 }) {
   const {
     isStopping,
@@ -194,39 +211,84 @@ export function useChatComposer({
     }
   }
 
-  // 处理粘贴上传
-  const handlePaste = (e) => {
+  const _uploadTransferFiles = (transfer, isPaste = false) => {
     if (isCurrentSessionReadOnly.value) return
 
-    const clipboardData = e.clipboardData || window.clipboardData
-    if (!clipboardData) return
-
-    const items = clipboardData.items
-    if (!items) return
-
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].kind === 'file') {
-        const file = items[i].getAsFile()
-        if (file) {
-          // 拦截文件夹：如果是文件夹，在部分浏览器中其 size 为 0 或 type 为空，通常通过 webkitGetAsEntry 区分
-          const entry = items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
-          if (entry && entry.isDirectory) {
-            continue // 拒绝并忽略文件夹的粘贴
-          }
-
-          // 如果没有名字，通常是截图，给个默认名字
-          if (file.name === 'image.png' || !file.name) {
-            Object.defineProperty(file, 'name', {
-              writable: true,
-              value: `screenshot_${Date.now()}.png`
-            })
-          }
-          // 复用 handleUpload 处理，手动指定一个临时 uid
-          file.uid = Date.now() + i
-          handleUpload({ file })
-        }
+    for (const file of _getTransferFiles(transfer)) {
+      if (isPaste && (file.name === 'image.png' || !file.name)) {
+        Object.defineProperty(file, 'name', {
+          writable: true,
+          value: `screenshot_${Date.now()}.png`
+        })
       }
+      file.uid = genFileId()
+      handleUpload({ file })
     }
+  }
+
+  // 处理粘贴上传
+  const handlePaste = (e) => {
+    _uploadTransferFiles(e.clipboardData || window.clipboardData, true)
+  }
+
+  const lastDroppableTarget = shallowRef(null)
+  let isInternalDrag = false
+
+  const isFileDragActive = computed(() =>
+    Boolean(lastDroppableTarget.value) && !isCurrentSessionReadOnly.value
+  )
+
+  const _isExternalFileDrag = (event) =>
+    !isInternalDrag && event.dataTransfer?.types?.includes('Files')
+
+  const _isWritableChatDropTarget = (target) =>
+    !isCurrentSessionReadOnly.value && chatMainRef.value?.contains(target)
+
+  const _handleFileDragStart = (event) => {
+    isInternalDrag = !event.defaultPrevented
+  }
+
+  const _handleFileDragEnd = () => {
+    isInternalDrag = false
+    lastDroppableTarget.value = null
+  }
+
+  const _handleFileDragOver = (event) => {
+    if (!_isExternalFileDrag(event)) return
+    event.preventDefault()
+    if (_isWritableChatDropTarget(event.target)) {
+      event.dataTransfer.dropEffect = 'copy'
+      lastDroppableTarget.value = event.target
+      return
+    }
+    event.dataTransfer.dropEffect = 'none'
+    lastDroppableTarget.value = null
+  }
+
+  const _handleFileDragLeave = (event) => {
+    // 新子元素的 dragenter 可能先于原元素的 dragleave。
+    if (
+      event.target !== lastDroppableTarget.value ||
+      chatMainRef.value?.contains(event.relatedTarget)
+    ) return
+    lastDroppableTarget.value = null
+  }
+
+  const _handleFileDrop = (event) => {
+    lastDroppableTarget.value = null
+    if (!_isExternalFileDrag(event)) return
+    event.preventDefault()
+    if (!_isWritableChatDropTarget(event.target)) return
+    _uploadTransferFiles(event.dataTransfer)
+  }
+
+  const fileDragEvents = {
+    dragstart: _handleFileDragStart,
+    dragend: _handleFileDragEnd,
+    dragenter: _handleFileDragOver,
+    dragover: _handleFileDragOver,
+    dragleave: _handleFileDragLeave,
+    drop: _handleFileDrop
   }
 
   return {
@@ -240,6 +302,8 @@ export function useChatComposer({
     uploadFileList,
     handleUpload,
     handleRemoveCustomFile,
-    handlePaste
+    handlePaste,
+    isFileDragActive,
+    fileDragEvents
   }
 }

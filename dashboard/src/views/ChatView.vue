@@ -431,6 +431,12 @@
           </div>
         </div>
       </div>
+      <Transition name="chat-file-drop">
+        <div v-if="isFileDragActive" class="chat-file-drop-overlay" role="status">
+          <el-icon class="chat-file-drop-icon" aria-hidden="true"><UploadFilled /></el-icon>
+          <span>{{ $t('chat.drop_to_upload') }}</span>
+        </div>
+      </Transition>
     </div>
     <SessionTodoPanel
       :plan="currentTodoPlan"
@@ -441,9 +447,9 @@
 </template>
 
 <script setup>
-import { ref, inject, computed } from 'vue'
+import { ref, inject, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
-import { ChatLineSquare, Delete, InfoFilled, Plus, Refresh, Folder, ArrowDown } from '@element-plus/icons-vue'
+import { ChatLineSquare, Delete, InfoFilled, Plus, Refresh, Folder, ArrowDown, UploadFilled } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import ChatMessageList from '../components/ChatMessageList.vue'
@@ -482,8 +488,23 @@ const composer = useChatComposer({
   api: chatApi,
   fileApi,
   notify: ElMessage,
-  translate: t
+  translate: t,
+  chatMainRef: layout.chatMainRef
 })
+const fileDragListeners = Object.entries(composer.fileDragEvents)
+
+onMounted(() => {
+  for (const [eventName, handler] of fileDragListeners) {
+    document.addEventListener(eventName, handler)
+  }
+})
+
+onBeforeUnmount(() => {
+  for (const [eventName, handler] of fileDragListeners) {
+    document.removeEventListener(eventName, handler)
+  }
+})
+
 const navigation = useChatViewNavigation({
   chat,
   layout,
@@ -584,7 +605,8 @@ const {
   uploadFileList,
   handleUpload,
   handleRemoveCustomFile,
-  handlePaste
+  handlePaste,
+  isFileDragActive
 } = composer
 
 const {

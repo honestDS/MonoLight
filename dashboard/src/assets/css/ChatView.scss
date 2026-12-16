@@ -22,6 +22,58 @@
   position: relative;
 }
 
+.chat-file-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px;
+  box-sizing: border-box;
+  color: var(--chat-activity-text);
+  background: var(--chat-activity-background);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 14px;
+    border: 2px dashed var(--chat-activity-spinner);
+    border-radius: var(--radius-16);
+  }
+
+  > span {
+    min-width: 0;
+    max-width: 100%;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+}
+
+.chat-file-drop-icon {
+  font-size: 56px;
+  color: var(--chat-activity-spinner);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-file-drop-enter-active,
+  .chat-file-drop-leave-active {
+    transition: opacity 0.14s ease;
+  }
+
+  .chat-file-drop-enter-from,
+  .chat-file-drop-leave-to {
+    opacity: 0;
+  }
+}
+
 .llm-request-metadata {
   width: calc(100% - 40px);
   margin-inline: auto;
