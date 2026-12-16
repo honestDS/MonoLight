@@ -76,6 +76,20 @@
     min-width: 0;
   }
 
+  .el-form-item__content {
+    min-width: 0;
+    gap: 0;
+  }
+
+  .help-text {
+    flex-basis: 100%;
+    width: 100%;
+    min-width: 0;
+    line-height: 1.5;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .scheduled-task-schedule-fields {
     display: flex;
     flex-direction: column;
@@ -212,6 +226,8 @@
   }
 
   .scheduled-task-schedule-error {
+    flex-basis: 100%;
+    width: 100%;
     color: var(--el-color-danger);
     font-size: 13px;
     line-height: 1.5;

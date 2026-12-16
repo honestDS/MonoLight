@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import {
   buildSchedulePayload,
   describeSchedule,
@@ -67,6 +67,8 @@ const fillForm = (form, overrides = {}) => Object.assign(form, {
 const createHarness = (options = {}) => {
   const messages = []
   const mountedCallbacks = []
+  const beforeUnmountCallbacks = []
+  const scope = effectScope()
   const locale = ref(options.locale ?? 'en')
   const apiState = {
     listRequests: [],
@@ -129,6 +131,8 @@ const createHarness = (options = {}) => {
     computed,
     nextTick,
     watch,
+    setTimeout: (...args) => setTimeout(...args),
+    clearTimeout: (...args) => clearTimeout(...args),
     buildSchedulePayload,
     describeSchedule,
     getScheduleDefaults,
@@ -139,9 +143,10 @@ const createHarness = (options = {}) => {
     chatApi: { sessionsList: async () => ({ data: { data: [] } }) },
     scheduledTaskApi,
     onMounted: callback => mountedCallbacks.push(callback),
+    onBeforeUnmount: callback => beforeUnmountCallbacks.push(callback),
   })
 
-  vm.runInContext(`${stripSingleLineImports(scriptMatch[1])}
+  scope.run(() => vm.runInContext(`${stripSingleLineImports(scriptMatch[1])}
   globalThis.__page = {
     form,
     showDialog,
@@ -155,15 +160,18 @@ const createHarness = (options = {}) => {
     previewLoading,
     previewMatches,
     previewError,
+    cronFieldError,
     scheduleValidationError,
+    scheduleValidationField,
     previewExpanded,
     scheduleKey,
     closeDialog,
     formatTime,
     dialogVisible,
-    submitting
+    submitting,
+    canSaveSchedule
   }
-`, context, { filename: 'ScheduledTasksView.vue?script-setup' })
+`, context, { filename: 'ScheduledTasksView.vue?script-setup' }))
 
   return {
     apiState,
@@ -172,6 +180,10 @@ const createHarness = (options = {}) => {
     confirmationCalls,
     locale,
     page: context.__page,
+    unmount: () => {
+      beforeUnmountCallbacks.forEach(callback => callback())
+      scope.stop()
+    },
     settleConfirmation: (action = 'confirm') => {
       const pending = pendingConfirmations.shift()
       assert.ok(pending, 'a confirmation must be pending')

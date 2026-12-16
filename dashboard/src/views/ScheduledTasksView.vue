@@ -133,17 +133,19 @@
           </template>
 
           <el-form-item v-if="form.schedule_mode === 'cron'" :label="$t('scheduledTasks.cron_expression')">
-            <el-input v-model="form.cron_expression" :placeholder="$t('scheduledTasks.cron_hint')" />
+            <el-input v-model="form.cron_expression" :placeholder="$t('scheduledTasks.invalid_cron')" />
+            <div v-if="cronFieldError" class="scheduled-task-schedule-error mt-4" role="alert">{{ cronFieldError }}</div>
             <div class="help-text mt-4">{{ $t('scheduledTasks.cron_hint') }}</div>
           </el-form-item>
           <el-form-item v-if="isCalendarSchedule || form.schedule_mode === 'cron'" :label="$t('scheduledTasks.timezone')">
             <el-select v-model="form.timezone" class="full-width-input" filterable allow-create default-first-option :aria-label="$t('scheduledTasks.timezone')">
               <el-option v-for="timezone in timeZoneOptions" :key="timezone" :label="timezone" :value="timezone" />
             </el-select>
+            <div v-if="scheduleValidationField === 'timezone' && scheduleValidationError" class="scheduled-task-schedule-error mt-4" role="alert">{{ scheduleValidationError }}</div>
             <div class="help-text mt-4">{{ $t('scheduledTasks.timezone_hint') }}</div>
           </el-form-item>
 
-          <div v-if="scheduleValidationError" class="scheduled-task-schedule-error" role="alert">{{ scheduleValidationError }}</div>
+          <div v-if="form.schedule_mode !== 'cron' && scheduleValidationField !== 'timezone' && scheduleValidationError" class="scheduled-task-schedule-error" role="alert">{{ scheduleValidationError }}</div>
         </div>
 
         <el-form-item :label="$t('scheduledTasks.schedule_summary')">
@@ -161,10 +163,10 @@
                 </el-icon>
               </el-button>
             </div>
-            <div v-if="previewError" class="scheduled-task-schedule-error" role="alert">{{ previewError }}</div>
+            <div v-if="previewLoading" class="help-text" role="status">{{ $t('scheduledTasks.preview_loading') }}</div>
+            <div v-if="form.schedule_mode !== 'cron' && previewError" class="scheduled-task-schedule-error" role="alert">{{ previewError }}</div>
             <div id="scheduled-task-preview-details" v-show="previewExpanded">
-              <div v-if="previewLoading" class="help-text" role="status">{{ $t('scheduledTasks.preview_pending') }}</div>
-              <template v-else-if="previewMatches">
+              <template v-if="!previewLoading && previewMatches">
                 <div class="scheduled-task-preview-timezone">
                   <span>{{ $t('scheduledTasks.timezone') }}</span>
                   <strong>{{ previewDisplayTimeZone }}</strong>
@@ -193,14 +195,14 @@
       </el-form>
       <template #footer>
         <el-button @click="closeDialog" size="default">{{ $t('scheduledTasks.cancel') }}</el-button>
-        <el-button type="primary" @click="submitForm" size="default" :loading="submitting" :disabled="previewLoading || !previewMatches">{{ $t('scheduledTasks.save') }}</el-button>
+        <el-button type="primary" @click="submitForm" size="default" :loading="submitting" :disabled="!canSaveSchedule">{{ $t('scheduledTasks.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, ArrowUp } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -270,6 +272,7 @@ const timeZoneOptions = computed(() => {
 
 const isCalendarSchedule = computed(() => ['daily', 'weekly', 'monthly', 'yearly'].includes(form.schedule_mode))
 const scheduleValidationError = ref('')
+const scheduleValidationField = ref('')
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewTimes = ref([])
@@ -277,6 +280,7 @@ const previewTimezone = ref('')
 const previewKey = ref('')
 const previewExpanded = ref(false)
 let previewRequestSequence = 0
+let previewTimer = null
 
 const scheduleKey = computed(() => {
   try {
@@ -300,6 +304,17 @@ const previewMatches = computed(() => Boolean(
   previewKey.value === scheduleKey.value &&
   previewTimes.value.length
 ))
+
+const cronFieldError = computed(() => {
+  if (form.schedule_mode !== 'cron' || scheduleValidationField.value === 'timezone') return ''
+  return scheduleValidationError.value || previewError.value
+})
+
+const canSaveSchedule = computed(() => {
+  if (!scheduleKey.value) return false
+  if (form.schedule_mode !== 'cron') return true
+  return !previewLoading.value && previewMatches.value
+})
 
 const previewDisplayTimeZone = computed(() => previewTimezone.value || browserTimeZone || '-')
 
@@ -378,9 +393,6 @@ const showDialog = (type, row = null) => {
     form.message = row.message || ''
   }
   dialogVisible.value = true
-  nextTick(() => {
-    if (dialogVisible.value && scheduleKey.value) previewSchedule()
-  })
 }
 
 const getScheduleErrorMessage = (error, fallback = 'scheduledTasks.preview_failed') => {
@@ -389,7 +401,13 @@ const getScheduleErrorMessage = (error, fallback = 'scheduledTasks.preview_faile
   return rawMessage || t(fallback)
 }
 
+const _clearPreviewTimer = () => {
+  clearTimeout(previewTimer)
+  previewTimer = null
+}
+
 const invalidatePreview = () => {
+  _clearPreviewTimer()
   previewRequestSequence += 1
   previewLoading.value = false
   previewError.value = ''
@@ -398,16 +416,20 @@ const invalidatePreview = () => {
   previewKey.value = ''
   previewExpanded.value = false
   scheduleValidationError.value = ''
+  scheduleValidationField.value = ''
 }
 
 const previewSchedule = async () => {
   if (!dialogVisible.value || previewLoading.value) return
+  _clearPreviewTimer()
 
   let schedulePayload
   try {
     schedulePayload = buildSchedulePayload(form)
   } catch (error) {
     invalidatePreview()
+    scheduleValidationField.value = ''
+    if (error?.message === 'scheduledTasks.invalid_timezone') scheduleValidationField.value = 'timezone'
     scheduleValidationError.value = getScheduleErrorMessage(error)
     return
   }
@@ -471,6 +493,8 @@ const buildPayload = () => {
   try {
     schedulePayload = buildSchedulePayload(form)
   } catch (error) {
+    scheduleValidationField.value = ''
+    if (error?.message === 'scheduledTasks.invalid_timezone') scheduleValidationField.value = 'timezone'
     const message = getScheduleErrorMessage(error, 'scheduledTasks.invalid_schedule')
     scheduleValidationError.value = message
     ElMessage.warning(message)
@@ -478,6 +502,7 @@ const buildPayload = () => {
   }
 
   scheduleValidationError.value = ''
+  scheduleValidationField.value = ''
   const payload = {
     name: form.name,
     session_id: form.session_id,
@@ -489,11 +514,11 @@ const buildPayload = () => {
 }
 
 const submitForm = async () => {
-  if (submitting.value || previewLoading.value) return
+  if (submitting.value) return
   const payload = buildPayload()
   if (!payload) return
-  if (!scheduleKey.value || previewKey.value !== scheduleKey.value || !previewTimes.value.length) {
-    const message = t('scheduledTasks.preview_required')
+  if (!canSaveSchedule.value) {
+    const message = previewError.value || t('scheduledTasks.preview_required')
     scheduleValidationError.value = message
     ElMessage.warning(message)
     return
@@ -560,14 +585,18 @@ const handleSizeChange = () => {
   loadTasks()
 }
 
-watch(scheduleKey, () => {
+watch([dialogVisible, () => form.schedule_mode, scheduleKey, () => form.cron_expression, () => form.timezone], () => {
   invalidatePreview()
+  if (!dialogVisible.value || form.schedule_mode !== 'cron') return
+  previewTimer = setTimeout(previewSchedule, 400)
 }, { flush: 'sync' })
 
 onMounted(() => {
   loadSessions()
   loadTasks()
 })
+
+onBeforeUnmount(invalidatePreview)
 </script>
 
 <style lang="scss">

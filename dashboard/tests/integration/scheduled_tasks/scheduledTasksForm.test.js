@@ -5,7 +5,6 @@ import { getBrowserTimeZone } from '../../../src/utils/scheduledTaskSchedule.js'
 import {
   createHarness,
   fillForm,
-  flushPreview,
   flushVue,
   previewResponse,
   snapshot,
@@ -136,6 +135,10 @@ test('yearly create previews, toggles, and saves the encoded rule', async () => 
   })
   await flushVue()
 
+  assert.equal(apiState.previewRequests.length, 0)
+  assert.equal(page.canSaveSchedule.value, true)
+
+  await page.togglePreview()
   assert.equal(apiState.previewRequests.length, 1)
   assert.deepEqual(snapshot(apiState.previewRequests[0].payload), {
     cron_expression: '15 9 31 12 *',
@@ -144,12 +147,12 @@ test('yearly create previews, toggles, and saves the encoded rule', async () => 
   })
   assert.deepEqual(snapshot(page.previewTimes.value), nextRunTimes)
   assert.equal(page.previewMatches.value, true)
-  assert.equal(page.previewExpanded.value, false)
+  assert.equal(page.previewExpanded.value, true)
 
   await page.togglePreview()
-  assert.equal(page.previewExpanded.value, true)
-  await page.togglePreview()
   assert.equal(page.previewExpanded.value, false)
+  await page.togglePreview()
+  assert.equal(page.previewExpanded.value, true)
   assert.equal(apiState.previewRequests.length, 1)
 
   await page.submitForm()
@@ -171,15 +174,8 @@ test('yearly edit backfills the form, invalidates stale previews, and updates th
     '2032-02-29T00:00:00.000Z',
     '2036-02-29T00:00:00.000Z',
   ]
-  const updatedNextRunTimes = [
-    '2027-03-01T00:00:00.000Z',
-    '2028-03-01T00:00:00.000Z',
-    '2029-03-01T00:00:00.000Z',
-  ]
   const { apiState, page } = createHarness({
-    previewHandler: request => request.payload.cron_expression === '0 9 29 2 *'
-      ? previewResponse(initialNextRunTimes)
-      : previewResponse(updatedNextRunTimes),
+    previewResponse: previewResponse(initialNextRunTimes),
   })
   page.showDialog('edit', {
     id: 42,
@@ -198,6 +194,10 @@ test('yearly edit backfills the form, invalidates stale previews, and updates th
   assert.equal(page.form.timezone, 'Asia/Tokyo')
 
   await flushVue()
+  assert.equal(apiState.previewRequests.length, 0)
+  assert.equal(page.canSaveSchedule.value, true)
+
+  await page.togglePreview()
   assert.equal(apiState.previewRequests.length, 1)
   assert.deepEqual(snapshot(apiState.previewRequests[0].payload), {
     cron_expression: '0 9 29 2 *',
@@ -206,8 +206,6 @@ test('yearly edit backfills the form, invalidates stale previews, and updates th
   })
   assert.deepEqual(snapshot(page.previewTimes.value), initialNextRunTimes)
   assert.equal(page.previewMatches.value, true)
-
-  await page.togglePreview()
   assert.equal(page.previewExpanded.value, true)
   page.form.year_date = '2000-03-01'
   await nextTick()
@@ -215,20 +213,9 @@ test('yearly edit backfills the form, invalidates stale previews, and updates th
   assert.deepEqual(snapshot(page.previewTimes.value), [])
   assert.equal(page.previewMatches.value, false)
 
-  await page.submitForm()
-  assert.equal(apiState.createRequests.length, 0)
-  assert.equal(apiState.updateRequests.length, 0)
-  assert.equal(page.scheduleValidationError.value, 'scheduledTasks.preview_required')
-
-  await page.togglePreview()
-  assert.equal(apiState.previewRequests.length, 2)
-  assert.deepEqual(snapshot(apiState.previewRequests[1].payload), {
-    cron_expression: '0 9 1 3 *',
-    timezone: 'Asia/Tokyo',
-    run_once: false,
-  })
-  assert.deepEqual(snapshot(page.previewTimes.value), updatedNextRunTimes)
-  assert.equal(page.previewMatches.value, true)
+  await flushVue()
+  assert.equal(apiState.previewRequests.length, 1)
+  assert.equal(page.canSaveSchedule.value, true)
 
   await page.submitForm()
   assert.equal(apiState.createRequests.length, 0)
@@ -285,7 +272,7 @@ test('invalid yearly dates clear old preview results and block preview, create, 
 })
 
 test('uses the real browser timezone default and preserves saved timezone and unknown cron in edit mode', () => {
-  const { page } = createHarness()
+  const { page, unmount } = createHarness()
   page.showDialog('create')
   assert.equal(page.form.timezone, getBrowserTimeZone())
 
@@ -313,6 +300,7 @@ test('uses the real browser timezone default and preserves saved timezone and un
     run_once: false,
     status: 'enabled',
   })
+  unmount()
 })
 
 test('formats the same instant by timezone and current locale and returns invalid dates unchanged', () => {
@@ -400,10 +388,9 @@ test('one-time create and edit call their respective APIs with run_once true', a
   const createHarnessResult = createHarness()
   createHarnessResult.page.showDialog('create')
   fillForm(createHarnessResult.page.form, { schedule_mode: 'once', interval_seconds: 3600 })
-  await flushPreview(createHarnessResult.page)
-  assert.equal(createHarnessResult.page.previewTimes.value.length, 1)
   await createHarnessResult.page.submitForm()
 
+  assert.equal(createHarnessResult.apiState.previewRequests.length, 0)
   assert.equal(createHarnessResult.apiState.createRequests.length, 1)
   assert.equal(createHarnessResult.apiState.updateRequests.length, 0)
   assert.deepEqual(snapshot(createHarnessResult.apiState.createRequests[0].payload), {
@@ -426,9 +413,9 @@ test('one-time create and edit call their respective APIs with run_once true', a
     status: 'disabled',
     message: 'Run once after editing',
   })
-  await flushPreview(editHarnessResult.page)
   await editHarnessResult.page.submitForm()
 
+  assert.equal(editHarnessResult.apiState.previewRequests.length, 0)
   assert.equal(editHarnessResult.apiState.createRequests.length, 0)
   assert.equal(editHarnessResult.apiState.updateRequests.length, 1)
   assert.equal(editHarnessResult.apiState.updateRequests[0].id, 4)
@@ -452,7 +439,6 @@ test('failed create and edit retain the form and dialog and release submitting s
     if (type === 'create') {
       page.showDialog('create')
       fillForm(page.form, { schedule_mode: 'once', interval_seconds: 600 })
-      await flushPreview(page)
     } else {
       page.showDialog('edit', {
         id: 5,
@@ -464,7 +450,6 @@ test('failed create and edit retain the form and dialog and release submitting s
         status: 'enabled',
         message: 'Keep this form',
       })
-      await flushPreview(page)
     }
     const formBeforeSubmit = snapshot(page.form)
 
@@ -474,6 +459,7 @@ test('failed create and edit retain the form and dialog and release submitting s
     assert.equal(page.dialogVisible.value, true)
     assert.equal(page.submitting.value, false)
     assert.equal(messages.at(-1).type, 'error')
+    assert.equal(apiState.previewRequests.length, 0)
     assert.equal(apiState.createRequests.length, type === 'create' ? 1 : 0)
     assert.equal(apiState.updateRequests.length, type === 'edit' ? 1 : 0)
   }
