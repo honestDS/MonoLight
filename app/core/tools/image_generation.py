@@ -69,13 +69,21 @@ IMAGE_GENERATION_TOOL_SCHEMA = {
     "type": "function",
     "function": {
         "name": IMAGE_GENERATION_TOOL_NAME,
-        "description": "Create, generate, or edit images using the selected profile's configured image generation model. Supports text-to-image generation, generation from local reference images, and image editing.",
+        "description": (
+            "Use this tool by default to create or edit images. "
+            "When a task needs original artwork, such as illustrations, posters, covers, website assets, or images for slides or articles, generate it even if the user did not explicitly ask for image generation. "
+            "Generate from text or use reference_images for edits and visual guidance. "
+            "Call this tool directly; subagents cannot use it. "
+            "Prefer it to drawing with code, searching for substitute images, or returning only a prompt. "
+            "Honor requests for a specific method or text only. "
+            "Use precise plotting or drafting tools for data charts and technical drawings."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "A detailed image generation prompt describing the subject, scene, style, composition, colors, and constraints.",
+                    "description": "Describe the subject and scene. Preserve the user's constraints and any exact text to appear in the image. Fill in unspecified details such as style, composition, lighting, and colors to suit the intended use. For edits, specify what to change and what to keep.",
                 },
                 "size": {
                     "type": "string",
