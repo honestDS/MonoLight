@@ -69,7 +69,7 @@ app/workers/
 ├── general.py              # 共用通知接入下消息平台、通用后台任务和会话回复三个独立租约角色的合并进程入口
 ├── background_task.py      # 通用后台任务角色（含日志清理，默认由 general 合并运行，保留独立调试入口）
 ├── lease.py                # Worker 协调支持
-├── memory.py               # 长期记忆与知识作业 Worker
+├── memory.py               # 共用通知接入下的长期记忆与知识作业 Worker
 ├── message_platform.py     # 消息平台与定时任务角色实现与独立调试入口（默认由 general 合并运行）
 ├── notification.py         # 支持本机或共享部署的 TCP 通知中心入口
 ├── session_reply.py        # 会话回复角色实现与独立调试入口（默认由 general 合并运行）
@@ -318,7 +318,7 @@ app/core/knowledge/
 app/core/knowledge_jobs/
 ├── __init__.py             # 知识作业能力导出
 ├── manager.py              # 短事务提交、幂等与活动变更占用
-├── consumer.py             # 作业消费、租约续期、恢复与重试
+├── consumer.py             # 通知唤醒、到期等待、作业消费与租约恢复
 ├── executor.py             # 租约栅栏与处理器执行器
 ├── handlers.py             # 托管知识异步嵌入、发布和删除清理
 ├── maintenance.py          # 启动一致性巡检、过期整理历史和孤儿向量维护
@@ -337,7 +337,7 @@ app/core/knowledge_jobs/
 ```text
 app/core/memory_jobs/
 ├── __init__.py             # 记忆作业能力导出
-├── consumer.py             # 作业消费与租约协调
+├── consumer.py             # 通知唤醒、到期等待、作业消费与租约协调
 ├── executor.py             # 作业执行器
 ├── handlers.py             # 记忆作业处理器兼容导出入口
 ├── handler_cleanup.py      # 终态向量与占位记录清理

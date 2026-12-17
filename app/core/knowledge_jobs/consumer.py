@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
-from math import isfinite
+from functools import partial
+from math import inf, isfinite
 from numbers import Real
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
     ERR_KNOWLEDGE_JOB_CANCELLATION_REQUESTED,
@@ -30,6 +33,8 @@ from app.core.constants import (
     LOG_MANAGED_MEMORY_KB_MIGRATION_RETRY,
     MANAGED_MEMORY_KB_MIGRATION_DEDUPE_PREFIX,
     MANAGED_MEMORY_KB_MIGRATION_RETRY_DELAY_SECONDS,
+    NOTIFICATION_ERROR_RETRY_SECONDS,
+    NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
 )
 from app.core.crud.knowledge.base import knowledge_base_crud
 from app.core.crud.knowledge.job import (
@@ -54,12 +59,12 @@ from app.core.knowledge_jobs.handlers import create_default_knowledge_job_execut
 from app.core.knowledge_jobs.maintenance import submit_startup_knowledge_maintenance_jobs
 from app.core.knowledge_jobs.migration import finalize_knowledge_migration_terminal_state
 from app.core.log import get_logger
+from app.core.notifications.inbox import NotificationInbox
 from app.models.knowledge_base import KnowledgeJob, KnowledgeJobOperation, KnowledgeJobStatus
 from app.providers.database import AsyncSessionLocal
 
 logger = get_logger(__name__)
 
-KNOWLEDGE_JOB_POLL_INTERVAL_SECONDS = 0.2
 KNOWLEDGE_JOB_LEASE_SECONDS = 60
 KNOWLEDGE_JOB_LEASE_RENEW_INTERVAL_SECONDS = 20
 KNOWLEDGE_JOB_RECOVERY_INTERVAL_SECONDS = 10
@@ -255,6 +260,9 @@ class KnowledgeJobConsumer:
         "_last_collection_cleanup_at",
         "_startup_maintenance_submitted",
         "_collection_cleanup_interval_seconds",
+        "_inbox",
+        "_next_available_at",
+        "_child_inboxes",
     )
 
     def __init__(
@@ -262,7 +270,7 @@ class KnowledgeJobConsumer:
         executor: KnowledgeJobExecutor,
         session_factory: SessionFactory = AsyncSessionLocal,
         *,
-        poll_interval_seconds: Real = KNOWLEDGE_JOB_POLL_INTERVAL_SECONDS,
+        poll_interval_seconds: Real = NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
         lease_seconds: Real = KNOWLEDGE_JOB_LEASE_SECONDS,
         renew_interval_seconds: Real = KNOWLEDGE_JOB_LEASE_RENEW_INTERVAL_SECONDS,
         recovery_interval_seconds: Real = KNOWLEDGE_JOB_RECOVERY_INTERVAL_SECONDS,
@@ -290,11 +298,20 @@ class KnowledgeJobConsumer:
         self._last_lease_renewal_at = 0.0
         self._last_collection_cleanup_at = 0.0
         self._startup_maintenance_submitted = False
+        self._inbox = NotificationInbox()
+        self._next_available_at = inf
+        self._child_inboxes: dict[int, NotificationInbox] = {}
 
-    def start(self) -> asyncio.Task[None]:
+    def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task[None]:
         if self._task is not None and not self._task.done():
             return self._task
         self._stop_event.clear()
+        if inbox is None:
+            self._inbox = NotificationInbox()
+        else:
+            self._inbox = inbox
+        self._inbox.wake()
+        self._next_available_at = inf
         self._last_recovery_at = 0.0
         self._last_lease_renewal_at = 0.0
         self._last_collection_cleanup_at = 0.0
@@ -304,6 +321,8 @@ class KnowledgeJobConsumer:
 
     async def stop(self) -> None:
         self._stop_event.set()
+        self._inbox.wake()
+        self._wake_child_inboxes()
         loop_task = self._task
         if loop_task is not None and not loop_task.done():
             loop_task.cancel()
@@ -314,6 +333,7 @@ class KnowledgeJobConsumer:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._running.clear()
+        self._child_inboxes.clear()
         self._task = None
 
     async def _run(self) -> None:
@@ -333,19 +353,27 @@ class KnowledgeJobConsumer:
             else:
                 self._last_recovery_at = loop.time() - self._recovery_interval_seconds
             self._startup_maintenance_submitted = await self._submit_startup_maintenance_jobs()
+            next_startup_maintenance_attempt_at = inf
+            if not self._startup_maintenance_submitted:
+                next_startup_maintenance_attempt_at = loop.time() + NOTIFICATION_ERROR_RETRY_SECONDS
             await self._process_orphan_collection_cleanups()
             self._last_collection_cleanup_at = loop.time()
             while not self._stop_event.is_set():
                 try:
                     now = loop.time()
+                    batch = self._inbox.take()
+                    if batch.full_scan or batch.notifications:
+                        self._wake_child_inboxes()
                     if now - self._last_recovery_at >= self._recovery_interval_seconds:
                         await self._recover_expired()
                         self._last_recovery_at = now
                     if now - self._last_lease_renewal_at >= self._renew_interval_seconds:
                         await self._renew_running()
                         self._last_lease_renewal_at = now
-                    if not self._startup_maintenance_submitted:
+                    if not self._startup_maintenance_submitted and now >= next_startup_maintenance_attempt_at:
                         self._startup_maintenance_submitted = await self._submit_startup_maintenance_jobs()
+                        retry_at = loop.time() + NOTIFICATION_ERROR_RETRY_SECONDS
+                        next_startup_maintenance_attempt_at = inf if self._startup_maintenance_submitted else retry_at
                     if now - self._last_collection_cleanup_at >= self._collection_cleanup_interval_seconds:
                         await self._process_orphan_collection_cleanups()
                         self._last_collection_cleanup_at = now
@@ -354,10 +382,27 @@ class KnowledgeJobConsumer:
                     raise
                 except Exception as exc:
                     logger.bind(error_type=type(exc).__name__).error(t(LOG_KNOWLEDGE_JOB_LOOP_FAILED))
-                try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=float(self._poll_interval_seconds))
-                except TimeoutError:
-                    pass
+                    self._inbox.wake()
+                    try:
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=float(NOTIFICATION_ERROR_RETRY_SECONDS))
+                    except TimeoutError:
+                        pass
+                    continue
+
+                now = loop.time()
+                deadlines = [float(self._poll_interval_seconds)]
+                recovery_deadline = self._last_recovery_at + self._recovery_interval_seconds
+                deadlines.append(max(0.0, recovery_deadline - now))
+                if self._running:
+                    lease_renewal_deadline = self._last_lease_renewal_at + self._renew_interval_seconds
+                    deadlines.append(max(0.0, lease_renewal_deadline - now))
+                collection_cleanup_deadline = self._last_collection_cleanup_at + self._collection_cleanup_interval_seconds
+                deadlines.append(max(0.0, collection_cleanup_deadline - now))
+                deadlines.append(max(0.0, self._next_available_at - now))
+                if not self._startup_maintenance_submitted:
+                    deadlines.append(max(0.0, next_startup_maintenance_attempt_at - now))
+                timeout = min(deadlines)
+                await self._inbox.wait(timeout)
         except asyncio.CancelledError:
             return
 
@@ -463,22 +508,47 @@ class KnowledgeJobConsumer:
                 continue
             task = asyncio.create_task(self._execute(claimed, worker_id))
             self._running[candidate.id] = _RunningJob(uid=candidate.uid, worker_id=worker_id, task=task)
-            task.add_done_callback(lambda _task, job_id=candidate.id: self._running.pop(job_id, None))
+            task.add_done_callback(partial(self._on_task_done, candidate.id))
             claimed_count += 1
         return claimed_count
 
+    def _on_task_done(self, job_id: int, task: asyncio.Task[None]) -> None:
+        entry = self._running.get(job_id)
+        if entry is not None and entry.task is task:
+            self._running.pop(job_id, None)
+        self._inbox.wake()
+        self._wake_child_inboxes()
+
+    def _wake_child_inboxes(self) -> None:
+        for inbox in tuple(self._child_inboxes.values()):
+            inbox.wake()
+
+    async def _get_next_available_at(self, db: AsyncSession, *, parent_job_ids: set[int] | None = None) -> float:
+        delay = await knowledge_job_crud.get_next_available_delay(
+            db,
+            enabled_operations=self._executor.enabled_operations,
+            parent_job_ids=parent_job_ids,
+        )
+        if delay is None:
+            return inf
+        return asyncio.get_running_loop().time() + max(0.0, delay)
+
     async def _claim_available(self) -> None:
+        self._next_available_at = inf
         if not self._executor.enabled_operations:
             return
 
         normal_capacity = max(0, self._max_concurrency - len(self._running))
         if normal_capacity > 0:
             async with self._session_factory() as db:
+                # 先保留到期唤醒，再读取候选。
+                next_available_at = await self._get_next_available_at(db)
                 candidates = await knowledge_job_crud.list_claimable_for_worker(
                     db,
                     enabled_operations=self._executor.enabled_operations,
                     limit=max(normal_capacity * 2, normal_capacity),
                 )
+            self._next_available_at = min(self._next_available_at, next_available_at)
             await self._claim_candidates(candidates, normal_capacity)
 
         waiting_parent_ids = {job_id for job_id, entry in self._running.items() if entry.waiting_for_children and not entry.task.done()}
@@ -490,18 +560,21 @@ class KnowledgeJobConsumer:
         if dependent_capacity <= 0:
             return
         async with self._session_factory() as db:
+            next_available_at = await self._get_next_available_at(db, parent_job_ids=waiting_parent_ids)
             candidates = await knowledge_job_crud.list_claimable_for_worker(
                 db,
                 enabled_operations=self._executor.enabled_operations,
                 parent_job_ids=waiting_parent_ids,
                 limit=max(dependent_capacity * 2, dependent_capacity),
             )
+        self._next_available_at = min(self._next_available_at, next_available_at)
         await self._claim_candidates(candidates, dependent_capacity)
 
     def _set_waiting_for_children(self, job_id: int, worker_id: str, waiting: bool) -> None:
         entry = self._running.get(job_id)
         if entry is not None and entry.worker_id == worker_id:
             entry.waiting_for_children = waiting
+            self._inbox.wake()
 
     async def _execute(self, job: KnowledgeJob, worker_id: str) -> None:
         if job.id is None:
@@ -566,7 +639,23 @@ class KnowledgeJobConsumer:
     ) -> None:
         if job.id is None:
             return
+        inbox = NotificationInbox()
+        self._child_inboxes[job.id] = inbox
+        try:
+            await self._wait_for_organization_children_loop(job, worker_id, execution, inbox)
+        finally:
+            if self._child_inboxes.get(job.id) is inbox:
+                self._child_inboxes.pop(job.id, None)
+
+    async def _wait_for_organization_children_loop(
+        self,
+        job: KnowledgeJob,
+        worker_id: str,
+        execution: KnowledgeJobExecutionResult,
+        inbox: NotificationInbox,
+    ) -> None:
         while True:
+            inbox.take()
             completed_successfully = False
             async with self._session_factory() as db:
                 active_claim = await knowledge_job_crud.get_active_claim(
@@ -584,6 +673,13 @@ class KnowledgeJobConsumer:
                     raise KnowledgeJobLeaseLostError(t(ERR_KNOWLEDGE_JOB_LEASE_UNAVAILABLE))
 
                 changed: bool | None = None
+                error: str | None = None
+                failed_children = [child for child in children if child.status in _FAILED_KNOWLEDGE_JOB_STATUSES]
+                for child in failed_children:
+                    if child.error:
+                        error = child.error
+                        break
+
                 if active_claim.cancel_requested_at is not None:
                     error = t(ERR_KNOWLEDGE_JOB_CANCELLATION_REQUESTED)
                     changed = await knowledge_job_crud.mark_cancelled(
@@ -594,65 +690,46 @@ class KnowledgeJobConsumer:
                         error=error,
                         commit=False,
                     )
-                    if changed:
-                        await coordinate_organization_terminal(
-                            db,
-                            uid=job.uid,
-                            job_id=job.id,
-                            error=error,
-                            commit=False,
-                        )
-                else:
-                    failed_children = [child for child in children if child.status in _FAILED_KNOWLEDGE_JOB_STATUSES]
-                    if not children or failed_children:
-                        error = next((child.error for child in failed_children if child.error), None) or t(ERR_KNOWLEDGE_ORGANIZATION_FAILED)
-                        changed = await knowledge_job_crud.mark_failed(
-                            db,
-                            uid=job.uid,
-                            job_id=job.id,
-                            owner=worker_id,
-                            error=error,
-                            commit=False,
-                        )
-                        if changed:
-                            await coordinate_organization_terminal(
-                                db,
-                                uid=job.uid,
-                                job_id=job.id,
-                                error=error,
-                                commit=False,
-                            )
-                    elif all(child.status in _TERMINAL_KNOWLEDGE_JOB_STATUSES for child in children):
-                        changed = await knowledge_job_crud.mark_succeeded(
-                            db,
-                            uid=job.uid,
-                            job_id=job.id,
-                            owner=worker_id,
-                            result=execution.result,
-                            commit=False,
-                        )
-                        if changed:
-                            completed_successfully = True
-                            await coordinate_organization_terminal(
-                                db,
-                                uid=job.uid,
-                                job_id=job.id,
-                                commit=False,
-                            )
+                elif not children or failed_children:
+                    error = error or t(ERR_KNOWLEDGE_ORGANIZATION_FAILED)
+                    changed = await knowledge_job_crud.mark_failed(
+                        db,
+                        uid=job.uid,
+                        job_id=job.id,
+                        owner=worker_id,
+                        error=error,
+                        commit=False,
+                    )
+                elif all(child.status in _TERMINAL_KNOWLEDGE_JOB_STATUSES for child in children):
+                    changed = await knowledge_job_crud.mark_succeeded(
+                        db,
+                        uid=job.uid,
+                        job_id=job.id,
+                        owner=worker_id,
+                        result=execution.result,
+                        commit=False,
+                    )
+                    completed_successfully = changed
 
-                if changed is None:
-                    continue_waiting = True
-                else:
+                if changed:
+                    await coordinate_organization_terminal(
+                        db,
+                        uid=job.uid,
+                        job_id=job.id,
+                        error=error,
+                        commit=False,
+                    )
+                if changed is not None:
                     await db.commit()
-                    continue_waiting = False
 
-            if not continue_waiting:
-                if not changed:
-                    logger.bind(job_id=job.id, operation=str(job.operation)).warning(t(LOG_KNOWLEDGE_JOB_STATE_UPDATE_FAILED))
-                elif completed_successfully:
-                    await _log_organization_completed(self._session_factory, job, execution.result)
-                return
-            await asyncio.sleep(float(self._poll_interval_seconds))
+            if changed is None:
+                await inbox.wait(float(self._poll_interval_seconds))
+                continue
+            if not changed:
+                logger.bind(job_id=job.id, operation=str(job.operation)).warning(t(LOG_KNOWLEDGE_JOB_STATE_UPDATE_FAILED))
+            elif completed_successfully:
+                await _log_organization_completed(self._session_factory, job, execution.result)
+            return
 
     async def _submit_auto_organization_after_publication(self, job: KnowledgeJob) -> None:
         if (

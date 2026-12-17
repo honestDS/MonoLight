@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
@@ -8,7 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.pool import NullPool
 
-from app.core.crud.knowledge.job import KnowledgeJobRecoveryResult
+import app.core.knowledge_jobs.consumer as consumer_module
+from app.core.constants import NOTIFICATION_ERROR_RETRY_SECONDS
+from app.core.crud.knowledge.job import knowledge_job_crud
 from app.core.knowledge_jobs import maintenance as maintenance_module
 from app.core.knowledge_jobs.consumer import KnowledgeJobConsumer
 from app.core.knowledge_jobs.executor import (
@@ -20,6 +23,7 @@ from app.core.knowledge_jobs.maintenance import (
     handle_knowledge_maintenance,
     submit_startup_knowledge_maintenance_jobs,
 )
+from app.core.notifications.inbox import NotificationInbox
 from app.models.channel import ModelChannel
 from app.models.knowledge_base import (
     KnowledgeBase,
@@ -39,6 +43,7 @@ from app.models.knowledge_base import (
 )
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
+from app.providers.database.time import get_database_time
 from app.providers.vector.chroma import CollectionValidationResult
 
 _TABLES = (
@@ -129,6 +134,74 @@ async def _claim_maintenance(
         return claimed
 
 
+async def _list_startup_maintenance_jobs(
+    session_factory: async_sessionmaker[AsyncSession],
+    knowledge_base: KnowledgeBase,
+) -> list[KnowledgeJob]:
+    async with session_factory() as db:
+        result = await db.execute(
+            select(KnowledgeJob).where(
+                KnowledgeJob.uid == knowledge_base.uid,
+                KnowledgeJob.knowledge_base_id == knowledge_base.id,
+                KnowledgeJob.operation == KnowledgeJobOperation.KNOWLEDGE_MAINTENANCE,
+            )
+        )
+        return list(result.scalars().all())
+
+
+async def _wait_for_successful_startup_maintenance_jobs(
+    session_factory: async_sessionmaker[AsyncSession],
+    knowledge_base: KnowledgeBase,
+) -> list[KnowledgeJob]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    while loop.time() < deadline:
+        jobs = await _list_startup_maintenance_jobs(session_factory, knowledge_base)
+        if jobs and all(job.status == KnowledgeJobStatus.SUCCEEDED for job in jobs):
+            return jobs
+        await asyncio.sleep(0.01)
+    raise AssertionError("timed out waiting for startup maintenance jobs to succeed")
+
+
+async def _submit_followup_reindex_jobs_and_wait(
+    session_factory: async_sessionmaker[AsyncSession],
+    knowledge_base: KnowledgeBase,
+    inbox: NotificationInbox,
+) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    for index in range(3):
+        async with session_factory() as db:
+            available_at = await get_database_time(db)
+            marker_job, created = await knowledge_job_crud.create(
+                db,
+                uid=knowledge_base.uid,
+                operation=KnowledgeJobOperation.REINDEX,
+                dedupe_key=f"knowledge_maintenance-wakeup:{knowledge_base.id}:{index}",
+                request_hash="a" * 64,
+                knowledge_base_id=knowledge_base.id,
+                payload={"test_wakeup": index},
+                available_at=available_at,
+            )
+        assert created is True
+        assert marker_job.id is not None
+
+        inbox.wake()
+        while loop.time() < deadline:
+            async with session_factory() as db:
+                current = await knowledge_job_crud.get_by_id(
+                    db,
+                    uid=knowledge_base.uid,
+                    job_id=marker_job.id,
+                )
+            if current is not None and current.status == KnowledgeJobStatus.SUCCEEDED:
+                assert current.result == {"followup": True}
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError(f"timed out waiting for follow-up job {marker_job.id} to succeed")
+
+
 @pytest.mark.asyncio
 async def test_startup_submission_keeps_only_one_active_maintenance_job_per_knowledge_base(session_factory) -> None:
     knowledge_base = await _create_user_knowledge_base(session_factory)
@@ -190,81 +263,136 @@ async def test_startup_submission_keeps_only_one_active_maintenance_job_per_know
 
 
 @pytest.mark.asyncio
-async def test_consumer_submits_maintenance_only_once_per_worker_start() -> None:
-    startup_submissions = 0
-    claim_cycles = 0
+async def test_consumer_submits_maintenance_only_once_per_worker_start(session_factory) -> None:
+    knowledge_base = await _create_user_knowledge_base(session_factory)
+    handler_completed = asyncio.Event()
+    expected_result = {"checked": True, "knowledge_base_id": knowledge_base.id}
 
-    async def _maintenance_handler(_context):
-        return {}
+    async def maintenance_handler(context: KnowledgeJobExecutionContext) -> dict:
+        assert context.job.knowledge_base_id == knowledge_base.id
+        handler_completed.set()
+        return expected_result
 
-    class StartupMaintenanceConsumer(KnowledgeJobConsumer):
-        async def _recover_expired(self) -> KnowledgeJobRecoveryResult:
-            return KnowledgeJobRecoveryResult()
+    async def followup_handler(_context: KnowledgeJobExecutionContext) -> dict:
+        return {"followup": True}
 
-        async def _submit_startup_maintenance_jobs(self) -> bool:
-            nonlocal startup_submissions
-            startup_submissions += 1
-            return True
-
-        async def _process_orphan_collection_cleanups(self) -> None:
-            return None
-
-        async def _claim_available(self) -> None:
-            nonlocal claim_cycles
-            claim_cycles += 1
-            if claim_cycles >= 3:
-                self._stop_event.set()
-
-    consumer = StartupMaintenanceConsumer(
-        KnowledgeJobExecutor({KnowledgeJobOperation.KNOWLEDGE_MAINTENANCE: _maintenance_handler}),
-        poll_interval_seconds=0.001,
+    inbox = NotificationInbox()
+    consumer = KnowledgeJobConsumer(
+        KnowledgeJobExecutor(
+            {
+                KnowledgeJobOperation.KNOWLEDGE_MAINTENANCE: maintenance_handler,
+                KnowledgeJobOperation.REINDEX: followup_handler,
+            },
+            session_factory=session_factory,
+        ),
+        session_factory=session_factory,
+        poll_interval_seconds=60,
         recovery_interval_seconds=60,
         collection_cleanup_interval_seconds=60,
     )
+    consumer.start(inbox=inbox)
 
-    await consumer.start()
+    try:
+        await asyncio.wait_for(handler_completed.wait(), timeout=10)
+        initial_jobs = await _wait_for_successful_startup_maintenance_jobs(session_factory, knowledge_base)
+        assert len(initial_jobs) == 1
+        assert initial_jobs[0].status == KnowledgeJobStatus.SUCCEEDED
+        assert initial_jobs[0].knowledge_base_id == knowledge_base.id
+        assert initial_jobs[0].payload == {
+            "knowledge_base_id": knowledge_base.id,
+            "trigger": "worker_startup",
+        }
+        assert initial_jobs[0].result == expected_result
 
-    assert startup_submissions == 1
-    assert claim_cycles == 3
+        await _submit_followup_reindex_jobs_and_wait(session_factory, knowledge_base, inbox)
+
+        jobs_after_wakeups = await _list_startup_maintenance_jobs(session_factory, knowledge_base)
+        assert len(jobs_after_wakeups) == 1
+        assert jobs_after_wakeups[0].id == initial_jobs[0].id
+        assert jobs_after_wakeups[0].status == KnowledgeJobStatus.SUCCEEDED
+        assert jobs_after_wakeups[0].result == expected_result
+    finally:
+        await asyncio.wait_for(consumer.stop(), timeout=10)
 
 
 @pytest.mark.asyncio
-async def test_consumer_retries_only_failed_startup_maintenance_submission() -> None:
-    startup_submissions = 0
-    claim_cycles = 0
+async def test_consumer_retries_only_failed_startup_maintenance_submission(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    knowledge_base = await _create_user_knowledge_base(session_factory)
+    loop = asyncio.get_running_loop()
+    submission_failed = asyncio.Event()
+    submission_recovered = asyncio.Event()
+    handler_completed = asyncio.Event()
+    failure_time: float | None = None
+    original_submit = consumer_module.submit_startup_knowledge_maintenance_jobs
+    expected_result = {"checked": True, "knowledge_base_id": knowledge_base.id}
 
-    async def _maintenance_handler(_context):
-        return {}
+    async def fail_once_before_submission(db, **kwargs) -> int:
+        nonlocal failure_time
+        if not submission_failed.is_set():
+            failure_time = loop.time()
+            submission_failed.set()
+            raise RuntimeError("injected startup maintenance submission failure")
+        created = await original_submit(db, **kwargs)
+        submission_recovered.set()
+        return created
 
-    class StartupMaintenanceRetryConsumer(KnowledgeJobConsumer):
-        async def _recover_expired(self) -> KnowledgeJobRecoveryResult:
-            return KnowledgeJobRecoveryResult()
+    async def maintenance_handler(context: KnowledgeJobExecutionContext) -> dict:
+        assert context.job.knowledge_base_id == knowledge_base.id
+        handler_completed.set()
+        return expected_result
 
-        async def _submit_startup_maintenance_jobs(self) -> bool:
-            nonlocal startup_submissions
-            startup_submissions += 1
-            return startup_submissions >= 2
+    async def followup_handler(_context: KnowledgeJobExecutionContext) -> dict:
+        return {"followup": True}
 
-        async def _process_orphan_collection_cleanups(self) -> None:
-            return None
-
-        async def _claim_available(self) -> None:
-            nonlocal claim_cycles
-            claim_cycles += 1
-            if claim_cycles >= 4:
-                self._stop_event.set()
-
-    consumer = StartupMaintenanceRetryConsumer(
-        KnowledgeJobExecutor({KnowledgeJobOperation.KNOWLEDGE_MAINTENANCE: _maintenance_handler}),
-        poll_interval_seconds=0.001,
+    monkeypatch.setattr(
+        consumer_module,
+        "submit_startup_knowledge_maintenance_jobs",
+        fail_once_before_submission,
+    )
+    inbox = NotificationInbox()
+    consumer = KnowledgeJobConsumer(
+        KnowledgeJobExecutor(
+            {
+                KnowledgeJobOperation.KNOWLEDGE_MAINTENANCE: maintenance_handler,
+                KnowledgeJobOperation.REINDEX: followup_handler,
+            },
+            session_factory=session_factory,
+        ),
+        session_factory=session_factory,
+        poll_interval_seconds=60,
         recovery_interval_seconds=60,
         collection_cleanup_interval_seconds=60,
     )
+    consumer.start(inbox=inbox)
 
-    await consumer.start()
+    try:
+        await asyncio.wait_for(submission_failed.wait(), timeout=10)
+        await asyncio.wait_for(submission_recovered.wait(), timeout=10)
+        assert failure_time is not None
+        assert loop.time() - failure_time >= NOTIFICATION_ERROR_RETRY_SECONDS
+        await asyncio.wait_for(handler_completed.wait(), timeout=10)
+        initial_jobs = await _wait_for_successful_startup_maintenance_jobs(session_factory, knowledge_base)
+        assert len(initial_jobs) == 1
+        assert initial_jobs[0].status == KnowledgeJobStatus.SUCCEEDED
+        assert initial_jobs[0].knowledge_base_id == knowledge_base.id
+        assert initial_jobs[0].payload == {
+            "knowledge_base_id": knowledge_base.id,
+            "trigger": "worker_startup",
+        }
+        assert initial_jobs[0].result == expected_result
 
-    assert startup_submissions == 2
-    assert claim_cycles == 4
+        await _submit_followup_reindex_jobs_and_wait(session_factory, knowledge_base, inbox)
+
+        jobs_after_wakeups = await _list_startup_maintenance_jobs(session_factory, knowledge_base)
+        assert len(jobs_after_wakeups) == 1
+        assert jobs_after_wakeups[0].id == initial_jobs[0].id
+        assert jobs_after_wakeups[0].status == KnowledgeJobStatus.SUCCEEDED
+        assert jobs_after_wakeups[0].result == expected_result
+    finally:
+        await asyncio.wait_for(consumer.stop(), timeout=10)
 
 
 @pytest.mark.asyncio

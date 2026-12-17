@@ -21,6 +21,7 @@ from app.providers.database.time import get_database_time
 
 from .job_common import (
     _input_data,
+    _notify_memory_job,
     _resolve_owner,
     _validate_duration,
 )
@@ -55,6 +56,7 @@ class CRUDLongTermMemoryMutationJobClaim:
                 return existing, False
             raise
 
+        _notify_memory_job(db, uid=uid, job_id=job.id)
         if commit:
             await db.commit()
         await db.refresh(job)
@@ -213,11 +215,14 @@ class CRUDLongTermMemoryMutationJobClaim:
             )
             .execution_options(synchronize_session=False)
         )
+        changed = (result.rowcount or 0) == 1
+        if changed:
+            _notify_memory_job(db, uid=uid, job_id=job_id)
         if commit:
             await db.commit()
         else:
             await db.flush()
-        if (result.rowcount or 0) != 1:
+        if not changed:
             return None
         refreshed = await db.execute(select(LongTermMemoryMutationJob).where(LongTermMemoryMutationJob.uid == uid, LongTermMemoryMutationJob.id == job_id).execution_options(populate_existing=True))
         return refreshed.scalars().first()

@@ -11,6 +11,7 @@ from app.models.memory import (
 from app.providers.database.time import get_database_time
 
 from .job_common import (
+    _notify_memory_job,
     _resolve_owner,
 )
 
@@ -145,6 +146,7 @@ class CRUDLongTermMemoryMutationJobTerminal:
                 payload=job_row[2] if job_row is not None else None,
                 updated_at=now,
             )
+            _notify_memory_job(db, uid=uid, job_id=job_id)
         if commit:
             await db.commit()
         else:

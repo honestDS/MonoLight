@@ -18,6 +18,8 @@ from app.core.constants import (
     ERR_VALUE_MUST_BE_POSITIVE,
 )
 from app.core.i18n import t
+from app.core.notifications.protocol import NotificationTopic
+from app.core.notifications.transactions import notify_after_commit
 from app.models.knowledge_base import (
     KnowledgeJob,
     KnowledgeJobOperation,
@@ -48,6 +50,24 @@ _ORGANIZATION_CHILD_OPERATIONS = {
     KnowledgeJobOperation.MANAGED_UPDATE,
     KnowledgeJobOperation.MANAGED_DELETE_CLEANUP,
 }
+
+
+def _notify_knowledge_job(
+    db: AsyncSession,
+    *,
+    uid: str,
+    job_id: int,
+    changed: bool = True,
+) -> None:
+    if not changed:
+        return
+    notify_after_commit(
+        db,
+        NotificationTopic.KNOWLEDGE_JOB,
+        resource_type="knowledge_job",
+        resource_id=job_id,
+        uid=uid,
+    )
 
 
 def is_system_cleanup_operation(operation: KnowledgeJobOperation | str) -> bool:
@@ -346,6 +366,7 @@ class CRUDKnowledgeJob:
             if existing is not None:
                 return existing, False
             raise
+        _notify_knowledge_job(db, uid=uid, job_id=job.id)
         if commit:
             await db.commit()
         await db.refresh(job)
@@ -381,6 +402,7 @@ class CRUDKnowledgeJob:
         )
         db.add(job)
         await db.flush()
+        _notify_knowledge_job(db, uid=uid, job_id=job.id)
         if commit:
             await db.commit()
         await db.refresh(job)
@@ -492,6 +514,37 @@ class CRUDKnowledgeJob:
         )
         return list(result.scalars().all())
 
+    async def get_next_available_delay(
+        self,
+        db: AsyncSession,
+        *,
+        enabled_operations: Iterable[KnowledgeJobOperation | str],
+        parent_job_ids: Iterable[int] | None = None,
+    ) -> float | None:
+        operations = [KnowledgeJobOperation(operation) for operation in enabled_operations]
+        if not operations:
+            return None
+        normalized_parent_job_ids: list[int] | None = None
+        if parent_job_ids is not None:
+            normalized_parent_job_ids = sorted({parent_job_id for parent_job_id in parent_job_ids if isinstance(parent_job_id, int) and not isinstance(parent_job_id, bool) and parent_job_id > 0})
+        if normalized_parent_job_ids is not None and not normalized_parent_job_ids:
+            return None
+        now = await get_database_time(db)
+        conditions: list[Any] = [
+            KnowledgeJob.status.in_([KnowledgeJobStatus.PENDING, KnowledgeJobStatus.RETRY]),
+            KnowledgeJob.cancel_requested_at.is_(None),
+            KnowledgeJob.operation.in_(operations),
+            _claim_dependency_condition(),
+            KnowledgeJob.available_at > now,
+        ]
+        if normalized_parent_job_ids is not None:
+            conditions.append(KnowledgeJob.parent_job_id.in_(normalized_parent_job_ids))
+        result = await db.execute(select(func.min(KnowledgeJob.available_at)).where(*conditions))
+        next_available_at = result.scalar_one_or_none()
+        if next_available_at is None:
+            return None
+        return (next_available_at - now).total_seconds()
+
     async def list_claimable_for_worker(
         self,
         db: AsyncSession,
@@ -565,11 +618,13 @@ class CRUDKnowledgeJob:
             )
             .execution_options(synchronize_session=False)
         )
+        changed = (result.rowcount or 0) == 1
+        _notify_knowledge_job(db, uid=uid, job_id=job_id, changed=changed)
         if commit:
             await db.commit()
         else:
             await db.flush()
-        if (result.rowcount or 0) != 1:
+        if not changed:
             return None
         return await self.get_by_id(db, uid=uid, job_id=job_id)
 
@@ -704,9 +759,9 @@ class CRUDKnowledgeJob:
             .execution_options(synchronize_session=False)
         )
         changed = (update_result.rowcount or 0) == 1
-        if changed:
-            if status in {KnowledgeJobStatus.FAILED, KnowledgeJobStatus.CANCELLED}:
-                await self._clear_pending_reference(db, uid=uid, job_id=job_id, updated_at=now)
+        if changed and status in {KnowledgeJobStatus.FAILED, KnowledgeJobStatus.CANCELLED}:
+            await self._clear_pending_reference(db, uid=uid, job_id=job_id, updated_at=now)
+        _notify_knowledge_job(db, uid=uid, job_id=job_id, changed=changed)
         if commit:
             await db.commit()
         else:
@@ -807,11 +862,13 @@ class CRUDKnowledgeJob:
             )
             .execution_options(synchronize_session=False)
         )
+        changed = (result.rowcount or 0) == 1
+        _notify_knowledge_job(db, uid=uid, job_id=job_id, changed=changed)
         if commit:
             await db.commit()
         else:
             await db.flush()
-        return (result.rowcount or 0) == 1
+        return changed
 
     async def recover_expired(
         self,
@@ -878,6 +935,7 @@ class CRUDKnowledgeJob:
             )
             if (update_result.rowcount or 0) != 1:
                 continue
+            _notify_knowledge_job(db, uid=job.uid, job_id=job.id)
             if next_status in _TERMINAL_STATUSES:
                 await self._clear_pending_reference(db, uid=job.uid, job_id=job.id, updated_at=now)
                 terminal_jobs.append(
@@ -939,6 +997,7 @@ class CRUDKnowledgeJob:
         )
         if (result.rowcount or 0) == 1:
             await self._clear_pending_reference(db, uid=uid, job_id=job_id, updated_at=now)
+            _notify_knowledge_job(db, uid=uid, job_id=job_id)
             if commit:
                 await db.commit()
             else:
@@ -974,6 +1033,7 @@ class CRUDKnowledgeJob:
             .execution_options(synchronize_session=False)
         )
         if (result.rowcount or 0) == 1:
+            _notify_knowledge_job(db, uid=uid, job_id=job_id)
             if commit:
                 await db.commit()
             else:
@@ -1024,11 +1084,13 @@ class CRUDKnowledgeJob:
                 )
                 .execution_options(synchronize_session=False)
             )
+            changed = (result.rowcount or 0) == 1
+            _notify_knowledge_job(db, uid=uid, job_id=job_id, changed=changed)
             if commit:
                 await db.commit()
             else:
                 await db.flush()
-            return (result.rowcount or 0) == 1
+            return changed
         if job.cancel_requested_at is not None:
             return await self.mark_cancelled(
                 db,
@@ -1074,11 +1136,13 @@ class CRUDKnowledgeJob:
             )
             .execution_options(synchronize_session=False)
         )
+        changed = (result.rowcount or 0) == 1
+        _notify_knowledge_job(db, uid=uid, job_id=job_id, changed=changed)
         if commit:
             await db.commit()
         else:
             await db.flush()
-        return (result.rowcount or 0) == 1
+        return changed
 
 
 knowledge_job_crud = CRUDKnowledgeJob()

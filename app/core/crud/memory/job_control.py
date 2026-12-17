@@ -20,6 +20,7 @@ from .job_common import (
     MemoryJobCancelResult,
     MemoryJobRecoveryResult,
     MemoryJobRecoveryTerminal,
+    _notify_memory_job,
     _nullable_equal,
     _resolve_owner,
     _validate_duration,
@@ -66,6 +67,8 @@ class CRUDLongTermMemoryMutationJobControl:
             )
             .execution_options(synchronize_session=False)
         )
+        if (result.rowcount or 0) == 1:
+            _notify_memory_job(db, uid=uid, job_id=job_id)
         if commit:
             await db.commit()
         else:
@@ -141,6 +144,7 @@ class CRUDLongTermMemoryMutationJobControl:
             )
             if (update_result.rowcount or 0) != 1:
                 continue
+            _notify_memory_job(db, uid=job.uid, job_id=job.id)
             if next_status in {
                 LongTermMemoryMutationStatus.FAILED,
                 LongTermMemoryMutationStatus.CANCELLED,
@@ -227,6 +231,7 @@ class CRUDLongTermMemoryMutationJobControl:
             .execution_options(synchronize_session=False)
         )
         if (update_result.rowcount or 0) == 1:
+            _notify_memory_job(db, uid=uid, job_id=job_id)
             await self._clear_pending_mutation_job_reference(
                 db,
                 uid=uid,
@@ -274,6 +279,7 @@ class CRUDLongTermMemoryMutationJobControl:
             .execution_options(synchronize_session=False)
         )
         if (update_result.rowcount or 0) == 1:
+            _notify_memory_job(db, uid=uid, job_id=job_id)
             if commit:
                 await db.commit()
             else:
@@ -401,6 +407,8 @@ class CRUDLongTermMemoryMutationJobControl:
             .execution_options(synchronize_session=False)
         )
         changed = (result.rowcount or 0) == 1
+        if changed:
+            _notify_memory_job(db, uid=uid, job_id=job_id)
         if changed and next_status in {
             LongTermMemoryMutationStatus.CANCELLED,
             LongTermMemoryMutationStatus.FAILED,
@@ -449,7 +457,10 @@ class CRUDLongTermMemoryMutationJobControl:
             "started_at",
             "finished_at",
         }
-        update_values = {key: value for key, value in values.items() if key in allowed}
+        update_values: dict[str, Any] = {}
+        for key, value in values.items():
+            if key in allowed:
+                update_values[key] = value
         update_values["status"] = status
         update_values["updated_at"] = await get_database_time(db)
         if clear_active_mutation_key:
@@ -457,6 +468,7 @@ class CRUDLongTermMemoryMutationJobControl:
         result = await db.execute(update(LongTermMemoryMutationJob).where(LongTermMemoryMutationJob.uid == uid, LongTermMemoryMutationJob.id == job_id).values(**update_values).execution_options(synchronize_session=False))
         if (result.rowcount or 0) != 1:
             return None
+        _notify_memory_job(db, uid=uid, job_id=job_id)
         if clear_active_mutation_key:
             job_result = await db.execute(
                 select(

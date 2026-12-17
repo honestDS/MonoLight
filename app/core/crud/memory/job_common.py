@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.core.constants import (
@@ -11,6 +12,8 @@ from app.core.constants import (
     ERR_VALUE_MUST_BE_POSITIVE,
 )
 from app.core.i18n import t
+from app.core.notifications.protocol import NotificationTopic
+from app.core.notifications.transactions import notify_after_commit
 from app.models.memory import (
     LongTermMemoryMutationJob,
     LongTermMemoryMutationOperation,
@@ -22,6 +25,16 @@ __all__ = [
     "MemoryJobRecoveryTerminal",
     "MemoryJobCancelResult",
 ]
+
+
+def _notify_memory_job(db: AsyncSession, *, uid: str, job_id: int) -> None:
+    notify_after_commit(
+        db,
+        NotificationTopic.MEMORY_JOB,
+        resource_type="memory_job",
+        resource_id=job_id,
+        uid=uid,
+    )
 
 
 def _input_data(obj_in: Any) -> dict[str, Any]:

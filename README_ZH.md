@@ -150,7 +150,7 @@ python start.py
 
 多机部署时，可在主节点将 `NOTIFICATION_HOST` 设为 `0.0.0.0`（或适用的 IPv6 监听地址），并让 `NOTIFICATION_SERVER_HOST` 留空以启动中心；其他节点将 `NOTIFICATION_SERVER_HOST` 填为主节点 IP。所有节点使用相同的 `NOTIFICATION_PORT`。`NOTIFICATION_HOST` 与 `NOTIFICATION_SERVER_HOST` 仅接受 IP 地址，不支持域名、URL 或 `host:port`；`NOTIFICATION_HOST` 是本机中心的监听地址，只有启动本机中心时使用。通知仍通过原 TCP 协议传输，内置不提供 TLS；跨机器部署应限于可信内网，或使用 VPN/加密隧道，并通过防火墙限制可连接来源。
 
-general 的会话回复、后台任务、定时任务、消息平台配置与发件箱投递，现通过提交后通知、最近到期时间和定期补查唤醒；数据库继续负责任务持久化、领取与续租。Web、memory 和 terminal 共用通知发布器；memory 和 terminal 本次仅接入发布器，自身任务消费流程不变。
+general 的会话回复、后台任务、定时任务、消息平台配置与发件箱投递，通过提交后通知、最近到期时间和定期补查唤醒。memory 进程中的长期记忆与知识作业消费者共用通知接入、分别订阅各自主题，也采用相同的唤醒方式；首次连接和重连时补查数据库，知识整理父作业随子作业变化继续处理。数据库继续负责作业保存、领取、续租和异常恢复。Web 和 terminal 共用通知发布器；terminal 自身任务消费流程保持原样。
 
 通知协议使用 UTF-8 编码的单行 JSON，`version` 是公共字段，`type` 标识帧类型；`request_id` 用于请求/响应帧，`EventFrame` 本身不含 `request_id`。发布帧 `type` 为 `publish`，`notification` 字段包含 `notification_id`、`topic`、`event`、`source`、`occurred_at`、`available_at`、`scope`、`resource`、`correlation_id` 和 `data`；其中 `topic`、`event`、`source` 必填，其他有默认值的字段可省略：
 

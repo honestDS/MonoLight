@@ -235,3 +235,32 @@ class CRUDLongTermMemoryMutationJobQuery:
         now = await get_database_time(db)
         result = await db.execute(_claimable_statement(uid=None, operations=operations, now=now, limit=limit))
         return list(result.scalars().all())
+
+    async def get_next_available_delay(
+        self,
+        db: AsyncSession,
+        *,
+        enabled_operations: Iterable[LongTermMemoryMutationOperation | str],
+    ) -> float | None:
+        operations = [LongTermMemoryMutationOperation(operation) for operation in enabled_operations]
+        if not operations:
+            return None
+
+        now = await get_database_time(db)
+        result = await db.execute(
+            select(func.min(LongTermMemoryMutationJob.available_at)).where(
+                LongTermMemoryMutationJob.status.in_(
+                    [
+                        LongTermMemoryMutationStatus.PENDING,
+                        LongTermMemoryMutationStatus.RETRY,
+                    ]
+                ),
+                LongTermMemoryMutationJob.cancel_requested_at.is_(None),
+                LongTermMemoryMutationJob.operation.in_(operations),
+                LongTermMemoryMutationJob.available_at > now,
+            )
+        )
+        next_available_at = result.scalar_one()
+        if next_available_at is None:
+            return None
+        return (next_available_at - now).total_seconds()

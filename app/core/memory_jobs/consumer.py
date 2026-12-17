@@ -14,6 +14,8 @@ from app.core.constants import (
     ERR_MEMORY_JOB_UNEXPECTED_FAILURE,
     ERR_VALUE_MUST_BE_NON_NEGATIVE,
     ERR_VALUE_MUST_BE_POSITIVE,
+    NOTIFICATION_ERROR_RETRY_SECONDS,
+    NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
 )
 from app.core.crud.memory.job import memory_job_crud
 from app.core.i18n import t
@@ -30,6 +32,7 @@ from app.core.memory_jobs.executor import (
 from app.core.memory_jobs.maintenance_lifecycle import finalize_maintenance_terminal_state
 from app.core.memory_jobs.manager import best_effort_submit_auto_organization_after_publication
 from app.core.memory_jobs.vector_cleanup import finalize_staged_vector_terminal_state
+from app.core.notifications.inbox import NotificationInbox
 from app.models.memory import (
     LongTermMemoryMutationJob,
     LongTermMemoryMutationOperation,
@@ -39,7 +42,6 @@ from app.providers.database import AsyncSessionLocal
 
 logger = get_logger(__name__)
 
-MEMORY_JOB_POLL_INTERVAL_SECONDS = 0.2
 MEMORY_JOB_LEASE_SECONDS = 60
 MEMORY_JOB_LEASE_RENEW_INTERVAL_SECONDS = 20
 MEMORY_JOB_RECOVERY_INTERVAL_SECONDS = 10
@@ -112,6 +114,8 @@ class MemoryJobConsumer:
         "_stop_event",
         "_task",
         "_running",
+        "_inbox",
+        "_next_available_at",
         "_last_recovery_at",
         "_last_lease_renewal_at",
     )
@@ -121,7 +125,7 @@ class MemoryJobConsumer:
         executor: MemoryJobExecutor,
         session_factory: SessionFactory = AsyncSessionLocal,
         *,
-        poll_interval_seconds: Real = MEMORY_JOB_POLL_INTERVAL_SECONDS,
+        poll_interval_seconds: Real = NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
         lease_seconds: Real = MEMORY_JOB_LEASE_SECONDS,
         renew_interval_seconds: Real = MEMORY_JOB_LEASE_RENEW_INTERVAL_SECONDS,
         recovery_interval_seconds: Real = MEMORY_JOB_RECOVERY_INTERVAL_SECONDS,
@@ -150,13 +154,21 @@ class MemoryJobConsumer:
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._running: dict[int, _RunningJob] = {}
+        self._inbox = NotificationInbox()
+        self._next_available_at = float("inf")
         self._last_recovery_at = 0.0
         self._last_lease_renewal_at = 0.0
 
-    def start(self) -> asyncio.Task[None]:
+    def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task[None]:
         if self._task is not None and not self._task.done():
             return self._task
         self._stop_event.clear()
+        if inbox is not None:
+            self._inbox = inbox
+        else:
+            self._inbox = NotificationInbox()
+        self._inbox.wake()
+        self._next_available_at = float("inf")
         self._last_recovery_at = 0.0
         self._last_lease_renewal_at = 0.0
         self._task = asyncio.create_task(self._run())
@@ -193,20 +205,26 @@ class MemoryJobConsumer:
         return await self._claim_available_jobs()
 
     async def _run(self) -> None:
+        loop = asyncio.get_running_loop()
         while not self._stop_event.is_set():
-            claimed_count = 0
+            self._inbox.take()
             try:
-                claimed_count = await self.run_once()
+                await self.run_once()
+                now = loop.time()
+                deadlines = [
+                    now + self._poll_interval_seconds,
+                    self._last_recovery_at + self._recovery_interval_seconds,
+                    self._next_available_at,
+                ]
+                if self._running:
+                    deadlines.append(self._last_lease_renewal_at + self._renew_interval_seconds)
+                await self._inbox.wait(max(0.0, min(deadlines) - loop.time()))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._log_loop_exception(exc)
-
-            if claimed_count == 0:
-                try:
-                    await asyncio.wait_for(self._stop_event.wait(), timeout=self._poll_interval_seconds)
-                except TimeoutError:
-                    pass
+                await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
+                self._inbox.wake()
 
     async def _recover_expired(self) -> None:
         try:
@@ -264,6 +282,7 @@ class MemoryJobConsumer:
             entry.task.cancel()
 
     async def _claim_available_jobs(self) -> int:
+        self._next_available_at = float("inf")
         available_slots = self._max_concurrency - sum(not entry.task.done() for entry in self._running.values())
         if available_slots <= 0:
             return 0
@@ -271,6 +290,13 @@ class MemoryJobConsumer:
         enabled_operations = self._executor.enabled_operations
         try:
             async with self._session_factory() as db:
+                next_available_delay = await memory_job_crud.get_next_available_delay(
+                    db,
+                    enabled_operations=enabled_operations,
+                )
+                if next_available_delay is not None:
+                    # 先记录到期唤醒，再查询候选，避免查询间到期时遗漏唤醒。
+                    self._next_available_at = asyncio.get_running_loop().time() + next_available_delay
                 candidates = await memory_job_crud.list_claimable_for_worker(
                     db,
                     enabled_operations=enabled_operations,
@@ -314,6 +340,8 @@ class MemoryJobConsumer:
             )
             task.add_done_callback(lambda done_task, claimed_id=claimed_job.id: self._on_task_done(claimed_id, done_task))
             claimed_count += 1
+        if claimed_count > 0:
+            self._inbox.wake()
         return claimed_count
 
     async def _run_claimed(self, claimed_job: LongTermMemoryMutationJob, worker_id: str) -> None:
@@ -566,6 +594,7 @@ class MemoryJobConsumer:
         entry = self._running.get(job_id)
         if entry is not None and entry.task is task:
             self._running.pop(job_id, None)
+            self._inbox.wake()
 
     @staticmethod
     def _log_job_exception(

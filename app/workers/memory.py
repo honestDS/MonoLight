@@ -5,6 +5,7 @@ import app.warning_filters  # noqa: F401
 from app.core.knowledge_jobs import create_knowledge_job_consumer
 from app.core.log import LogManager, get_logger
 from app.core.memory_jobs import create_memory_job_consumer
+from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.runtime import create_notification_runtime
 from app.core.paths import DEFAULT_LOG_FILE_PATH
 from app.providers.database import engine
@@ -25,11 +26,13 @@ async def run_memory_worker() -> None:
         MEMORY_WORKER_NAME,
         bind=engine.sync_engine,
     )
+    memory_inbox = notifications.subscribe((NotificationTopic.MEMORY_JOB,))
+    knowledge_inbox = notifications.subscribe((NotificationTopic.KNOWLEDGE_JOB,))
     async with notifications:
         memory_consumer = create_memory_job_consumer()
         knowledge_consumer = create_knowledge_job_consumer()
-        memory_consumer.start()
-        knowledge_consumer.start()
+        memory_consumer.start(inbox=memory_inbox)
+        knowledge_consumer.start(inbox=knowledge_inbox)
         logger.info(f"{MEMORY_WORKER_NAME.capitalize()} worker started")
         try:
             await stop_event.wait()

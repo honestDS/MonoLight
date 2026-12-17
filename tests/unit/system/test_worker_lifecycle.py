@@ -293,6 +293,8 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
 ):
     events = []
     captured_stop_event = None
+    consumers = {}
+    runtime_active_at_start = []
 
     async def create_tables():
         events.append("tables")
@@ -304,8 +306,11 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
     class FakeConsumer:
         def __init__(self, name):
             self.name = name
+            self.inbox = None
 
-        def start(self):
+        def start(self, *, inbox):
+            self.inbox = inbox
+            runtime_active_at_start.append(notification_runtimes[0].active)
             events.append(f"{self.name}-start")
 
         async def stop(self):
@@ -313,11 +318,15 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
 
     def create_memory_job_consumer():
         events.append("memory-create")
-        return FakeConsumer("memory")
+        consumer = FakeConsumer("memory")
+        consumers[consumer.name] = consumer
+        return consumer
 
     def create_knowledge_job_consumer():
         events.append("knowledge-create")
-        return FakeConsumer("knowledge")
+        consumer = FakeConsumer("knowledge")
+        consumers[consumer.name] = consumer
+        return consumer
 
     monkeypatch.setattr(memory_worker, "install_shutdown_signal_handlers", install_shutdown_signal_handlers)
     monkeypatch.setattr(memory_worker, "create_database_tables", create_tables)
@@ -341,8 +350,18 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
         "memory-stop",
     ]
     assert len(notification_runtimes) == 1
-    assert notification_runtimes[0].subscriptions == []
-    assert notification_runtimes[0].stopped
+    runtime = notification_runtimes[0]
+    subscriptions = runtime.subscriptions
+    assert {frozenset(topics) for _, topics in subscriptions} == {
+        frozenset((NotificationTopic.MEMORY_JOB,)),
+        frozenset((NotificationTopic.KNOWLEDGE_JOB,)),
+    }
+    inboxes_by_topic = {topics[0]: inbox for inbox, topics in subscriptions}
+    assert inboxes_by_topic[NotificationTopic.MEMORY_JOB] is not inboxes_by_topic[NotificationTopic.KNOWLEDGE_JOB]
+    assert consumers["memory"].inbox is inboxes_by_topic[NotificationTopic.MEMORY_JOB]
+    assert consumers["knowledge"].inbox is inboxes_by_topic[NotificationTopic.KNOWLEDGE_JOB]
+    assert runtime_active_at_start == [True, True]
+    assert runtime.stopped
 
 
 @pytest.mark.asyncio

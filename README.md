@@ -153,7 +153,9 @@ Running `python start.py` checks for the prebuilt frontend assets and initialize
 - **`memory` Worker**: Runs background jobs that organize and publish long-term memories and knowledge-base entries, including generating their embeddings.
 - **`terminal` Worker**: Hosts persistent interactive terminal sessions in a separate process for fault isolation.
 
-In `general`, post-commit notifications, next-due-time wakeups, and periodic rechecks wake processing of session replies, background and scheduled tasks, message-platform configuration, and outbox delivery; the database remains responsible for persistence, claiming, and lease renewal. The Web service and `memory` and `terminal` Workers use the shared publisher, but the `memory` and `terminal` task-consumption loops are unchanged.
+In `general`, session replies, background and scheduled tasks, message-platform configuration, and outbox delivery are woken by post-commit notifications, the next due time, and periodic rechecks. The database remains responsible for saving jobs, claiming them, renewing leases, and recovering from failures.
+
+Within the `memory` process, the long-term-memory and knowledge-job consumers share the notification integration, subscribe to their respective topics, and use the same wake-up pattern. They recheck the database on initial connection and reconnect; knowledge-organization parent jobs continue processing as their child jobs change. The Web service and `terminal` Worker share the notification publisher, while the terminal's own task-consumption flow remains unchanged.
 
 #### Shared notification center across machines
 
