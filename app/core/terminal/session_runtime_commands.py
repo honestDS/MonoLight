@@ -65,6 +65,9 @@ class TerminalSessionRuntimeCommands:
             self._last_completed_command_id = command.id
             return
 
+        if command.action in {TerminalAction.READ, TerminalAction.WRITE}:
+            await self._sync_runtime_snapshot_if_due(asyncio.get_running_loop(), force=True)
+
         async with AsyncSessionLocal() as db:
             marked = await terminal_control_command_crud.mark_succeeded(
                 db,

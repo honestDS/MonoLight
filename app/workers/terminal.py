@@ -3,6 +3,7 @@ import os
 
 import app.warning_filters  # noqa: F401
 from app.core.log import LogManager, get_logger
+from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.runtime import create_notification_runtime
 from app.core.paths import DEFAULT_LOG_FILE_PATH
 from app.core.terminal.manager import terminal_worker_coordinator
@@ -21,9 +22,10 @@ async def run_terminal_worker() -> None:
     install_shutdown_signal_handlers(stop_event)
     await create_database_tables()
     notifications = await create_notification_runtime(TERMINAL_WORKER_NAME, bind=engine.sync_engine)
+    inbox = notifications.subscribe((NotificationTopic.TERMINAL_SESSION, NotificationTopic.TERMINAL_COMMAND))
 
     async def _run_owned_worker(owned_stop_event: asyncio.Event) -> None:
-        terminal_worker_coordinator.start()
+        terminal_worker_coordinator.start(inbox=inbox)
         logger.info("Terminal worker started")
         try:
             await owned_stop_event.wait()

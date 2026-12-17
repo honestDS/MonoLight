@@ -17,9 +17,6 @@ from .manager_common import (
     TERMINAL_SESSION_LEASE_SECONDS as TERMINAL_SESSION_LEASE_SECONDS,
 )
 from .manager_common import (
-    TERMINAL_SESSION_POLL_INTERVAL_SECONDS as TERMINAL_SESSION_POLL_INTERVAL_SECONDS,
-)
-from .manager_common import (
     TerminalMutatingRequest as TerminalMutatingRequest,
 )
 from .session_manager import TerminalSessionManager as TerminalSessionManager
@@ -33,7 +30,6 @@ __all__ = [
     "TERMINAL_PROCESS_IDENTITY_REFRESH_INTERVAL_SECONDS",
     "TERMINAL_SESSION_LEASE_RENEW_INTERVAL_SECONDS",
     "TERMINAL_SESSION_LEASE_SECONDS",
-    "TERMINAL_SESSION_POLL_INTERVAL_SECONDS",
     "TerminalMutatingRequest",
     "TerminalSessionManager",
     "TerminalWorkerCoordinator",

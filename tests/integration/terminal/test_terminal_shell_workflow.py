@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import platform
+import secrets
 import shlex
 import subprocess
 import sys
@@ -24,6 +25,11 @@ from app.core.constants import (
 from app.core.crud.terminal.session import terminal_control_command_crud
 from app.core.dispatchers.context import DispatchContext
 from app.core.exceptions import ParameterException, ResourceNotFoundException
+from app.core.notifications.client import NotificationClient
+from app.core.notifications.config import NotificationConfig
+from app.core.notifications.protocol import NotificationTopic
+from app.core.notifications.runtime import NotificationRuntime
+from app.core.notifications.server import NotificationServer
 from app.core.terminal import (
     ShellInteractiveHandoffResult,
     TerminalAction,
@@ -77,7 +83,30 @@ async def isolated_terminal_database(database_factory, monkeypatch):
         async with factory() as db:
             db.add(ChatSession(session_id=TEST_SESSION_ID, uid=TEST_UID))
             await db.commit()
-        yield
+
+        token = secrets.token_hex(32)
+        server = NotificationServer(NotificationConfig(host="127.0.0.1", port=0, token=token))
+        runtime = None
+        try:
+            await asyncio.wait_for(server.start(), timeout=STEP_TIMEOUT)
+            host, port = server.address
+            runtime = NotificationRuntime(
+                NotificationClient(
+                    NotificationConfig(host=host, port=port, token=token),
+                    "terminal-shell-workflow-test",
+                ),
+                bind=factory.kw["bind"].sync_engine,
+            )
+            inbox = runtime.subscribe((NotificationTopic.TERMINAL_SESSION, NotificationTopic.TERMINAL_COMMAND))
+            runtime.start()
+            await asyncio.wait_for(runtime.wait_ready(), timeout=STEP_TIMEOUT)
+            yield inbox
+        finally:
+            try:
+                if runtime is not None:
+                    await asyncio.wait_for(runtime.stop(), timeout=STEP_TIMEOUT * 2)
+            finally:
+                await asyncio.wait_for(server.stop(), timeout=STEP_TIMEOUT * 2)
 
 
 def _interactive_python_command(script_path: Path) -> str:
@@ -131,7 +160,7 @@ def _parse_read_result(content: str) -> TerminalReadResult:
 
 
 @pytest.mark.asyncio
-async def test_terminal_shell_workflow_uses_real_interactive_executors(tmp_path):
+async def test_terminal_shell_workflow_uses_real_interactive_executors(tmp_path, isolated_terminal_database):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     script_path = (tmp_path / "interactive_terminal.py").resolve()
@@ -181,7 +210,7 @@ async def test_terminal_shell_workflow_uses_real_interactive_executors(tmp_path)
         assert terminal_session.audit_record_id is None
         assert terminal_session.audit_execution_record_id is None
 
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         running_snapshot = await _wait_until(
             lambda: _get_snapshot(handoff.terminal_session_id, uid, session_id),
             lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING,
@@ -402,7 +431,7 @@ async def test_terminal_shell_workflow_uses_real_interactive_executors(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_terminal_read_requires_ai_selected_pagination(tmp_path):
+async def test_terminal_read_requires_ai_selected_pagination(tmp_path, isolated_terminal_database):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     marker = "TERMINAL_READ_PAGING_EOF_MARKER"
@@ -427,7 +456,7 @@ async def test_terminal_read_requires_ai_selected_pagination(tmp_path):
             )
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
 
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         running_snapshot = await _wait_until(
             lambda: _get_snapshot(handoff.terminal_session_id, uid, session_id),
             lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING and snapshot.output_buffer.next_offset >= 49_152,
@@ -513,7 +542,7 @@ async def test_terminal_read_requires_ai_selected_pagination(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_terminal_write_timeout_preserves_pending_command_for_idempotent_completion(tmp_path):
+async def test_terminal_write_timeout_preserves_pending_command_for_idempotent_completion(tmp_path, isolated_terminal_database):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     script_path = (tmp_path / "terminal_write_timeout.py").resolve()
@@ -657,7 +686,7 @@ async def test_terminal_write_timeout_preserves_pending_command_for_idempotent_c
         assert pending_retry_commands[0].action is TerminalAction.WRITE
         assert not any(item.action is TerminalAction.READ for item in pending_retry_commands)
 
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         async with AsyncSessionLocal() as db:
             worker_result = await terminal_session_manager.wait_for_command_result(
                 db,

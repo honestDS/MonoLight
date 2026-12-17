@@ -47,7 +47,11 @@ def _bind_terminal_database(isolated_terminal_database, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(tmp_path, monkeypatch):
+async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(
+    tmp_path,
+    monkeypatch,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     marker = "TERMINAL_IDENTITY_CAPTURE_RACE_5E2A"
@@ -114,7 +118,7 @@ async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(t
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
 
         terminal_session_id = handoff.terminal_session_id
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         await asyncio.wait_for(started.wait(), timeout=STEP_TIMEOUT)
 
         runtime_task = coordinator._runtime_tasks.get(terminal_session_id)
@@ -192,7 +196,10 @@ async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(t
 
 
 @pytest.mark.asyncio
-async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_kills_process(tmp_path):
+async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_kills_process(
+    tmp_path,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     script_path = (tmp_path / "terminal_worker_stop.py").resolve()
@@ -224,7 +231,7 @@ async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_
             )
 
         assert handoff.status is TerminalSessionStatus.STARTING
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         running_snapshot = await _wait_until(
             lambda: _get_snapshot(handoff.terminal_session_id, uid, session_id),
             lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING,
@@ -262,7 +269,10 @@ async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_
 
 
 @pytest.mark.asyncio
-async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime(tmp_path):
+async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime(
+    tmp_path,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     terminal_state = "running"
@@ -298,7 +308,7 @@ async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
 
         terminal_session_id = handoff.terminal_session_id
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         expected_status = TerminalSessionStatus.RUNNING if terminal_state == "running" else TerminalSessionStatus.EXITED
         snapshot = await _wait_until(
             lambda: _get_snapshot(terminal_session_id, uid, session_id),
@@ -425,7 +435,11 @@ async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime
 
 @pytest.mark.parametrize("exit_code", [0, 7])
 @pytest.mark.asyncio
-async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(tmp_path, exit_code):
+async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(
+    tmp_path,
+    exit_code,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     ready_marker = "TERMINAL_NATURAL_EXIT_READY_4C72"
@@ -464,7 +478,7 @@ async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
 
         terminal_session_id = handoff.terminal_session_id
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         running_snapshot = await _wait_until(
             lambda: _get_snapshot(terminal_session_id, uid, session_id),
             lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING and snapshot.output_buffer.next_offset > 0,

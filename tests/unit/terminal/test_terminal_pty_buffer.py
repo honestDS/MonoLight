@@ -239,6 +239,93 @@ def test_output_buffer_oversized_single_block_keeps_only_tail() -> None:
     assert read.truncated is True
 
 
+def test_output_buffer_callback_observes_output_after_capacity_trimming() -> None:
+    buffer: BoundedPtyOutputBuffer
+    observations: list[tuple[dict[str, int], int, bytes, int, int, bool]] = []
+
+    def _on_output() -> None:
+        output = buffer.read(0, 10)
+        observations.append(
+            (
+                buffer.state().model_dump(),
+                buffer.retained_bytes,
+                output.data,
+                output.start_offset,
+                output.next_offset,
+                output.truncated,
+            )
+        )
+
+    buffer = BoundedPtyOutputBuffer(5, on_output=_on_output)
+    buffer.append(b"")
+
+    assert observations == []
+
+    buffer.append(b"ab")
+    buffer.append(b"cd")
+    buffer.append(b"ef")
+    buffer.append(b"gh")
+
+    assert observations == [
+        (
+            {
+                "capacity_bytes": 5,
+                "oldest_offset": 0,
+                "next_offset": 2,
+                "oldest_sequence": 1,
+                "next_sequence": 2,
+            },
+            2,
+            b"ab",
+            0,
+            2,
+            False,
+        ),
+        (
+            {
+                "capacity_bytes": 5,
+                "oldest_offset": 0,
+                "next_offset": 4,
+                "oldest_sequence": 1,
+                "next_sequence": 3,
+            },
+            4,
+            b"abcd",
+            0,
+            4,
+            False,
+        ),
+        (
+            {
+                "capacity_bytes": 5,
+                "oldest_offset": 1,
+                "next_offset": 6,
+                "oldest_sequence": 1,
+                "next_sequence": 4,
+            },
+            5,
+            b"bcdef",
+            1,
+            6,
+            True,
+        ),
+        (
+            {
+                "capacity_bytes": 5,
+                "oldest_offset": 3,
+                "next_offset": 8,
+                "oldest_sequence": 2,
+                "next_sequence": 5,
+            },
+            5,
+            b"defgh",
+            3,
+            8,
+            True,
+        ),
+    ]
+
+
 def test_output_buffer_repeated_offset_reads_are_idempotent() -> None:
     buffer = BoundedPtyOutputBuffer(8)
     buffer.append(b"abcdef")
@@ -373,6 +460,39 @@ def test_resource_snapshot_uses_fake_driver_and_output_state() -> None:
         "oldest_sequence": 1,
         "next_sequence": 2,
     }
+
+
+def test_fake_driver_output_callback_can_be_replaced_and_cleared() -> None:
+    driver = FakePtyDriver(make_config(output_capacity_bytes=4))
+    first_reads = []
+    replacement_reads = []
+
+    driver.set_output_callback(lambda: first_reads.append(driver.read_output(0, 8)))
+    driver.emit(b"ab")
+
+    assert len(first_reads) == 1
+    assert first_reads[0].data == b"ab"
+    assert first_reads[0].start_offset == 0
+    assert first_reads[0].next_offset == 2
+
+    driver.set_output_callback(lambda: replacement_reads.append(driver.read_output(0, 8)))
+    driver.emit(b"cd")
+
+    assert len(first_reads) == 1
+    assert len(replacement_reads) == 1
+    assert replacement_reads[0].data == b"abcd"
+    assert replacement_reads[0].start_offset == 0
+    assert replacement_reads[0].next_offset == 4
+
+    driver.set_output_callback(None)
+    driver.emit(b"ef")
+
+    assert len(replacement_reads) == 1
+    output = driver.read_output(0, 8)
+    assert output.data == b"cdef"
+    assert output.start_offset == 2
+    assert output.next_offset == 6
+    assert output.truncated is True
 
 
 def test_factory_returns_driver_for_current_platform() -> None:

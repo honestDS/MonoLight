@@ -249,11 +249,16 @@ async def test_terminal_worker_starts_and_stops_coordinator_inside_worker_lease(
     notification_runtimes,
 ):
     events = []
+    coordinator_inbox = None
 
     async def create_tables():
         events.append("tables")
 
-    def start_coordinator():
+    def _start_coordinator(*, inbox):
+        nonlocal coordinator_inbox
+        assert isinstance(inbox, NotificationInbox)
+        assert notification_runtimes[0].active
+        coordinator_inbox = inbox
         events.append("coordinator-start")
 
     async def stop_coordinator():
@@ -266,7 +271,7 @@ async def test_terminal_worker_starts_and_stops_coordinator_inside_worker_lease(
     monkeypatch.setattr(terminal_worker, "install_shutdown_signal_handlers", lambda stop_event: None)
     monkeypatch.setattr(terminal_worker, "create_database_tables", create_tables)
     monkeypatch.setattr(terminal_worker, "run_with_worker_lease", run_with_lease)
-    monkeypatch.setattr(terminal_worker.terminal_worker_coordinator, "start", start_coordinator)
+    monkeypatch.setattr(terminal_worker.terminal_worker_coordinator, "start", _start_coordinator)
     monkeypatch.setattr(terminal_worker.terminal_worker_coordinator, "stop", stop_coordinator)
 
     task = asyncio.create_task(terminal_worker.run_terminal_worker())
@@ -282,8 +287,13 @@ async def test_terminal_worker_starts_and_stops_coordinator_inside_worker_lease(
         "coordinator-stop",
     ]
     assert len(notification_runtimes) == 1
-    assert notification_runtimes[0].subscriptions == []
-    assert notification_runtimes[0].stopped
+    runtime = notification_runtimes[0]
+    assert runtime.stopped
+    assert not runtime.active
+    assert len(runtime.subscriptions) == 1
+    inbox, topics = runtime.subscriptions[0]
+    assert set(topics) == {NotificationTopic.TERMINAL_SESSION, NotificationTopic.TERMINAL_COMMAND}
+    assert coordinator_inbox is inbox
 
 
 @pytest.mark.asyncio
