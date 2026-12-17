@@ -201,6 +201,9 @@ async def process_outbound_text_event(
         return processed_event
     if policy.max_text_parts >= 2 and split_outbound_text_by_newline(content, utf8_byte_limit=policy.utf8_byte_limit) is not None:
         return processed_event
+    if processed_event.get("type") == "proactive_reply_error":
+        processed_event["content"] = content.encode("utf-8")[: policy.utf8_byte_limit].decode("utf-8", errors="ignore")
+        return processed_event
 
     logger.bind(
         uid=uid,

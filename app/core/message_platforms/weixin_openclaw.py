@@ -142,13 +142,23 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                     return False
 
             async with AsyncSessionLocal() as db:
-                await adapter.handle_message(
+                await self._dispatch_inbound_message(
                     db,
-                    message,
                     uid=uid,
-                    runtime_validator=runtime_validator,
-                    message_platform_id=platform_id,
-                    stream_requested=use_stream_dispatch,
+                    session_id=message.session_id,
+                    dispatch=lambda: adapter.handle_message(
+                        db,
+                        message,
+                        uid=uid,
+                        runtime_validator=runtime_validator,
+                        message_platform_id=platform_id,
+                        stream_requested=use_stream_dispatch,
+                    ),
+                    reply_error=lambda text: adapter.reply_text(
+                        message.user_id,
+                        text,
+                        context_token=message.context_token,
+                    ),
                 )
         except Exception:
             logger.bind(uid=uid, session_id=message.session_id).exception("message platform message handling failed")

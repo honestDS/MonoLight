@@ -286,6 +286,20 @@
     border-radius: var(--radius-6);
   }
 
+  .settings-section[aria-labelledby="global-error-settings-title"] {
+    display: grid;
+    gap: 12px;
+
+    .settings-section-title {
+      margin-bottom: 0;
+    }
+
+    .el-textarea__inner {
+      min-height: 80px;
+      max-height: 320px;
+    }
+  }
+
   .settings-section-title {
     margin: 0 0 10px;
     color: var(--color-text-main);

@@ -446,16 +446,33 @@ async def test_message_platform_session_binding_rejects_rebind_and_rolls_back(
 
         platform_id = second_platform_id if change == "platform" else data["platform_id"]
         platform_user_id = EXTERNAL_USER if change == "platform" else "different-user"
+        error_replies: list[str] = []
         async with factory() as db:
-            forbidden = await adapter.chat(
+
+            async def _dispatch_rebind() -> bool:
+                await adapter.chat(
+                    db,
+                    "forbidden",
+                    UID,
+                    session_id,
+                    message_platform_id=platform_id,
+                    message_platform_user_id=platform_user_id,
+                )
+                return True
+
+            async def _capture_error(text: str) -> bool:
+                error_replies.append(text)
+                return True
+
+            handled = await WeixinOpenClawPlatformHandler()._dispatch_inbound_message(
                 db,
-                "forbidden",
-                UID,
-                session_id,
-                message_platform_id=platform_id,
-                message_platform_user_id=platform_user_id,
+                uid=UID,
+                session_id=session_id,
+                dispatch=_dispatch_rebind,
+                reply_error=_capture_error,
             )
-            assert forbidden.text == t(ERR_SESSION_NO_PERMISSION)
+            assert handled is True
+            assert error_replies == [t(ERR_SESSION_NO_PERMISSION)]
 
         async with factory() as db:
             session = await db.get(ChatSession, session_id)

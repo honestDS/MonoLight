@@ -2,6 +2,7 @@ from pydantic import ConfigDict, StrictBool, StrictInt
 from sqlmodel import Field, SQLModel
 
 from app.core.constants import (
+    CUSTOM_ERROR_MESSAGE_MAX_LENGTH,
     DEFAULT_LLM_REQUEST_MAX_SIZE_MB,
     DEFAULT_SYSTEM_LOG_MAX_ENTRIES,
     DEFAULT_SYSTEM_LOG_RETENTION_DAYS,
@@ -23,7 +24,15 @@ class SystemSetting(SystemSettingBase, table=True):
     id: int | None = Field(default=None, primary_key=True, index=True)
 
 
-class SystemRuntimeSettings(SQLModel):
+class ErrorDisplaySettings(SQLModel):
+    show_error_details: StrictBool = Field(default=True)
+    custom_error_message: str = Field(
+        default="",
+        max_length=CUSTOM_ERROR_MESSAGE_MAX_LENGTH,
+    )
+
+
+class SystemRuntimeSettings(ErrorDisplaySettings):
     log_locale: str = Field(default=DEFAULT_LOCALE)
     log_redaction_enabled: StrictBool = Field(default=False)
     log_retention_days: StrictInt = Field(
@@ -51,4 +60,5 @@ class SystemRuntimeSettings(SQLModel):
     def normalized(self) -> "SystemRuntimeSettings":
         self.log_locale = normalize_locale(self.log_locale)
         self.audit_report_email = self.audit_report_email.strip()
+        self.custom_error_message = self.custom_error_message.strip()
         return self

@@ -133,6 +133,39 @@
 
     <el-dialog v-if="userPermissions.isSuperuser" :title="$t('profiles.global_settings')" v-model="settingsDialogVisible" width="800px" class="standard-dialog dialog-with-scroll-body global-settings-dialog" center align-center>
       <el-form :model="systemSettings" label-position="top" class="global-settings-form" size="default">
+        <section class="settings-section" aria-labelledby="global-error-settings-title">
+          <h3 class="settings-section-title" id="global-error-settings-title">{{ $t('profiles.global_error_settings') }}</h3>
+          <el-form-item :label="$t('profiles.show_error_details')">
+            <template #label>
+              {{ $t('profiles.show_error_details') }}
+              <HelpTooltip :content="$t('profiles.show_error_details_hint')" />
+            </template>
+            <el-switch
+              v-model="systemSettings.show_error_details"
+              :aria-label="$t('profiles.show_error_details')"
+              :disabled="settingsSubmitting"
+            />
+          </el-form-item>
+          <el-form-item :label="$t('profiles.custom_error_message')" :required="systemSettings.show_error_details" :error="customErrorMessageInvalid ? $t('profiles.custom_error_message_required') : ''">
+            <el-input
+              v-model="systemSettings.custom_error_message"
+              type="textarea"
+              :rows="3"
+              resize="vertical"
+              :maxlength="500"
+              show-word-limit
+              :placeholder="$t('profiles.custom_error_message_placeholder')"
+              :aria-label="$t('profiles.custom_error_message')"
+              :aria-required="systemSettings.show_error_details"
+              :aria-invalid="customErrorMessageInvalid"
+              aria-describedby="global-custom-error-message-hint"
+              class="full-width-input"
+              :disabled="settingsSubmitting"
+            />
+          </el-form-item>
+          <p class="global-settings-note" id="global-custom-error-message-hint">{{ $t('profiles.custom_error_message_hint') }}</p>
+        </section>
+
         <section class="settings-section" aria-labelledby="global-log-settings-title">
           <h3 class="settings-section-title" id="global-log-settings-title">{{ $t('profiles.global_log_settings') }}</h3>
           <div class="global-settings-grid">
@@ -247,7 +280,7 @@
       </el-form>
       <template #footer>
         <el-button @click="settingsDialogVisible = false" size="default">{{ $t('profiles.cancel') }}</el-button>
-        <el-button type="primary" @click="saveSystemSettings" size="default" :loading="settingsSubmitting" :disabled="systemSettings.log_retention_days == null || systemSettings.log_max_entries == null">{{ $t('profiles.save') }}</el-button>
+        <el-button type="primary" @click="saveSystemSettings" size="default" :loading="settingsSubmitting" :disabled="systemSettings.log_retention_days == null || systemSettings.log_max_entries == null || customErrorMessageInvalid">{{ $t('profiles.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -336,6 +369,7 @@ const {
   closeMemoryEmbeddingDialog,
   settingsDialogVisible,
   systemSettings,
+  customErrorMessageInvalid,
   settingsSubmitting,
   saveSystemSettings,
 } = useProfilesView()

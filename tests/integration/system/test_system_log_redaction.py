@@ -665,6 +665,7 @@ async def test_writer_reads_redaction_setting_fresh_after_other_sessions_update_
 ) -> None:
     async with log_session_factory() as seed_session:
         seed_session.add(SystemSetting(key="log_redaction_enabled", value="false"))
+        seed_session.add(SystemSetting(key="custom_error_message", value="User supplied error message"))
         await seed_session.commit()
 
     async with log_session_factory() as writer_session:

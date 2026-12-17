@@ -39,6 +39,10 @@ def extract_reply_files(llm_response: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def extract_event_reply(event: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    if event.get("type") == "proactive_reply_error":
+        content = event.get("content")
+        text = content if isinstance(content, str) else ""
+        return text, merge_assistant_files(event.get("files"))
     audit_text = _parse_audit_confirmation_text(event.get("content"))
     text = parse_assistant_files_content(event.get("content"))
     if audit_text is not None:

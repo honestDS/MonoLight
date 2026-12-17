@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Valida
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.chat_web import _response_has_background_tasks, web_chat_adapter
+from app.api.error_display import send_chat_json
 from app.core.channel.router import select_channel
 from app.core.confirmation.lifecycle import stop_interactive_reply
 from app.core.constants import (
@@ -56,6 +57,7 @@ from app.core.crud.session.todo import session_todo_crud
 from app.core.crud.system.setting import system_setting_crud
 from app.core.crud.task.background import background_task_crud
 from app.core.dispatchers.dispatcher import ChatDispatcher, format_exception_message
+from app.core.error_display import format_user_error
 from app.core.exceptions import BaseBusinessException, ForbiddenException, LLMException, ParameterException
 from app.core.i18n import t
 from app.core.i18n.context import reset_current_locale, set_current_locale
@@ -237,7 +239,7 @@ async def _run_websocket_resume(
                     continue
                 if not _event_matches_session(response, session_id):
                     continue
-                await websocket.send_json(response)
+                await send_chat_json(websocket, response)
                 if response.get("type") in {"done", "error", "cancelled", "work_suspended"}:
                     work_sequence_no = response.get("work_sequence_no")
                     if type(work_sequence_no) is int and work_sequence_no >= 0 and session_id == state.current_session_id and state.stream_task is running_task:
@@ -246,11 +248,12 @@ async def _run_websocket_resume(
             if session_id != state.current_session_id:
                 break
             if not state.stream_wakeup.is_set():
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     {
                         "type": "resume_complete",
                         "session_id": session_id,
-                    }
+                    },
                 )
 
     except RuntimeError as exc:
@@ -262,12 +265,13 @@ async def _run_websocket_resume(
         logger.bind(uid=uid, session_id=session_id).error(t("LOG_CHAT_WS_TASK_EXCEPTION"), exc_info=True)
         if session_id == state.current_session_id:
             try:
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     {
                         "type": "error",
                         "message": t(ERR_INTERNAL_SERVER_ERROR),
                         "session_id": session_id,
-                    }
+                    },
                 )
             except Exception:
                 pass
@@ -279,11 +283,12 @@ async def _run_websocket_resume(
                     _wake_websocket_stream(websocket, state)
                 else:
                     try:
-                        await websocket.send_json(
+                        await send_chat_json(
+                            websocket,
                             {
                                 "type": "resume_complete",
                                 "session_id": session_id,
-                            }
+                            },
                         )
                     except Exception:
                         pass
@@ -1011,6 +1016,16 @@ async def get_session_history(
         messages.reverse()
 
     data = [MessageResponse.model_validate(m) for m in messages]
+    settings = None
+    for message in data:
+        if message.role != MessageRole.ERR:
+            continue
+        if settings is None:
+            settings = await system_setting_crud.get_error_display_settings(db)
+        if settings.show_error_details:
+            break
+        message.content = format_user_error(message.content, settings)
+        message.reasoning_content = None
     return StandardResponse.success(data=data, message=MSG_MESSAGE_LIST_SUCCESS)
 
 
@@ -1061,7 +1076,7 @@ async def chat_websocket(
                         if event.get("type") == "work_ready" or (event.get("type") in {"proactive_reply", "proactive_reply_error"} and event.get("source") in {"foreground", "confirmed_tool_execution"}):
                             _wake_websocket_stream(websocket, state)
                         else:
-                            await websocket.send_json(event)
+                            await send_chat_json(websocket, event)
                 if receive_task not in done:
                     continue
 
@@ -1071,12 +1086,13 @@ async def chat_websocket(
             if data.get("type") == "resume":
                 session_id = data.get("session_id")
                 if not session_id:
-                    await websocket.send_json(
+                    await send_chat_json(
+                        websocket,
                         {
                             "type": "error",
                             "message": t(ERR_SESSION_ID_REQUIRED),
                             "session_id": state.current_session_id,
-                        }
+                        },
                     )
                     continue
 
@@ -1093,12 +1109,13 @@ async def chat_websocket(
                             is_admin=is_superuser,
                         )
                 except BaseBusinessException as exc:
-                    await websocket.send_json(
+                    await send_chat_json(
+                        websocket,
                         {
                             "type": "error",
                             "message": t(exc.message, **exc.kwargs),
                             "session_id": session_id,
-                        }
+                        },
                     )
                     continue
 
@@ -1129,13 +1146,14 @@ async def chat_websocket(
                 history_message_id = 0
 
             if not message and not attachments:
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     {
                         "type": "error",
                         "message": t(ERR_CHAT_MESSAGE_OR_ATTACHMENTS_REQUIRED),
                         "session_id": state.current_session_id,
                         "request_id": request_id,
-                    }
+                    },
                 )
                 continue
 
@@ -1168,13 +1186,14 @@ async def chat_websocket(
                             profile_setting_data["max_turns"] = data.get("max_turns")
                         profile_setting = NewSessionProfileSetting.model_validate(profile_setting_data)
                     except ValidationError as exc:
-                        await websocket.send_json(
+                        await send_chat_json(
+                            websocket,
                             {
                                 "type": "error",
                                 "message": str(exc),
                                 "session_id": state.current_session_id,
                                 "request_id": request_id,
-                            }
+                            },
                         )
                         continue
 
@@ -1195,13 +1214,14 @@ async def chat_websocket(
                                 force_create=True,
                             )
                     except BaseBusinessException as exc:
-                        await websocket.send_json(
+                        await send_chat_json(
+                            websocket,
                             {
                                 "type": "error",
                                 "message": t(exc.message, **exc.kwargs),
                                 "session_id": state.current_session_id,
                                 "request_id": request_id,
-                            }
+                            },
                         )
                         continue
 
@@ -1222,13 +1242,14 @@ async def chat_websocket(
                         uid=session.uid if session is not None else uid,
                     )
             except BaseBusinessException as exc:
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     {
                         "type": "error",
                         "message": t(exc.message, **exc.kwargs),
                         "session_id": session_id,
                         "request_id": request_id,
-                    }
+                    },
                 )
                 continue
 
@@ -1248,12 +1269,13 @@ async def chat_websocket(
             state.current_session_id = session_id
             state.current_owner_uid = owner_uid
             if created_new_session:
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     {
                         "type": "session_id",
                         "session_id": session_id,
                         "request_id": request_id,
-                    }
+                    },
                 )
             await session_notifier.register(owner_uid, session_id, state.notifier_queue)
 
@@ -1280,37 +1302,40 @@ async def chat_websocket(
                         request_id=request_id,
                     )
             except BaseBusinessException as exc:
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     {
                         "type": "error",
                         "message": t(exc.message, **exc.kwargs),
                         "session_id": session_id,
                         "request_id": request_id,
-                    }
+                    },
                 )
                 continue
 
             if request_id:
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     build_input_accepted_event(
                         session_id,
                         request_id,
                         work.id,
                         submission_status,
-                    )
+                    ),
                 )
             for event in confirmation_update_events:
                 if request_id and isinstance(event, dict) and "request_id" not in event:
                     event = {**event, "request_id": request_id}
-                await websocket.send_json(event)
+                await send_chat_json(websocket, event)
             if request_id and is_submission_queued(submission_status):
-                await websocket.send_json(
+                await send_chat_json(
+                    websocket,
                     build_input_queued_event(
                         session_id,
                         request_id,
                         work.id,
                         submission_status,
-                    )
+                    ),
                 )
             _wake_websocket_stream(websocket, state)
             logger.bind(uid=uid, session_id=session_id).info(t("LOG_WS_ACTIVE_STREAM_MESSAGE_SUBMITTED", session_id=session_id))
@@ -1322,7 +1347,7 @@ async def chat_websocket(
         # 异常处理
         logger.bind(uid=uid).exception(t("LOG_CHAT_WS_EXCEPTION"))
         try:
-            await websocket.send_json({"type": "error", "message": t(ERR_INTERNAL_SERVER_ERROR)})
+            await send_chat_json(websocket, {"type": "error", "message": t(ERR_INTERNAL_SERVER_ERROR)})
         except Exception:
             pass
         try:

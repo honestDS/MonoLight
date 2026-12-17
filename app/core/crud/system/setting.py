@@ -23,11 +23,12 @@ from app.core.constants import (
     SYSTEM_LOG_RETENTION_DAYS_UPPER_BOUND,
 )
 from app.core.crud.base import CRUDBase
+from app.core.exceptions import ParameterException
 from app.core.i18n import t
 from app.core.i18n.locale import DEFAULT_LOCALE, normalize_locale
 from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.transactions import notify_after_commit
-from app.models.system_setting import SystemRuntimeSettings, SystemSetting
+from app.models.system_setting import ErrorDisplaySettings, SystemRuntimeSettings, SystemSetting
 
 DEFAULT_SYSTEM_SETTINGS = {
     "log_locale": DEFAULT_LOCALE,
@@ -39,6 +40,8 @@ DEFAULT_SYSTEM_SETTINGS = {
     "audit_report_email": "",
     "agent_work_max_concurrency": "4",
     "log_redaction_enabled": "false",
+    "show_error_details": "true",
+    "custom_error_message": "",
 }
 
 
@@ -84,6 +87,15 @@ def _parse_audit_retention_days(value: str | None) -> int:
         return int(value) if value is not None else int(DEFAULT_SYSTEM_SETTINGS["audit_retention_days"])
     except (TypeError, ValueError):
         return int(DEFAULT_SYSTEM_SETTINGS["audit_retention_days"])
+
+
+def _parse_error_display_settings(values: dict[str, str | None]) -> ErrorDisplaySettings:
+    show_error_details = values.get("show_error_details", "true")
+    custom_error_message = values.get("custom_error_message", "")
+    return ErrorDisplaySettings(
+        show_error_details=show_error_details is None or show_error_details.strip().lower() != "false",
+        custom_error_message=(custom_error_message or "").strip(),
+    )
 
 
 class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
@@ -137,6 +149,13 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
     async def get_log_redaction_enabled(self, db: AsyncSession) -> bool:
         result = await db.execute(select(SystemSetting.value).where(SystemSetting.key == "log_redaction_enabled"))
         return _parse_log_redaction_enabled(result.scalar_one_or_none())
+
+    async def get_error_display_settings(self, db: AsyncSession, *, lock_for_update: bool = False) -> ErrorDisplaySettings:
+        statement = select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(("show_error_details", "custom_error_message")))
+        if lock_for_update:
+            statement = statement.with_for_update()
+        result = await db.execute(statement)
+        return _parse_error_display_settings(dict(result.all()))
 
     async def get_log_retention(self, db: AsyncSession, *, lock_for_update: bool = False) -> tuple[int, int]:
         statement = select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(("log_retention_days", "log_max_entries")))
@@ -192,6 +211,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         raw_audit_report_email = values.get("audit_report_email", DEFAULT_SYSTEM_SETTINGS["audit_report_email"])
         raw_agent_work_max_concurrency = values.get("agent_work_max_concurrency", DEFAULT_SYSTEM_SETTINGS["agent_work_max_concurrency"])
         raw_log_redaction_enabled = values.get("log_redaction_enabled", DEFAULT_SYSTEM_SETTINGS["log_redaction_enabled"])
+        error_display_settings = _parse_error_display_settings(values)
         log_retention_days, log_max_entries = _parse_log_retention(values)
         try:
             temp_dir_max_size_mb = int(raw_temp_dir_max_size_mb)
@@ -213,10 +233,28 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
             audit_report_email=str(raw_audit_report_email or "").strip(),
             agent_work_max_concurrency=agent_work_max_concurrency,
             log_redaction_enabled=_parse_log_redaction_enabled(raw_log_redaction_enabled),
+            **error_display_settings.model_dump(),
         )
 
     async def update_runtime_settings(self, db: AsyncSession, settings: SystemRuntimeSettings) -> SystemRuntimeSettings:
+        provided_fields = set(settings.model_fields_set)
+        error_display_fields_provided = bool(provided_fields.intersection({"show_error_details", "custom_error_message"}))
         normalized = settings.normalized()
+        if error_display_fields_provided and db.get_bind().dialect.name == "sqlite":
+            # SQLite 的校验和保存需处于同一写事务中。
+            await db.execute(update(SystemSetting).where(SystemSetting.key.in_(("show_error_details", "custom_error_message"))).values(value=SystemSetting.value).execution_options(synchronize_session=False))
+        existing_error_display_settings = await self.get_error_display_settings(
+            db,
+            lock_for_update=error_display_fields_provided,
+        )
+        effective_show_error_details = existing_error_display_settings.show_error_details
+        effective_custom_error_message = existing_error_display_settings.custom_error_message
+        if "show_error_details" in provided_fields:
+            effective_show_error_details = normalized.show_error_details
+        if "custom_error_message" in provided_fields:
+            effective_custom_error_message = normalized.custom_error_message
+        if error_display_fields_provided and effective_show_error_details and not effective_custom_error_message:
+            raise ParameterException(code=422)
         values = {
             "log_locale": normalized.log_locale,
             "temp_dir_max_size_mb": str(normalized.temp_dir_max_size_mb),
@@ -230,6 +268,10 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
             values["log_retention_days"] = str(normalized.log_retention_days)
         if "log_max_entries" in settings.model_fields_set:
             values["log_max_entries"] = str(normalized.log_max_entries)
+        if "show_error_details" in provided_fields:
+            values["show_error_details"] = "true" if normalized.show_error_details else "false"
+        if "custom_error_message" in provided_fields:
+            values["custom_error_message"] = normalized.custom_error_message
         for key, value in values.items():
             db_obj = await self.get_by_key(db, key)
             if db_obj:

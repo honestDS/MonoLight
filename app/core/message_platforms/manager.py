@@ -9,6 +9,8 @@ from app.core.constants import (
 )
 from app.core.crud.message_platform.outbox import message_platform_outbox_crud
 from app.core.crud.message_platform.platform import message_platform_crud
+from app.core.crud.system.setting import system_setting_crud
+from app.core.error_display import present_error_payload
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.base import MessagePlatformHandler
@@ -283,7 +285,12 @@ class MessagePlatformPollingManager:
         handler = self._source_handlers.get(source)
         if handler is None:
             return False
-        return await handler.send_session_event(uid, session_id, source, event)
+        display_event = event
+        if event.get("type") == "proactive_reply_error":
+            async with AsyncSessionLocal() as db:
+                settings = await system_setting_crud.get_error_display_settings(db)
+            display_event = present_error_payload(event, settings)
+        return await handler.send_session_event(uid, session_id, source, display_event)
 
     def get_handler(self, platform_type: MessagePlatformType) -> MessagePlatformHandler | None:
         return self._handlers.get(platform_type)

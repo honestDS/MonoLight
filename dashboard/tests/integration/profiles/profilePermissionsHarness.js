@@ -186,6 +186,8 @@ export const createHarness = async (t, options = {}) => {
     log_max_entries: 100000,
     temp_dir_max_size_mb: 2048,
     llm_request_max_size_mb: 64,
+    show_error_details: true,
+    custom_error_message: 'Configured custom error',
     audit_retention_days: 120,
     audit_report_email: 'audit@example.com',
     agent_work_max_concurrency: 8,

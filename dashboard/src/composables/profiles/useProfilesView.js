@@ -1,4 +1,4 @@
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { profileApi, promptApi, systemApi, adminApi, knowledgeBaseApi } from '../../api/index.js'
@@ -50,6 +50,8 @@ export function useProfilesView() {
   })
 
   const systemSettings = reactive({
+    show_error_details: true,
+    custom_error_message: '',
     log_locale: 'zh',
     log_redaction_enabled: false,
     log_retention_days: 7,
@@ -60,6 +62,7 @@ export function useProfilesView() {
     audit_report_email: '',
     agent_work_max_concurrency: 4
   })
+  const customErrorMessageInvalid = computed(() => systemSettings.show_error_details && !systemSettings.custom_error_message.trim())
 
   const form = reactive({
     id: null,
@@ -225,9 +228,14 @@ export function useProfilesView() {
 
   const saveSystemSettings = async () => {
     if (!userPermissions.isSuperuser) return
+    if (customErrorMessageInvalid.value) {
+      ElMessage.error(t('profiles.custom_error_message_required'))
+      return
+    }
     settingsSubmitting.value = true
     try {
-      const res = await systemApi.updateSettings({ ...systemSettings })
+      const payload = { ...systemSettings }
+      const res = await systemApi.updateSettings(payload)
       if (!userPermissions.isSuperuser) return
       Object.assign(systemSettings, res.data.data || {})
       settingsDialogVisible.value = false
@@ -381,6 +389,7 @@ export function useProfilesView() {
     localeOptions,
     contextSummaryThresholdOptions,
     systemSettings,
+    customErrorMessageInvalid,
     form,
     loadProfiles,
     fetchKnowledgeBases,

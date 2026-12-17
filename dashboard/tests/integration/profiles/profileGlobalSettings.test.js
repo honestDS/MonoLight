@@ -18,6 +18,7 @@ test('unknown and ordinary users never request or mutate global settings', async
     const submittingBefore = harness.module.settingsSubmitting.value
 
     assert.equal(harness.module.systemSettings.log_redaction_enabled, false, scenario.name)
+    assert.equal(harness.module.systemSettings.show_error_details, true, scenario.name)
     for (const callback of harness.mountedCallbacks) callback()
     await flush()
     harness.module.handleRefresh()
@@ -47,6 +48,8 @@ test('superuser can load, open, and save global settings', async t => {
     audit_report_email: 'ops@example.com',
     agent_work_max_concurrency: 12,
     log_redaction_enabled: true,
+    show_error_details: true,
+    custom_error_message: 'Configured custom error',
   }
   const harness = await createHarness(t, {
     superuser: true,
@@ -58,6 +61,8 @@ test('superuser can load, open, and save global settings', async t => {
   })
 
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
+  assert.equal(harness.module.systemSettings.show_error_details, true)
+  assert.equal(harness.module.systemSettings.custom_error_message, '')
   assert.equal(harness.module.systemSettings.log_retention_days, 7)
   assert.equal(harness.module.systemSettings.log_max_entries, 100000)
   assert.equal(await harness.module.loadSystemSettings(), true)
@@ -67,11 +72,15 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.module.systemSettings.log_max_entries, 50000)
   assert.equal(harness.module.systemSettings.agent_work_max_concurrency, 12)
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
+  assert.equal(harness.module.systemSettings.show_error_details, true)
+  assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
 
   await harness.module.showSystemSettingsDialog()
   assert.equal(harness.api.systemSettings.length, 2)
   assert.equal(harness.module.settingsDialogVisible.value, true)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, true)
+  assert.equal(harness.module.systemSettings.show_error_details, true)
+  assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
   assert.equal(harness.module.systemSettings.log_retention_days, 30)
   assert.equal(harness.module.systemSettings.log_max_entries, 50000)
 
@@ -81,11 +90,15 @@ test('superuser can load, open, and save global settings', async t => {
   harness.module.systemSettings.llm_request_max_size_mb = 256
   harness.module.systemSettings.agent_work_max_concurrency = 6
   harness.module.systemSettings.log_redaction_enabled = false
+  harness.module.systemSettings.show_error_details = false
+  harness.module.systemSettings.custom_error_message = '请稍后重试\n联系管理员'
   const expectedPayload = normalize(harness.module.systemSettings)
   assert.equal(expectedPayload.log_retention_days, 45)
   assert.equal(expectedPayload.log_max_entries, 250000)
   assert.equal(typeof expectedPayload.log_redaction_enabled, 'boolean')
   assert.equal(expectedPayload.log_redaction_enabled, false)
+  assert.equal(expectedPayload.show_error_details, false)
+  assert.equal(expectedPayload.custom_error_message, '请稍后重试\n联系管理员')
   await harness.module.saveSystemSettings()
 
   assert.deepEqual(harness.api.systemSettingsUpdates, [expectedPayload])
@@ -96,6 +109,8 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal('session_reply_max_concurrency' in harness.api.systemSettingsUpdates[0], false)
   assert.equal(typeof harness.api.systemSettingsUpdates[0].log_redaction_enabled, 'boolean')
   assert.equal(harness.api.systemSettingsUpdates[0].log_redaction_enabled, false)
+  assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, false)
+  assert.equal(harness.api.systemSettingsUpdates[0].custom_error_message, '请稍后重试\n联系管理员')
   assert.deepEqual(normalize(harness.module.systemSettings), {
     ...expectedPayload,
     audit_report_email: 'saved@example.com',
@@ -106,15 +121,20 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.module.systemSettings.agent_work_max_concurrency, 6)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
+  assert.equal(harness.module.systemSettings.show_error_details, false)
+  assert.equal(harness.module.systemSettings.custom_error_message, '请稍后重试\n联系管理员')
   assert.equal(harness.module.settingsDialogVisible.value, false)
   assert.equal(harness.module.settingsSubmitting.value, false)
 
   await harness.module.showSystemSettingsDialog()
   assert.equal(harness.api.systemSettings.length, 3)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, true)
+  assert.equal(harness.module.systemSettings.show_error_details, true)
+  assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
   assert.equal(harness.module.systemSettings.log_retention_days, 30)
   assert.equal(harness.module.systemSettings.log_max_entries, 50000)
   harness.module.systemSettings.log_redaction_enabled = false
+  harness.module.systemSettings.custom_error_message = '请稍后重试'
   await harness.module.saveSystemSettings()
 
   assert.equal(harness.api.systemSettingsUpdates.length, 2)
@@ -122,8 +142,12 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.api.systemSettingsUpdates[1].log_max_entries, 50000)
   assert.equal(typeof harness.api.systemSettingsUpdates[1].log_redaction_enabled, 'boolean')
   assert.equal(harness.api.systemSettingsUpdates[1].log_redaction_enabled, false)
+  assert.equal(harness.api.systemSettingsUpdates[1].show_error_details, true)
+  assert.equal(harness.api.systemSettingsUpdates[1].custom_error_message, '请稍后重试')
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
+  assert.equal(harness.module.systemSettings.show_error_details, true)
+  assert.equal(harness.module.systemSettings.custom_error_message, '请稍后重试')
 })
 
 test('legacy global settings responses preserve the default request size across reloads and save', async t => {
@@ -151,15 +175,175 @@ test('legacy global settings responses preserve the default request size across 
   await harness.module.showSystemSettingsDialog()
   assert.equal(harness.module.systemSettings.llm_request_max_size_mb, 32)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
+  harness.module.systemSettings.custom_error_message = 'User supplied custom error'
 
   await harness.module.saveSystemSettings()
 
   assert.equal(harness.api.systemSettingsUpdates[0].llm_request_max_size_mb, 32)
+  assert.equal(harness.api.systemSettingsUpdates[0].custom_error_message, 'User supplied custom error')
   assert.notEqual(harness.api.systemSettingsUpdates[0].llm_request_max_size_mb, undefined)
   assert.equal(typeof harness.api.systemSettingsUpdates[0].log_redaction_enabled, 'boolean')
   assert.equal(harness.api.systemSettingsUpdates[0].log_redaction_enabled, false)
   assert.equal(harness.module.systemSettings.llm_request_max_size_mb, 32)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
+})
+
+test('custom global error message is required only when error details are shown and saved exactly as entered', async t => {
+  for (const customErrorMessage of ['', ' \t\n ', '\u3000']) {
+    const harness = await createHarness(t, { superuser: true })
+    await harness.module.showSystemSettingsDialog()
+    assert.equal(harness.module.settingsDialogVisible.value, true)
+    assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
+
+    harness.module.systemSettings.show_error_details = true
+    harness.module.systemSettings.custom_error_message = customErrorMessage
+    await harness.module.saveSystemSettings()
+
+    assert.equal(harness.api.systemSettingsUpdates.length, 0)
+    assert.equal(harness.module.settingsDialogVisible.value, true)
+    assert.equal(harness.module.settingsSubmitting.value, false)
+    assert.equal(harness.module.customErrorMessageInvalid.value, true)
+    assert.equal(harness.module.systemSettings.custom_error_message, customErrorMessage)
+    assert.deepEqual(harness.messages.filter(message => message.type === 'error').map(message => message.args[0]), [
+      'profiles.custom_error_message_required',
+    ])
+
+    harness.module.systemSettings.show_error_details = false
+    assert.equal(harness.module.customErrorMessageInvalid.value, false)
+    assert.equal(harness.module.systemSettings.custom_error_message, customErrorMessage)
+    assert.equal(harness.api.systemSettingsUpdates.length, 0)
+    harness.module.systemSettings.show_error_details = true
+    assert.equal(harness.module.customErrorMessageInvalid.value, true)
+    assert.equal(harness.module.systemSettings.custom_error_message, customErrorMessage)
+    assert.equal(harness.api.systemSettingsUpdates.length, 0)
+
+    const enteredMessage = 'ERR_GENERIC_ERROR\n{value}'
+    harness.module.systemSettings.custom_error_message = enteredMessage
+    await harness.module.saveSystemSettings()
+
+    assert.equal(harness.api.systemSettingsUpdates.length, 1)
+    assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, true)
+    assert.equal(harness.api.systemSettingsUpdates[0].custom_error_message, enteredMessage)
+    assert.equal(harness.module.systemSettings.custom_error_message, enteredMessage)
+    assert.equal(harness.module.customErrorMessageInvalid.value, false)
+    assert.equal(harness.module.settingsDialogVisible.value, false)
+    assert.equal(harness.module.settingsSubmitting.value, false)
+  }
+})
+
+test('blank custom global error messages are saved as empty when error details are hidden', async t => {
+  for (const customErrorMessage of ['', ' \t\n ', '\u3000']) {
+    for (const storedMessage of ['', 'Configured custom error']) {
+      let savedSettings = {
+        show_error_details: true,
+        custom_error_message: storedMessage,
+      }
+      let expectedSubmittedMessage = customErrorMessage
+      let expectedShowErrorDetails = false
+      const harness = await createHarness(t, {
+        superuser: true,
+        systemSettingsRequest: () => Promise.resolve(dataResponse(savedSettings)),
+        systemSettingsUpdate: payload => {
+          assert.equal(Object.hasOwn(payload, 'custom_error_message'), true)
+          assert.equal(payload.custom_error_message, expectedSubmittedMessage)
+          assert.equal(payload.show_error_details, expectedShowErrorDetails)
+          savedSettings = {
+            ...payload,
+            custom_error_message: payload.custom_error_message.trim(),
+          }
+          return dataResponse(savedSettings)
+        },
+      })
+
+      await harness.module.showSystemSettingsDialog()
+      assert.equal(harness.api.systemSettings.length, 1)
+      assert.equal(harness.module.settingsDialogVisible.value, true)
+      assert.equal(harness.module.systemSettings.custom_error_message, storedMessage)
+      harness.module.systemSettings.show_error_details = false
+      harness.module.systemSettings.custom_error_message = customErrorMessage
+      harness.module.systemSettings.llm_request_max_size_mb = 256
+      harness.module.systemSettings.log_retention_days = 14
+      harness.module.systemSettings.log_max_entries = 200000
+      const expectedPayload = normalize(harness.module.systemSettings)
+      await harness.module.saveSystemSettings()
+
+      assert.equal(harness.module.customErrorMessageInvalid.value, false)
+      assert.equal(harness.api.systemSettingsUpdates.length, 1)
+      assert.equal(Object.hasOwn(harness.api.systemSettingsUpdates[0], 'custom_error_message'), true)
+      assert.deepEqual(harness.api.systemSettingsUpdates[0], expectedPayload)
+      assert.equal(harness.api.systemSettingsUpdates[0].custom_error_message, customErrorMessage)
+      assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, false)
+      assert.equal(harness.api.systemSettingsUpdates[0].llm_request_max_size_mb, 256)
+      assert.equal(harness.api.systemSettingsUpdates[0].log_retention_days, 14)
+      assert.equal(harness.api.systemSettingsUpdates[0].log_max_entries, 200000)
+      assert.deepEqual(normalize(harness.module.systemSettings), {
+        ...expectedPayload,
+        custom_error_message: '',
+      })
+      assert.equal(savedSettings.custom_error_message, '')
+      assert.deepEqual(harness.messages.filter(message => message.type === 'error'), [])
+      assert.equal(harness.module.settingsDialogVisible.value, false)
+      assert.equal(harness.module.settingsSubmitting.value, false)
+
+      await harness.module.showSystemSettingsDialog()
+      assert.equal(harness.api.systemSettings.length, 2)
+      assert.equal(harness.module.settingsDialogVisible.value, true)
+      assert.equal(harness.module.systemSettings.custom_error_message, '')
+      assert.equal(harness.module.systemSettings.show_error_details, false)
+
+      expectedSubmittedMessage = ''
+      const repeatedPayload = normalize(harness.module.systemSettings)
+      await harness.module.saveSystemSettings()
+
+      assert.equal(harness.api.systemSettingsUpdates.length, 2)
+      assert.equal(Object.hasOwn(harness.api.systemSettingsUpdates[1], 'custom_error_message'), true)
+      assert.deepEqual(harness.api.systemSettingsUpdates[1], repeatedPayload)
+      assert.equal(harness.api.systemSettingsUpdates[1].custom_error_message, '')
+      assert.equal(harness.api.systemSettingsUpdates[1].show_error_details, false)
+      assert.equal(savedSettings.custom_error_message, '')
+      assert.equal(harness.module.systemSettings.custom_error_message, '')
+      assert.deepEqual(harness.messages.filter(message => message.type === 'error'), [])
+      assert.equal(harness.module.settingsDialogVisible.value, false)
+      assert.equal(harness.module.settingsSubmitting.value, false)
+
+      await harness.module.showSystemSettingsDialog()
+      assert.equal(harness.api.systemSettings.length, 3)
+      assert.equal(harness.module.systemSettings.custom_error_message, '')
+      assert.equal(harness.module.systemSettings.show_error_details, false)
+      harness.module.systemSettings.show_error_details = true
+      assert.equal(harness.module.customErrorMessageInvalid.value, true)
+      const updateCountBeforeInvalidSave = harness.api.systemSettingsUpdates.length
+      await harness.module.saveSystemSettings()
+
+      assert.equal(harness.api.systemSettingsUpdates.length, updateCountBeforeInvalidSave)
+      assert.equal(harness.module.settingsDialogVisible.value, true)
+      assert.equal(harness.module.settingsSubmitting.value, false)
+      assert.equal(harness.module.customErrorMessageInvalid.value, true)
+      assert.deepEqual(harness.messages.filter(message => message.type === 'error').map(message => message.args[0]), [
+        'profiles.custom_error_message_required',
+      ])
+
+      const enteredMessage = ' New custom error\n{value} '
+      expectedSubmittedMessage = enteredMessage
+      expectedShowErrorDetails = true
+      harness.module.systemSettings.custom_error_message = enteredMessage
+      assert.equal(harness.module.customErrorMessageInvalid.value, false)
+      await harness.module.saveSystemSettings()
+
+      assert.equal(harness.api.systemSettingsUpdates.length, updateCountBeforeInvalidSave + 1)
+      assert.equal(Object.hasOwn(harness.api.systemSettingsUpdates[2], 'custom_error_message'), true)
+      assert.equal(harness.api.systemSettingsUpdates[2].custom_error_message, enteredMessage)
+      assert.equal(harness.api.systemSettingsUpdates[2].show_error_details, true)
+      assert.equal(savedSettings.custom_error_message, enteredMessage.trim())
+      assert.equal(harness.module.systemSettings.custom_error_message, enteredMessage.trim())
+      assert.equal(harness.module.customErrorMessageInvalid.value, false)
+      assert.equal(harness.module.settingsDialogVisible.value, false)
+      assert.equal(harness.module.settingsSubmitting.value, false)
+      assert.deepEqual(harness.messages.filter(message => message.type === 'error').map(message => message.args[0]), [
+        'profiles.custom_error_message_required',
+      ])
+    }
+  }
 })
 
 test('failed global settings load does not open the dialog', async t => {
@@ -191,6 +375,8 @@ test('failed global settings save preserves the request size and dialog state', 
   harness.module.systemSettings.log_retention_days = 14
   harness.module.systemSettings.log_max_entries = 200000
   harness.module.systemSettings.log_redaction_enabled = true
+  harness.module.systemSettings.show_error_details = false
+  harness.module.systemSettings.custom_error_message = '请稍后重试\n联系管理员'
   await harness.module.saveSystemSettings()
 
   assert.equal(harness.module.systemSettings.llm_request_max_size_mb, 256)
@@ -198,6 +384,8 @@ test('failed global settings save preserves the request size and dialog state', 
   assert.equal(harness.module.systemSettings.log_max_entries, 200000)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, true)
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
+  assert.equal(harness.module.systemSettings.show_error_details, false)
+  assert.equal(harness.module.systemSettings.custom_error_message, '请稍后重试\n联系管理员')
   assert.equal(harness.module.settingsDialogVisible.value, true)
   assert.equal(harness.module.settingsSubmitting.value, false)
   assert.deepEqual(harness.messages.filter(message => message.type === 'error').map(message => message.args[0]), [

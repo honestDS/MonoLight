@@ -10,11 +10,13 @@ from sqlmodel import select
 
 import app.core.crud.channel.cursor as channel_cursor_module
 import app.core.message_platforms.manager as manager_module
+from app.adapters.weixin_openclaw.constants import WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT
 from app.core.constants import (
     MSG_MESSAGE_PLATFORM_TOOL_USED,
     MSG_WEIXIN_OPENCLAW_OUTBOUND_TEXT_REFINEMENT_FAILED,
 )
 from app.core.crud.message_platform.outbox import OUTBOX_LEASE_SECONDS, calculate_retry_delay_seconds, message_platform_outbox_crud
+from app.core.crud.system.setting import system_setting_crud
 from app.core.i18n import message_platform_t, t
 from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.message_platforms import notifier as notifier_module
@@ -31,6 +33,7 @@ from app.models.message_platform import MessagePlatform, MessagePlatformType
 from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
 from app.models.profile import Profile, ProfileConfig
 from app.models.session import ChatSession
+from app.models.system_setting import SystemRuntimeSettings
 from app.providers.database import AsyncSessionLocal
 from app.providers.database.client import CancellationSafeAsyncSession
 from app.transformers.openai import OpenAIChatCompletionsTransformer
@@ -1177,6 +1180,125 @@ async def test_manager_requeues_failed_delivery_then_marks_terminal_failure():
     assert failed_item is not None
     assert failed_item.status == MessagePlatformOutboxStatus.FAILED
     assert failed_item.last_error
+
+
+@pytest.mark.asyncio
+async def test_notifier_and_manager_preserve_long_error_across_delivery_and_retries():
+    handler = DeliveringHandler(send_result=False)
+    handler.sources = frozenset({"weixin-openclaw"})
+    manager = MessagePlatformPollingManager((handler,))
+    raw_error = "错" * 999 + "\U00020000" + " private raw details" * 200
+    prefix = "错" * 999
+    event = {
+        "event_id": "session-reply-work:17:error",
+        "type": "proactive_reply_error",
+        "content": raw_error,
+        "message": raw_error,
+        "error": raw_error,
+        "work_id": 17,
+        "request_ids": ["request-17-a", "request-17-b"],
+    }
+    saved_event = {**event, "content": prefix}
+    assert len(raw_error.encode("utf-8")) > WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT
+
+    async with AsyncSessionLocal() as db:
+        default_settings = await system_setting_crud.get_runtime_settings(db)
+        assert default_settings.show_error_details is True
+        session = await db.get(ChatSession, "session")
+        assert session is not None
+        session.source = "weixin-openclaw"
+        await db.commit()
+
+    await notifier_module.send_session_event("uid", "session", event)
+
+    async with AsyncSessionLocal() as db:
+        item = (
+            await db.execute(
+                select(MessagePlatformOutbox).where(
+                    MessagePlatformOutbox.uid == "uid",
+                    MessagePlatformOutbox.session_id == "session",
+                )
+            )
+        ).scalar_one()
+        assert item.event == saved_event
+        assert item.event["content"] == prefix
+        assert len(item.event["content"].encode("utf-8")) <= WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT
+        assert item.event["message"] == item.event["error"] == raw_error
+        assert event == {**saved_event, "content": raw_error}
+        assert item.source == "weixin-openclaw"
+        outbox_id = item.id
+        dedupe_key = item.dedupe_key
+        assert outbox_id is not None
+
+    hint1 = "Friendly failure message 1"
+    async with AsyncSessionLocal() as db:
+        await system_setting_crud.update_runtime_settings(
+            db,
+            SystemRuntimeSettings(show_error_details=False, custom_error_message=hint1),
+        )
+
+    assert await manager.process_outbox_batch() == 1
+    assert len(handler.sent_events) == 1
+    assert handler.sent_events[-1] == {
+        **event,
+        "content": hint1,
+        "message": hint1,
+        "error": hint1,
+    }
+    async with AsyncSessionLocal() as db:
+        first_retry = await message_platform_outbox_crud.get(db, outbox_id)
+    assert first_retry is not None
+    assert first_retry.event == saved_event
+    assert first_retry.status == MessagePlatformOutboxStatus.PENDING
+    assert first_retry.attempt_count == 1
+
+    hint2 = "Friendly failure message 2"
+    async with AsyncSessionLocal() as db:
+        await system_setting_crud.update_runtime_settings(
+            db,
+            SystemRuntimeSettings(show_error_details=False, custom_error_message=hint2),
+        )
+        await db.execute(update(MessagePlatformOutbox).where(MessagePlatformOutbox.id == outbox_id).values(next_attempt_at=get_local_time() - timedelta(seconds=1)))
+        await db.commit()
+
+    assert await manager.process_outbox_batch() == 1
+    assert len(handler.sent_events) == 2
+    assert handler.sent_events[-1] == {
+        **event,
+        "content": hint2,
+        "message": hint2,
+        "error": hint2,
+    }
+    async with AsyncSessionLocal() as db:
+        second_retry = await message_platform_outbox_crud.get(db, outbox_id)
+    assert second_retry is not None
+    assert second_retry.event == saved_event
+    assert second_retry.status == MessagePlatformOutboxStatus.PENDING
+    assert second_retry.attempt_count == 2
+
+    handler.send_result = True
+    async with AsyncSessionLocal() as db:
+        await system_setting_crud.update_runtime_settings(
+            db,
+            SystemRuntimeSettings(show_error_details=True, custom_error_message=hint2),
+        )
+        await db.execute(update(MessagePlatformOutbox).where(MessagePlatformOutbox.id == outbox_id).values(next_attempt_at=get_local_time() - timedelta(seconds=1)))
+        await db.commit()
+
+    assert await manager.process_outbox_batch() == 1
+    assert len(handler.sent_events) == 3
+    assert handler.sent_events[-1] == saved_event
+    async with AsyncSessionLocal() as db:
+        sent_item = await message_platform_outbox_crud.get(db, outbox_id)
+    assert sent_item is not None
+    assert sent_item.event == saved_event
+    assert event == {**saved_event, "content": raw_error}
+    assert sent_item.status == MessagePlatformOutboxStatus.SENT
+    assert sent_item.attempt_count == 3
+    assert sent_item.dedupe_key == dedupe_key
+    assert sent_item.uid == "uid"
+    assert sent_item.session_id == "session"
+    assert sent_item.source == "weixin-openclaw"
 
 
 def test_retry_delay_uses_capped_exponential_backoff():

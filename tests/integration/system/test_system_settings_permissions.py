@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
@@ -33,6 +34,8 @@ RUNTIME_KEYS = (
     "audit_retention_days",
     "audit_report_email",
     "agent_work_max_concurrency",
+    "show_error_details",
+    "custom_error_message",
 )
 
 
@@ -89,6 +92,14 @@ async def _settings_snapshot(setup_session_factory: async_sessionmaker[AsyncSess
         return tuple((item.id, item.key, item.value) for item in result.scalars().all())
 
 
+async def _error_display_snapshot(setup_session_factory: async_sessionmaker[AsyncSession]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for _, key, value in await _settings_snapshot(setup_session_factory):
+        if key in {"show_error_details", "custom_error_message"}:
+            result[key] = value
+    return result
+
+
 def _token(username: str, **claims: Any) -> str:
     return security.create_access_token(data={"sub": username, **claims})
 
@@ -124,6 +135,8 @@ VALID_SETTINGS = {
     "audit_retention_days": 365,
     "audit_report_email": "updated@example.com",
     "agent_work_max_concurrency": 12,
+    "show_error_details": True,
+    "custom_error_message": "Configured custom error",
 }
 
 INVALID_LLM_REQUEST_MAX_SIZE_VALUES = (0, -1, 1025, 1.5, None, "invalid")
@@ -234,6 +247,8 @@ async def test_superuser_reads_updates_and_persists_normalized_system_settings(
         assert initial.json()["data"] == {
             "log_locale": "en",
             "log_redaction_enabled": False,
+            "show_error_details": True,
+            "custom_error_message": "",
             "log_retention_days": 7,
             "log_max_entries": 100000,
             "temp_dir_max_size_mb": 2048,
@@ -256,6 +271,7 @@ async def test_superuser_reads_updates_and_persists_normalized_system_settings(
                 "audit_retention_days": 365,
                 "audit_report_email": "  updated@example.com  ",
                 "agent_work_max_concurrency": 12,
+                "custom_error_message": "Configured custom error",
             },
         )
         assert updated.status_code == 200
@@ -273,6 +289,7 @@ async def test_superuser_reads_updates_and_persists_normalized_system_settings(
             "audit_retention_days": "365",
             "audit_report_email": "updated@example.com",
             "agent_work_max_concurrency": "12",
+            "custom_error_message": "Configured custom error",
         }
 
         after = await client.get(SETTINGS_PATH, headers={"Authorization": f"Bearer {token}"})
@@ -495,6 +512,344 @@ async def test_stored_log_redaction_enabled_is_parsed_consistently_without_mutat
         assert response.status_code == 200
         assert response.json()["code"] == 200
         assert response.json()["data"]["log_redaction_enabled"] is getter_value
+        assert await _settings_snapshot(setup_session_factory) == before
+
+
+@pytest.mark.asyncio
+async def test_error_display_settings_round_trip_and_omitted_updates_preserve_values(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token = _token("admin")
+    message = "  First line\nSecond line\nThird line  "
+    normalized_message = "First line\nSecond line\nThird line"
+    error_display = {"show_error_details": False, "custom_error_message": normalized_message}
+    other_settings = {}
+    for key, value in VALID_SETTINGS.items():
+        if key not in {"show_error_details", "custom_error_message"}:
+            other_settings[key] = value
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        saved = await _request(
+            client,
+            "POST",
+            token=token,
+            json={**other_settings, "show_error_details": False, "custom_error_message": message},
+        )
+        assert saved.status_code == 200
+        assert saved.json()["code"] == 200
+        assert {key: saved.json()["data"][key] for key in error_display} == error_display
+
+        read_back = await _request(client, "GET", token=token)
+        assert read_back.status_code == 200
+        assert {key: read_back.json()["data"][key] for key in error_display} == error_display
+
+        async with setup_session_factory() as session:
+            result = await session.execute(select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(tuple(error_display))))
+            persisted = dict(result.all())
+            assert persisted == {"show_error_details": "false", "custom_error_message": normalized_message}
+            crud_settings = await system_setting_crud.get_error_display_settings(session)
+            assert crud_settings.model_dump() == error_display
+
+        omitted_update = await _request(client, "POST", token=token, json=other_settings)
+        assert omitted_update.status_code == 200
+        assert {key: omitted_update.json()["data"][key] for key in error_display} == error_display
+        persisted_after_omission = {}
+        for _, key, value in await _settings_snapshot(setup_session_factory):
+            if key in error_display:
+                persisted_after_omission[key] = value
+        assert persisted_after_omission == {"show_error_details": "false", "custom_error_message": normalized_message}
+
+        reenabled = await _request(
+            client,
+            "POST",
+            token=token,
+            json={**other_settings, "show_error_details": True},
+        )
+        assert reenabled.status_code == 200
+        assert reenabled.json()["data"]["show_error_details"] is True
+        assert reenabled.json()["data"]["custom_error_message"] == normalized_message
+
+        read_after_reenable = await _request(client, "GET", token=token)
+        assert read_after_reenable.status_code == 200
+        assert read_after_reenable.json()["data"]["show_error_details"] is True
+        assert read_after_reenable.json()["data"]["custom_error_message"] == normalized_message
+
+
+@pytest.mark.asyncio
+async def test_superuser_accepts_500_character_custom_error_message(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token = _token("admin")
+    message = "x" * 500
+    payload = {**VALID_SETTINGS, "custom_error_message": message}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        updated = await _request(client, "POST", token=token, json=payload)
+        assert updated.status_code == 200
+        assert updated.json()["code"] == 200
+        assert updated.json()["data"] == payload
+
+        persisted = {}
+        for _, key, value in await _settings_snapshot(setup_session_factory):
+            if key in {"show_error_details", "custom_error_message"}:
+                persisted[key] = value
+        assert persisted == {"show_error_details": "true", "custom_error_message": message}
+
+
+@pytest.mark.asyncio
+async def test_superuser_can_update_log_retention_without_error_display_fields(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token = _token("admin")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        initial = await _request(client, "GET", token=token)
+        assert initial.status_code == 200
+        assert initial.json()["data"]["show_error_details"] is True
+        assert initial.json()["data"]["custom_error_message"] == ""
+
+        updated = await _request(
+            client,
+            "POST",
+            token=token,
+            json={"log_retention_days": 14, "log_max_entries": 200000},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["code"] == 200
+        assert updated.json()["data"]["show_error_details"] is True
+        assert updated.json()["data"]["custom_error_message"] == ""
+        assert updated.json()["data"]["log_retention_days"] == 14
+        assert updated.json()["data"]["log_max_entries"] == 200000
+        assert await _error_display_snapshot(setup_session_factory) == {}
+
+        persisted = {}
+        for _, key, value in await _settings_snapshot(setup_session_factory):
+            if key in {"log_retention_days", "log_max_entries"}:
+                persisted[key] = value
+        assert persisted == {"log_retention_days": "14", "log_max_entries": "200000"}
+
+        read_back = await _request(client, "GET", token=token)
+        assert read_back.status_code == 200
+        assert read_back.json()["data"]["show_error_details"] is True
+        assert read_back.json()["data"]["custom_error_message"] == ""
+        assert read_back.json()["data"]["log_retention_days"] == 14
+        assert read_back.json()["data"]["log_max_entries"] == 200000
+
+        before_invalid_update = await _settings_snapshot(setup_session_factory)
+        invalid = await _request(client, "POST", token=token, json={"custom_error_message": ""})
+        assert invalid.status_code == 422
+        assert await _settings_snapshot(setup_session_factory) == before_invalid_update
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_first", (True, False))
+async def test_concurrent_error_display_updates_preserve_valid_settings(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    enable_first: bool,
+) -> None:
+    token = _token("admin")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        baseline = await _request(
+            client,
+            "POST",
+            token=token,
+            json={"show_error_details": False, "custom_error_message": "Existing custom error"},
+        )
+        assert baseline.status_code == 200
+
+        enable_request = _request(client, "POST", token=token, json={"show_error_details": True})
+        clear_request = _request(client, "POST", token=token, json={"custom_error_message": ""})
+        requests = [clear_request, enable_request]
+        if enable_first:
+            requests = [enable_request, clear_request]
+        responses = await asyncio.gather(*requests)
+        for response in responses:
+            assert response.status_code in (200, 422)
+
+        read_back = await _request(client, "GET", token=token)
+        assert read_back.status_code == 200
+        settings = read_back.json()["data"]
+        persisted = await _error_display_snapshot(setup_session_factory)
+        show_error_details = settings["show_error_details"]
+        custom_error_message = settings["custom_error_message"]
+        assert persisted["show_error_details"] == str(show_error_details).lower()
+        assert persisted["custom_error_message"] == custom_error_message
+        assert not show_error_details or bool(custom_error_message.strip())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ("", " \t\n ", "\u3000"))
+async def test_superuser_rejects_empty_custom_error_message_without_changes(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    value: str,
+) -> None:
+    token = _token("admin")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        before = await _settings_snapshot(setup_session_factory)
+        response = await _request(
+            client,
+            "POST",
+            token=token,
+            json={"show_error_details": True, "custom_error_message": value},
+        )
+        assert response.status_code == 422
+        assert await _settings_snapshot(setup_session_factory) == before
+
+
+@pytest.mark.asyncio
+async def test_superuser_cannot_enable_error_details_without_custom_message(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token = _token("admin")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        before = await _settings_snapshot(setup_session_factory)
+        response = await _request(client, "POST", token=token, json={"show_error_details": True})
+        assert response.status_code == 422
+        assert await _settings_snapshot(setup_session_factory) == before
+
+
+@pytest.mark.asyncio
+async def test_superuser_can_disable_error_details_with_empty_custom_message(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token = _token("admin")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        disabled = await _request(client, "POST", token=token, json={"show_error_details": False})
+        assert disabled.status_code == 200
+        assert disabled.json()["code"] == 200
+        assert disabled.json()["data"]["show_error_details"] is False
+        assert disabled.json()["data"]["custom_error_message"] == ""
+
+        read_back = await _request(client, "GET", token=token)
+        assert read_back.status_code == 200
+        assert read_back.json()["data"]["show_error_details"] is False
+        assert read_back.json()["data"]["custom_error_message"] == ""
+
+        before = await _settings_snapshot(setup_session_factory)
+        enabled = await _request(client, "POST", token=token, json={"show_error_details": True})
+        assert enabled.status_code == 422
+        assert await _settings_snapshot(setup_session_factory) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial_show_error_details", (True, False))
+@pytest.mark.parametrize("empty_value", ("", " \t\n ", "\u3000"))
+async def test_superuser_clears_custom_error_message_without_losing_disabled_setting(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    initial_show_error_details: bool,
+    empty_value: str,
+) -> None:
+    token = _token("admin")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        initial = await _request(
+            client,
+            "POST",
+            token=token,
+            json={"show_error_details": initial_show_error_details, "custom_error_message": "Existing custom error"},
+        )
+        assert initial.status_code == 200
+
+        cleared = await _request(
+            client,
+            "POST",
+            token=token,
+            json={"show_error_details": False, "custom_error_message": empty_value},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["code"] == 200
+        assert cleared.json()["data"]["show_error_details"] is False
+        assert cleared.json()["data"]["custom_error_message"] == ""
+        assert await _error_display_snapshot(setup_session_factory) == {
+            "show_error_details": "false",
+            "custom_error_message": "",
+        }
+
+        read_after_clear = await _request(client, "GET", token=token)
+        assert read_after_clear.status_code == 200
+        assert read_after_clear.json()["data"]["show_error_details"] is False
+        assert read_after_clear.json()["data"]["custom_error_message"] == ""
+
+        omitted_switch = await _request(client, "POST", token=token, json={"custom_error_message": empty_value})
+        assert omitted_switch.status_code == 200
+        assert omitted_switch.json()["data"]["show_error_details"] is False
+        assert omitted_switch.json()["data"]["custom_error_message"] == ""
+        assert await _error_display_snapshot(setup_session_factory) == {
+            "show_error_details": "false",
+            "custom_error_message": "",
+        }
+
+        other_update = await _request(client, "POST", token=token, json={"log_locale": "zh-CN"})
+        assert other_update.status_code == 200
+        assert other_update.json()["data"]["log_locale"] == "zh"
+        assert other_update.json()["data"]["show_error_details"] is False
+        assert other_update.json()["data"]["custom_error_message"] == ""
+        assert await _error_display_snapshot(setup_session_factory) == {
+            "show_error_details": "false",
+            "custom_error_message": "",
+        }
+
+        before_reenable = await _settings_snapshot(setup_session_factory)
+        reenabled = await _request(
+            client,
+            "POST",
+            token=token,
+            json={"show_error_details": True, "log_locale": "en"},
+        )
+        assert reenabled.status_code == 422
+        assert await _settings_snapshot(setup_session_factory) == before_reenable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting_key", "invalid_value"),
+    (
+        pytest.param("show_error_details", None, id="show-details-none"),
+        pytest.param("show_error_details", 0, id="show-details-zero"),
+        pytest.param("show_error_details", 1, id="show-details-one"),
+        pytest.param("show_error_details", "false", id="show-details-string"),
+        pytest.param("show_error_details", {}, id="show-details-object"),
+        pytest.param("show_error_details", [], id="show-details-list"),
+        pytest.param("custom_error_message", None, id="message-none"),
+        pytest.param("custom_error_message", 123, id="message-number"),
+        pytest.param("custom_error_message", {}, id="message-object"),
+        pytest.param("custom_error_message", [], id="message-list"),
+        pytest.param("custom_error_message", "x" * 501, id="message-over-limit"),
+    ),
+)
+async def test_superuser_rejects_invalid_error_display_settings_without_changes(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    setting_key: str,
+    invalid_value: Any,
+) -> None:
+    token = _token("admin")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        baseline = await _request(
+            client,
+            "POST",
+            token=token,
+            json={**VALID_SETTINGS, "show_error_details": False, "custom_error_message": "stored message"},
+        )
+        assert baseline.status_code == 200
+        before = await _settings_snapshot(setup_session_factory)
+
+        payload = {"show_error_details": True, "custom_error_message": "replacement message"}
+        payload[setting_key] = invalid_value
+        response = await _request(client, "POST", token=token, json=payload)
+        assert response.status_code == 422
         assert await _settings_snapshot(setup_session_factory) == before
 
 
