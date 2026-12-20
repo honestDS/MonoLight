@@ -122,6 +122,7 @@ class SetupProfileInput(BaseModel):
     """初始化 Profile 输入。"""
 
     name: str = Field(..., min_length=1, max_length=100, description="Profile 名称")
+    reasoning_effort: ReasoningEffort | None = Field(None, description="默认配置使用的思考等级")
 
 
 class SetupCompleteRequest(BaseModel):

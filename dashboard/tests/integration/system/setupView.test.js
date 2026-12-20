@@ -10,11 +10,7 @@ import {
   ref,
   watch,
 } from 'vue'
-import * as advancedSettings from '../../../src/utils/channelAdvancedSettings.js'
 import * as modelMetadata from '../../../src/utils/channelModelMetadata.js'
-import { createChannelTestManager } from '../../../src/utils/channelTestManager.js'
-import { isValidHttpProxy, normalizeHttpProxy } from '../../../src/utils/channelHttpProxy.js'
-import { truncateErrorMessage } from '../../../src/utils/errorMessage.js'
 import * as setupForm from '../../../src/utils/setupForm.js'
 import { useSetupChannelConfiguration } from '../../../src/composables/setup/useSetupChannelConfiguration.js'
 import {
@@ -24,7 +20,6 @@ import {
   refreshSetupStatus,
   setupStatusState,
 } from '../../../src/router/setupGuard.js'
-import { defaultModelEntry, defaultProfileConfigs } from '../../../src/constants/index.js'
 
 const setupViewSource = readFileSync(new URL('../../../src/views/SetupView.vue', import.meta.url), 'utf8')
 const setupViewScriptMatch = setupViewSource.match(/<script\s+setup(?:\s[^>]*)?>([\s\S]*?)<\/script>/)
@@ -69,20 +64,29 @@ const translate = (key, params = {}) => String(key).replace(
 const createStorage = () => {
   const values = new Map()
   return {
-    values,
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, String(value)),
     removeItem: key => values.delete(key),
   }
 }
 
-const createMessage = messages => {
-  const message = value => messages.push({ type: 'message', value })
-  message.warning = value => messages.push({ type: 'warning', value })
-  message.error = value => messages.push({ type: 'error', value })
-  message.success = value => messages.push({ type: 'success', value })
-  return message
-}
+const createValidationForm = (model, rules, onValidate) => ({
+  async validate() {
+    const currentModel = typeof model === 'function' ? model() : model
+    const validations = Object.entries(rules).flatMap(([path, fieldRules]) => (
+      fieldRules.map(rule => new Promise((resolve, reject) => {
+          const value = path.split('.').reduce((current, key) => current?.[key], currentModel)
+          rule.validator(rule, value, error => {
+            onValidate?.(path, !error)
+            if (error) return reject(error)
+            resolve()
+          })
+      }))
+    ))
+    await Promise.all(validations)
+    return true
+  },
+})
 
 const flush = async () => {
   for (let index = 0; index < 8; index += 1) {
@@ -92,46 +96,46 @@ const flush = async () => {
 }
 
 const createHarness = t => {
-  const messages = []
   const storage = createStorage()
   const mountedCallbacks = []
   const beforeUnmountCallbacks = []
   const apiState = {
-    chatRequests: [],
-    metadataRequests: [],
-    completeRequests: [],
-    completeStarted: createDeferred(),
+    modelListRequests: [],
+    modelDirectoryRequests: [],
+    connectionRequests: [],
+    completionRequests: [],
+    modelListStarted: createDeferred(),
+    connectionStarted: createDeferred(),
+    completionStarted: createDeferred(),
   }
 
   const setupApi = {
     status: async () => ({ data: { data: { required: true } } }),
-    models: () => {
-      const deferred = createDeferred()
-      const request = { deferred }
-      apiState.metadataRequests.push(request)
-      return deferred.promise
+    models: payload => {
+      const request = { payload: normalize(payload), deferred: createDeferred() }
+      apiState.modelListRequests.push(request)
+      apiState.modelListStarted.resolve(request)
+      return request.deferred.promise
     },
     testChat: (payload, config = {}) => {
-      const deferred = createDeferred()
-      const request = { payload, config, deferred }
-      apiState.chatRequests.push(request)
-      return deferred.promise
+      const request = { payload, config, deferred: createDeferred() }
+      apiState.connectionRequests.push(request)
+      apiState.connectionStarted.resolve(request)
+      return request.deferred.promise
     },
     complete: payload => {
-      const deferred = createDeferred()
-      const request = { payload, deferred }
-      apiState.completeRequests.push(request)
-      apiState.completeStarted.resolve(request)
-      return deferred.promise
+      const request = { payload, deferred: createDeferred() }
+      apiState.completionRequests.push(request)
+      apiState.completionStarted.resolve(request)
+      return request.deferred.promise
     },
   }
 
   const openRouterApi = {
     models: () => {
-      const deferred = createDeferred()
-      const request = { deferred }
-      apiState.metadataRequests.push(request)
-      return deferred.promise
+      const request = { deferred: createDeferred() }
+      apiState.modelDirectoryRequests.push(request)
+      return request.deferred.promise
     },
   }
 
@@ -143,39 +147,21 @@ const createHarness = t => {
     },
   }
 
-  const ElMessage = createMessage(messages)
-  const profileApi = {
-    list: async () => ({ data: { data: { items: [], meta: { tool_options: [] } } } }),
-    update: async () => ({ data: { data: {} } }),
-  }
-  const promptApi = {
-    list: async () => ({ data: { data: { items: [] } } }),
-    update: async () => ({ data: { data: {} } }),
-  }
-
   setupStatusState.setReady(true)
   const context = vm.createContext({
     computed,
     reactive,
     ref,
+    nextTick,
     watch,
     onMounted: callback => mountedCallbacks.push(callback),
     onBeforeUnmount: callback => beforeUnmountCallbacks.push(callback),
     useRouter: () => router,
     useI18n: () => ({ t: translate }),
-    ElMessage,
     localStorage: storage,
     openRouterApi,
-    profileApi,
-    promptApi,
     setupApi,
-    defaultModelEntry,
     useSetupChannelConfiguration,
-    truncateErrorMessage,
-    createChannelTestManager,
-    normalizeHttpProxy,
-    isValidHttpProxy,
-    ...advancedSettings,
     ...modelMetadata,
     ...setupForm,
     HOME_PATH,
@@ -183,7 +169,6 @@ const createHarness = t => {
     normalizeSetupError,
     refreshSetupStatus,
     setupStatusState,
-    console: { log() {}, warn() {}, error() {}, info() {} },
   })
 
   const scope = effectScope()
@@ -192,31 +177,50 @@ const createHarness = t => {
     vm.runInContext(
       `${stripImports(setupViewScriptMatch[1])}
 globalThis.__module = {
+  activeStep,
   form,
-  modelEntryStates,
-  modelTestResults,
-  profileGuideResource,
-  profileGuideForm,
-  profileGuideReady,
-  profileGuideStep,
-  profileGuideAuditModelOptions,
-  profileGuideActive,
-  channelFormRef,
   adminFormRef,
-  detectingMetadataEntry,
-  submitting,
-  getModelEntryState,
-  handleDetectedModelChange,
-  addModelEntry,
-  removeModelEntry,
-  handleModelIdInput,
-  handleAdvancedSettingsInput,
-  loadProfileGuide,
-  saveProfileGuideStep,
+  channelFormRef,
+  handleChannelValidation,
+  modelFormRef,
+  adminRules,
+  channelRules,
+  modelRules,
+  services,
+  serviceId,
+  service,
+  selectedModel,
+  modelOptions,
+  isCustomService,
+  manualParameters,
+  manualReasoningEffort,
+  reasoningEffortOptions,
+  detectingModels,
+  modelsError,
+  modelsErrorDetail,
+  metadataLoading,
+  metadataReady,
+  metadataError,
+  metadataErrorDetail,
+  connectionTesting,
+  connectionError,
+  nextLabel,
+  busy,
+  toggleManualParameters,
+  manualParametersToggleRef,
+  useAutomaticParameters,
+  manualParametersExpanded,
+  disclosureExpanded,
+  handleServiceChange,
+  nextStep,
+  previousStep,
+  manualModel,
+  detectModelList,
+  testConnection,
   validateStep,
-  testChatModel,
-  detectModelMetadata,
-  completeSetup
+  cancelPendingRequests,
+  retryModelMetadata,
+  setManualParameters
 }
 `,
       context,
@@ -225,14 +229,19 @@ globalThis.__module = {
     module = context.__module
   })
 
+  module.adminFormRef.value = createValidationForm(module.form.admin, module.adminRules)
+  module.channelFormRef.value = createValidationForm(
+    module.form.channel,
+    module.channelRules,
+    module.handleChannelValidation,
+  )
+  module.modelFormRef.value = createValidationForm(() => module.form.channel.model_ids[0], module.modelRules)
+
   for (const callback of mountedCallbacks) callback()
 
   const harness = {
     apiState,
     module,
-    messages,
-    profileApi,
-    promptApi,
     router,
     storage,
     async flush() {
@@ -251,595 +260,497 @@ globalThis.__module = {
   return harness
 }
 
-const configureChannel = harness => {
-  harness.module.form.channel.base_url = 'https://api.example.test'
-  harness.module.form.channel.api_key = 'test-key'
-  harness.module.channelFormRef.value = { validate: async () => true }
-}
-
-const configureEntry = (harness, entry, values) => {
-  Object.assign(entry, values)
-  harness.module.getModelEntryState(entry).advancedSettingsDraft = values.advancedDraft || ''
-}
-
-test('keeps selected model entries, configs, and result identities independent', async t => {
+test('completes the single-model setup flow after a successful connection check', async t => {
   const harness = createHarness(t)
-  configureChannel(harness)
+  const { apiState, module } = harness
+
+  assert.equal(module.activeStep.value, 0)
+  assert.equal(module.form.admin.username, 'admin')
+  assert.equal(module.serviceId.value, 'deepseek')
+  assert.equal(module.service.value.name, 'DeepSeek')
+  assert.equal(module.selectedModel.value, 'deepseek-flash')
+  assert.equal(module.form.channel.model_ids.length, 1)
+  assert.equal(module.form.channel.model_ids[0].protocol, 'DEEPSEEK')
+  assert.equal(apiState.modelDirectoryRequests.length, 1)
+
+  module.form.admin.password = 'valid-password-123'
+  module.form.admin.password_confirm = 'valid-password-123'
+  await module.nextStep()
+  assert.equal(module.activeStep.value, 1)
+
+  await module.nextStep()
+  assert.equal(module.activeStep.value, 2)
+
+  module.form.channel.api_key = 'valid-api-key'
+  const modelListStep = module.nextStep()
+  const modelListRequest = await apiState.modelListStarted.promise
+  assert.deepEqual(modelListRequest.payload, {
+    base_url: 'https://api.deepseek.com',
+    api_key: 'valid-api-key',
+    http_proxy: null,
+  })
+  modelListRequest.deferred.resolve({ data: { data: { models: [{ id: 'deepseek-flash' }] } } })
+  await modelListStep
+  assert.equal(module.activeStep.value, 3)
+  assert.equal(apiState.modelListRequests.length, 1)
+  assert.equal(module.form.channel.model_ids.length, 1)
+
+  const directoryRequest = apiState.modelDirectoryRequests[0]
+  directoryRequest.deferred.resolve({
+    data: {
+      data: [{
+        id: '~deepseek/deepseek-flash-latest',
+        context_length: 65536,
+        reasoning: { supported_efforts: ['high', 'low'] },
+      }],
+    },
+  })
   await harness.flush()
 
-  harness.module.handleDetectedModelChange(['model-a', 'model-c'])
-  harness.module.addModelEntry()
-  const entries = harness.module.form.channel.model_ids
-  const addedEntry = entries.pop()
-  entries.splice(1, 0, addedEntry)
+  assert.equal(module.metadataReady.value, true)
+  assert.equal(module.metadataLoading.value, false)
+  assert.equal(module.form.channel.model_ids[0].context_window_k, 65)
+  assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'low'])
+  assert.equal(module.manualReasoningEffort.value, 'high')
 
-  const first = entries[0]
-  const middle = entries[1]
-  const last = entries[2]
-  configureEntry(harness, first, {
-    model_id: 'model-a',
-    protocol: 'OPENAI',
-    temperature: 0.2,
-    advancedDraft: '{"x-model":"a"}',
-  })
-  configureEntry(harness, middle, {
-    model_id: 'model-middle',
-    protocol: 'OPENAI',
-    temperature: 0.4,
-    advancedDraft: '{"x-model":"middle"}',
-  })
-  configureEntry(harness, last, {
-    model_id: 'model-c',
-    protocol: 'OPENAI_RESPONSES',
-    temperature: 0.8,
-    advancedDraft: '{"x-model":"c"}',
-  })
+  const submission = module.nextStep()
+  const connectionRequest = await apiState.connectionStarted.promise
+  assert.equal(apiState.completionRequests.length, 0)
+  assert.equal(connectionRequest.payload.model_id, 'deepseek-flash')
+  assert.equal(connectionRequest.payload.protocol, 'DEEPSEEK')
+  assert.equal(connectionRequest.payload.reasoning_effort, 'high')
+  assert.equal(connectionRequest.payload.test_mode, 'stream')
 
-  const firstRun = harness.module.testChatModel(first, 'non_stream', 'first prompt')
-  const lastRun = harness.module.testChatModel(last, 'stream', 'last prompt')
-  assert.equal(harness.apiState.chatRequests.length, 2)
-  harness.apiState.chatRequests[0].deferred.resolve({ data: { data: { answer: 'a' } } })
-  harness.apiState.chatRequests[1].deferred.resolve({ data: { data: { answer: 'c' } } })
-  await Promise.all([firstRun, lastRun])
+  await module.nextStep()
+  assert.equal(apiState.connectionRequests.length, 1)
+  assert.equal(apiState.completionRequests.length, 0)
 
-  const resultSnapshot = normalize(harness.module.modelTestResults.value)
-    .map(result => ({ id: result.id, label: result.label }))
-  const firstStateId = harness.module.getModelEntryState(first).id
-  const lastStateId = harness.module.getModelEntryState(last).id
+  connectionRequest.deferred.resolve({ data: { data: { reply: 'Connection verified.' } } })
+  const completionRequest = await apiState.completionStarted.promise
+  assert.equal(apiState.completionRequests.length, 1)
+  const payload = normalize(completionRequest.payload)
+  assert.equal(payload.admin.username, 'admin')
+  assert.equal(payload.admin.password, 'valid-password-123')
+  assert.equal(payload.channel.name, 'DeepSeek')
+  assert.equal(payload.channel.api_key, 'valid-api-key')
+  assert.equal(payload.channel.model_ids.length, 1)
+  assert.equal(payload.channel.model_ids[0].model_id, 'deepseek-flash')
+  assert.equal(payload.channel.model_ids[0].protocol, 'DEEPSEEK')
+  assert.deepEqual(payload.channel.model_ids[0].reasoning_efforts, ['high', 'low'])
 
-  middle.model_id = 'manual-middle'
-  harness.module.handleModelIdInput(middle)
-  harness.module.removeModelEntry(middle)
+  await module.nextStep()
+  assert.equal(apiState.completionRequests.length, 1)
 
-  assert.equal(harness.module.form.channel.model_ids.length, 2)
-  assert.equal(harness.module.form.channel.model_ids[0], first)
-  assert.equal(harness.module.form.channel.model_ids[1], last)
-  assert.equal(first.temperature, 0.2)
-  assert.equal(last.temperature, 0.8)
-  assert.deepEqual(normalize(first.advanced_settings), { custom_headers: { 'x-model': 'a' } })
-  assert.deepEqual(normalize(last.advanced_settings), { custom_headers: { 'x-model': 'c' } })
-  assert.deepEqual(
-    normalize(harness.module.modelTestResults.value).map(result => ({ id: result.id, label: result.label })),
-    resultSnapshot,
-  )
-  assert.equal(harness.module.getModelEntryState(first).id, firstStateId)
-  assert.equal(harness.module.getModelEntryState(last).id, lastStateId)
-
-  harness.module.handleDetectedModelChange(['model-a', 'model-c', 'model-a', ' model-a ', 'model-new'])
-  const ids = harness.module.form.channel.model_ids.map(entry => entry.model_id)
-  assert.equal(ids.filter(id => id === 'model-a').length, 1)
-  assert.equal(ids.filter(id => id === 'model-c').length, 1)
-  assert.equal(ids.filter(id => id === 'model-new').length, 1)
-
-  while (harness.module.form.channel.model_ids.length > 1) {
-    harness.module.removeModelEntry(harness.module.form.channel.model_ids[1])
-  }
-  const onlyEntry = harness.module.form.channel.model_ids[0]
-  harness.module.removeModelEntry(onlyEntry)
-  assert.equal(harness.module.form.channel.model_ids.length, 1)
-})
-
-test('validates every model entry and allows each error to be corrected', async t => {
-  const harness = createHarness(t)
-  configureChannel(harness)
-  const first = harness.module.form.channel.model_ids[0]
-  configureEntry(harness, first, { model_id: 'model-a', protocol: 'OPENAI' })
-  harness.module.addModelEntry()
-  const second = harness.module.form.channel.model_ids[1]
-  const secondState = harness.module.getModelEntryState(second)
-  second.model_id = ''
-  second.protocol = ''
-
-  assert.equal(await harness.module.validateStep(1), false)
-  assert.ok(secondState.modelIdError)
-  assert.ok(secondState.protocolError)
-
-  second.model_id = ' model-b '
-  second.protocol = 'OPENAI_RESPONSES'
-  assert.equal(await harness.module.validateStep(1), true)
-
-  second.model_id = ' model-a '
-  assert.equal(await harness.module.validateStep(1), false)
-  assert.equal(harness.module.getModelEntryState(first).modelIdError, 'channels.model_id_duplicate')
-  assert.equal(secondState.modelIdError, 'channels.model_id_duplicate')
-
-  second.model_id = 'model-b'
-  harness.module.handleModelIdInput(second)
-  secondState.advancedSettingsDraft = '{"Authorization":"secret"}'
-  assert.equal(await harness.module.validateStep(1), false)
-  assert.ok(secondState.advancedSettingsError)
-
-  secondState.advancedSettingsDraft = '{"x-request":"accepted"}'
-  harness.module.handleAdvancedSettingsInput(second)
-  assert.equal(await harness.module.validateStep(1), true)
-  assert.deepEqual(normalize(second.advanced_settings), { custom_headers: { 'x-request': 'accepted' } })
-})
-
-test('submits model budgets to the backend and preserves corrected retries', async t => {
-  const harness = createHarness(t)
-  configureChannel(harness)
-  harness.module.form.admin.username = 'valid-user'
-  harness.module.form.admin.password = 'password-one'
-  harness.module.form.admin.password_confirm = 'password-one'
-  harness.module.adminFormRef.value = { validate: async () => true }
-
-  const first = harness.module.form.channel.model_ids[0]
-  configureEntry(harness, first, {
-    model_id: 'model-a',
-    protocol: 'OPENAI',
-    context_window_k: 64,
-    temperature: 0.2,
-    top_p: 0.85,
-    max_tokens: 128,
-    advancedDraft: '{"x-model":"a"}',
-  })
-  harness.module.addModelEntry()
-  const second = harness.module.form.channel.model_ids[1]
-  configureEntry(harness, second, {
-    model_id: 'model-b',
-    protocol: 'OPENAI_RESPONSES',
-    context_window_k: 1,
-    temperature: 0.8,
-    top_p: 0.7,
-    max_tokens: 744,
-    advancedDraft: '{"x-model":"b"}',
-  })
-
-  assert.equal(await harness.module.validateStep(0), true)
-  assert.equal(await harness.module.validateStep(1), true)
-  assert.equal(harness.messages.some(message => message.type === 'warning'), false)
-
-  const completion = harness.module.completeSetup()
-  const request = await harness.apiState.completeStarted.promise
-  assert.equal(harness.apiState.completeRequests.length, 1)
-  assert.deepEqual(
-    normalize(request.payload.channel.model_ids[0]),
-    {
-      model_id: 'model-a',
-      protocol: 'OPENAI',
-      image_understanding: false,
-      audio_understanding: false,
-      video_understanding: false,
-      context_window_k: 64,
-      temperature: 0.2,
-      top_p: 0.85,
-      reasoning_efforts: [],
-      max_tokens: 128,
-      description: '',
-      advanced_settings: { custom_headers: { 'x-model': 'a' } },
-    },
-  )
-  assert.equal(request.payload.channel.model_ids[1].model_id, 'model-b')
-  assert.equal(request.payload.channel.model_ids[1].max_tokens, 744)
-
-  const backendMessage = 'The selected model budget was rejected by the backend.'
-  const backendError = Object.assign(new Error('request failed'), {
-    response: {
-      data: {
-        code: 422,
-        message: backendMessage,
-        data: null,
-      },
-    },
-  })
-  request.deferred.reject(backendError)
-  await completion
-
-  assert.ok(harness.messages.some(message => (
-    message.type === 'error' && message.value === backendMessage
-  )))
-  assert.equal(harness.module.submitting.value, false)
-  assert.equal(harness.storage.getItem('token'), null)
-  assert.deepEqual(
-    {
-      username: harness.module.form.admin.username,
-      password: harness.module.form.admin.password,
-      password_confirm: harness.module.form.admin.password_confirm,
-      api_key: harness.module.form.channel.api_key,
-      base_url: harness.module.form.channel.base_url,
-    },
-    {
-      username: 'valid-user',
-      password: 'password-one',
-      password_confirm: 'password-one',
-      api_key: 'test-key',
-      base_url: 'https://api.example.test',
-    },
-  )
-
-  second.max_tokens = 743
-  const retryCompletion = harness.module.completeSetup()
-  await harness.flush()
-  assert.equal(harness.apiState.completeRequests.length, 2)
-  const retryRequest = harness.apiState.completeRequests[1]
-  assert.deepEqual(
-    normalize(retryRequest.payload.channel.model_ids[0]),
-    normalize(request.payload.channel.model_ids[0]),
-  )
-  assert.equal(retryRequest.payload.channel.model_ids[1].max_tokens, 743)
-
-  retryRequest.deferred.resolve({
+  completionRequest.deferred.resolve({
     data: {
       data: {
-        access_token: 'setup-token',
+        access_token: 'setup-access-token',
         token_type: 'bearer',
-        profile_id: 7,
-        channel_id: 22,
+        profile_id: 1,
+        channel_id: 2,
       },
     },
   })
-  await retryCompletion
-  assert.equal(harness.storage.getItem('token'), 'setup-token')
-})
+  await submission
 
-test('serializes nullish and zero max output budgets without frontend rejection', async t => {
-  const cases = [
-    { name: 'null', maxTokens: null, backendRejects: true },
-    { name: 'omitted', backendRejects: true },
-    { name: 'zero', maxTokens: 0, backendRejects: false },
-  ]
-
-  for (const budgetCase of cases) {
-    const harness = createHarness(t)
-    configureChannel(harness)
-    harness.module.form.admin.username = 'valid-user'
-    harness.module.form.admin.password = 'password-one'
-    harness.module.form.admin.password_confirm = 'password-one'
-    harness.module.adminFormRef.value = { validate: async () => true }
-
-    const entry = harness.module.form.channel.model_ids[0]
-    const entryValues = {
-      model_id: `model-${budgetCase.name}`,
-      protocol: 'OPENAI',
-      context_window_k: 1,
-    }
-    if (Object.prototype.hasOwnProperty.call(budgetCase, 'maxTokens')) {
-      entryValues.max_tokens = budgetCase.maxTokens
-    }
-    configureEntry(harness, entry, entryValues)
-    if (budgetCase.name === 'omitted') delete entry.max_tokens
-
-    assert.equal(await harness.module.validateStep(1), true)
-    const completion = harness.module.completeSetup()
-    const request = await harness.apiState.completeStarted.promise
-    assert.equal(harness.apiState.completeRequests.length, 1)
-    const normalizedModel = normalize(request.payload.channel.model_ids[0])
-    if (budgetCase.name === 'omitted') {
-      assert.equal(Object.prototype.hasOwnProperty.call(normalizedModel, 'max_tokens'), false)
-    } else {
-      assert.equal(normalizedModel.max_tokens, budgetCase.maxTokens)
-    }
-
-    if (budgetCase.backendRejects) {
-      const backendMessage = `Backend rejected ${budgetCase.name} max_tokens.`
-      request.deferred.reject(Object.assign(new Error('request failed'), {
-        response: {
-          data: {
-            code: 422,
-            message: backendMessage,
-            data: null,
-          },
-        },
-      }))
-      await completion
-      assert.ok(harness.messages.some(message => (
-        message.type === 'error' && message.value === backendMessage
-      )))
-      assert.equal(harness.storage.getItem('token'), null)
-    } else {
-      request.deferred.resolve({
-        data: {
-          data: {
-            access_token: 'setup-token',
-            token_type: 'bearer',
-            profile_id: 7,
-            channel_id: 22,
-          },
-        },
-      })
-      await completion
-      assert.equal(harness.storage.getItem('token'), 'setup-token')
-    }
-    assert.equal(harness.module.submitting.value, false)
-  }
-})
-
-test('cancels stale model tests without affecting the other model', async t => {
-  const harness = createHarness(t)
-  configureChannel(harness)
-  await harness.flush()
-  const first = harness.module.form.channel.model_ids[0]
-  configureEntry(harness, first, {
-    model_id: 'model-a',
-    protocol: 'OPENAI',
-    temperature: 0.15,
-    advancedDraft: '{"x-model":"a"}',
-  })
-  harness.module.addModelEntry()
-  const second = harness.module.form.channel.model_ids[1]
-  configureEntry(harness, second, {
-    model_id: 'model-b',
-    protocol: 'OPENAI_RESPONSES',
-    temperature: 0.85,
-    advancedDraft: '{"x-model":"b"}',
-  })
-
-  const firstRun = harness.module.testChatModel(first, 'non_stream', 'prompt-a')
-  const secondRun = harness.module.testChatModel(second, 'stream', 'prompt-b')
-  assert.equal(harness.apiState.chatRequests.length, 2)
-  assert.equal(harness.apiState.chatRequests[0].payload.model_id, 'model-a')
-  assert.equal(harness.apiState.chatRequests[0].payload.protocol, 'OPENAI')
-  assert.equal(harness.apiState.chatRequests[0].payload.temperature, 0.15)
-  assert.deepEqual(normalize(harness.apiState.chatRequests[0].payload.advanced_settings), {
-    custom_headers: { 'x-model': 'a' },
-  })
-  assert.equal(harness.apiState.chatRequests[1].payload.model_id, 'model-b')
-  assert.equal(harness.apiState.chatRequests[1].payload.protocol, 'OPENAI_RESPONSES')
-  assert.equal(harness.apiState.chatRequests[1].payload.temperature, 0.85)
-  assert.deepEqual(normalize(harness.apiState.chatRequests[1].payload.advanced_settings), {
-    custom_headers: { 'x-model': 'b' },
-  })
-
-  first.model_id = 'renamed-model-a'
-  harness.module.handleModelIdInput(first)
-  assert.equal(harness.apiState.chatRequests[0].config.signal.aborted, true)
-
-  harness.apiState.chatRequests[0].deferred.resolve({ data: { data: { answer: 'stale' } } })
-  harness.apiState.chatRequests[1].deferred.resolve({ data: { data: { answer: 'fresh' } } })
-  await Promise.all([firstRun, secondRun])
-
-  assert.equal(harness.module.getModelEntryState(first).testState, null)
-  const results = normalize(harness.module.modelTestResults.value)
-  assert.equal(results.length, 1)
-  assert.equal(results[0].label, 'model-b')
-  assert.equal(results[0].state.status, 'success')
-})
-
-test('keeps metadata tied to its entry across rename and deletion races', async t => {
-  const harness = createHarness(t)
-  const first = harness.module.form.channel.model_ids[0]
-  first.model_id = 'old-model'
-  harness.module.addModelEntry()
-  const second = harness.module.form.channel.model_ids[1]
-  second.model_id = 'new-model'
-
-  const oldRun = harness.module.detectModelMetadata(first)
-  assert.equal(harness.apiState.metadataRequests.length, 1)
-  first.model_id = 'renamed-old-model'
-  harness.module.handleModelIdInput(first)
-  harness.module.removeModelEntry(first)
-
-  const newRun = harness.module.detectModelMetadata(second)
-  assert.equal(harness.apiState.metadataRequests.length, 2)
-  assert.equal(harness.module.detectingMetadataEntry.value, second)
-
-  harness.apiState.metadataRequests[0].deferred.resolve({
-    data: {
-      data: [{
-        id: 'old-model',
-        context_length: 99000,
-        architecture: { input_modalities: ['image', 'audio'] },
-        description: 'old capability',
-      }],
-    },
-  })
-  await oldRun
-  assert.equal(harness.module.detectingMetadataEntry.value, second)
-  assert.equal(second.context_window_k, 64)
-  assert.equal(second.image_understanding, false)
-  assert.equal(second.description, '')
-
-  harness.apiState.metadataRequests[1].deferred.resolve({
-    data: {
-      data: [{
-        id: 'new-model',
-        context_length: 12345,
-        architecture: { input_modalities: ['image'] },
-        description: 'new capability',
-        reasoning: { supported_efforts: ['low', 'high'] },
-      }],
-    },
-  })
-  await newRun
-
-  assert.equal(second.context_window_k, 12)
-  assert.equal(second.max_tokens, 11743)
-  assert.equal(second.image_understanding, true)
-  assert.equal(second.audio_understanding, false)
-  assert.equal(second.description, 'new capability')
-  assert.deepEqual(normalize(second.reasoning_efforts), ['low', 'high'])
-  assert.equal(first.context_window_k, 64)
-  assert.equal(first.max_tokens, 20480)
-  assert.equal(harness.module.form.channel.model_ids.includes(first), false)
-  assert.ok(harness.messages.some(message => (
-    message.type === 'warning' && message.value === 'channels.model_metadata_max_tokens_adjusted'
-  )))
-  assert.equal(harness.module.detectingMetadataEntry.value, null)
-})
-
-test('keeps a valid max token budget when metadata context permits it', async t => {
-  const harness = createHarness(t)
-  const entry = harness.module.form.channel.model_ids[0]
-  entry.model_id = 'safe-model'
-  entry.max_tokens = 128
-
-  const run = harness.module.detectModelMetadata(entry)
-  assert.equal(harness.apiState.metadataRequests.length, 1)
-  harness.apiState.metadataRequests[0].deferred.resolve({
-    data: {
-      data: [{
-        id: 'safe-model',
-        context_length: 1000,
-      }],
-    },
-  })
-  await run
-
-  assert.equal(entry.context_window_k, 1)
-  assert.equal(entry.max_tokens, 128)
-  assert.equal(
-    harness.messages.some(message => (
-      message.type === 'warning' && message.value === 'channels.model_metadata_max_tokens_adjusted'
-    )),
-    false,
-  )
-})
-
-test('builds audit candidates from the complete request snapshot', async t => {
-  const harness = createHarness(t)
-  configureChannel(harness)
-  harness.module.form.admin.password = 'password-one'
-  harness.module.form.admin.password_confirm = 'password-one'
-  harness.module.form.channel.name = '  submitted channel  '
-  harness.module.form.profile.name = '  submitted profile  '
-
-  const first = harness.module.form.channel.model_ids[0]
-  configureEntry(harness, first, { model_id: 'submitted-a', protocol: 'OPENAI' })
-  harness.module.addModelEntry()
-  const second = harness.module.form.channel.model_ids[1]
-  configureEntry(harness, second, { model_id: 'submitted-b', protocol: 'OPENAI_RESPONSES' })
-  harness.module.adminFormRef.value = { validate: async () => true }
-
-  const completion = harness.module.completeSetup()
-  const request = await harness.apiState.completeStarted.promise
-  const submittedIds = normalize(request.payload.channel.model_ids).map(model => model.model_id)
-  assert.deepEqual(submittedIds, ['submitted-a', 'submitted-b'])
-
-  harness.module.form.channel.name = 'changed after request'
-  second.model_id = 'changed-after-request'
-  harness.module.handleModelIdInput(second)
-  request.deferred.resolve({
-    data: {
-      data: {
-        access_token: 'setup-token',
-        token_type: 'bearer',
-        profile_id: 7,
-        channel_id: 22,
-      },
-    },
-  })
-  await completion
-
-  assert.deepEqual(normalize(harness.module.profileGuideResource.model_ids), submittedIds)
-  assert.deepEqual(normalize(harness.module.profileGuideAuditModelOptions.value), [
-    {
-      key: '22::submitted-a',
-      label: 'submitted channel / submitted-a',
-      channel_id: 22,
-      model_id: 'submitted-a',
-    },
-    {
-      key: '22::submitted-b',
-      label: 'submitted channel / submitted-b',
-      channel_id: 22,
-      model_id: 'submitted-b',
-    },
+  assert.equal(harness.storage.getItem('token'), 'setup-access-token')
+  assert.equal(module.form.admin.password, '')
+  assert.equal(module.form.admin.password_confirm, '')
+  assert.equal(module.form.channel.api_key, '')
+  assert.equal(setupStatusState.getSnapshot().phase, 'ready')
+  assert.equal(setupStatusState.getSnapshot().required, false)
+  assert.deepEqual(normalize(harness.router.replacements), [
+    { path: HOME_PATH, query: { setup: '1' } },
   ])
 })
 
-test('loads and saves setup profile guide defaults and prompt edits across reloads', async t => {
+test('retries model metadata before connecting after the directory request fails', async t => {
   const harness = createHarness(t)
-  const { module, profileApi, promptApi } = harness
-  const profileId = 47
-  const promptId = 53
-  const defaultPromptContent = '  backend default template\nwith preserved spacing  \n'
-  const editedPromptContent = ' \n  edited prompt text\nwith preserved spacing  \n'
-  const profileUpdates = []
-  const promptUpdates = []
-  let storedConfigs = normalize(defaultProfileConfigs())
-  let storedPrompt = {
-    id: promptId,
-    name: 'default',
-    content: defaultPromptContent,
-  }
+  const { apiState, module } = harness
 
-  module.profileGuideResource.profile_id = profileId
-  profileApi.list = async () => ({
+  module.form.admin.password = 'valid-password-123'
+  module.form.admin.password_confirm = 'valid-password-123'
+  module.form.channel.api_key = 'valid-api-key'
+  module.activeStep.value = 3
+
+  assert.equal(apiState.modelDirectoryRequests.length, 1)
+  apiState.modelDirectoryRequests[0].deferred.reject(new Error('directory unavailable'))
+  await harness.flush()
+
+  assert.equal(module.metadataError.value, 'setup.metadata_failed')
+  assert.equal(module.metadataLoading.value, false)
+  assert.equal(module.nextLabel.value, 'setup.metadata_retry')
+
+  const retryStep = module.nextStep()
+  assert.equal(apiState.modelDirectoryRequests.length, 2)
+  await module.nextStep()
+  assert.equal(apiState.modelDirectoryRequests.length, 2)
+  assert.equal(apiState.modelListRequests.length, 0)
+  assert.equal(apiState.connectionRequests.length, 0)
+  assert.equal(apiState.completionRequests.length, 0)
+
+  apiState.modelDirectoryRequests[1].deferred.resolve({
+    data: {
+      data: [{
+        id: '~deepseek/deepseek-flash-latest',
+        context_length: 65536,
+        reasoning: { supported_efforts: ['high', 'low'] },
+      }],
+    },
+  })
+  await retryStep
+  await harness.flush()
+
+  assert.equal(module.metadataReady.value, true)
+  assert.equal(module.metadataLoading.value, false)
+  assert.equal(module.nextLabel.value, 'setup.connect_and_start')
+  assert.equal(apiState.connectionRequests.length, 0)
+  assert.equal(apiState.completionRequests.length, 0)
+
+  const connectionAttempt = module.nextStep()
+  const connectionRequest = await apiState.connectionStarted.promise
+  assert.equal(apiState.connectionRequests.length, 1)
+  assert.equal(apiState.completionRequests.length, 0)
+
+  connectionRequest.deferred.resolve({ data: { data: { reply: '' } } })
+  await connectionAttempt
+
+  assert.equal(module.connectionError.value, 'setup.connection_failed')
+  assert.equal(apiState.completionRequests.length, 0)
+})
+
+test('connects and saves a custom model alias with manual parameters', async t => {
+  const harness = createHarness(t)
+  const { apiState, module } = harness
+
+  module.form.admin.password = 'valid-password-123'
+  module.form.admin.password_confirm = 'valid-password-123'
+  await module.nextStep()
+  assert.equal(module.activeStep.value, 1)
+
+  module.handleServiceChange('custom')
+  module.form.channel.base_url = 'https://api.example.test/v1'
+  module.form.channel.api_key = 'valid-api-key'
+  module.selectedModel.value = 'codex-auto-review'
+  assert.equal(apiState.modelDirectoryRequests.length, 1)
+
+  await module.nextStep()
+  assert.equal(module.activeStep.value, 2)
+  await module.manualModel()
+  assert.equal(module.activeStep.value, 3)
+
+  apiState.modelDirectoryRequests[0].deferred.resolve({
+    data: {
+      data: [{ id: '~openai/gpt-4.1-mini' }],
+    },
+  })
+  await harness.flush()
+
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+  const model = module.form.channel.model_ids[0]
+  assert.equal(model.model_id, 'codex-auto-review')
+  assert.equal(model.temperature, 0.7)
+  assert.equal(model.top_p, 1)
+
+  model.context_window_k = 32
+  model.max_tokens = 1024
+  model.temperature = 0.4
+  model.top_p = 0.8
+  model.image_understanding = true
+  module.manualReasoningEffort.value = 'custom-review'
+
+  module.toggleManualParameters()
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, false)
+  assert.equal(model.context_window_k, 32)
+  assert.equal(model.max_tokens, 1024)
+  assert.equal(module.manualReasoningEffort.value, 'custom-review')
+  module.toggleManualParameters()
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+  assert.equal(model.temperature, 0.4)
+  assert.equal(model.top_p, 0.8)
+  assert.equal(model.image_understanding, true)
+
+  const submission = module.nextStep()
+  const connectionRequest = await apiState.connectionStarted.promise
+  assert.equal(apiState.completionRequests.length, 0)
+  assert.equal(connectionRequest.payload.model_id, 'codex-auto-review')
+  assert.equal(connectionRequest.payload.protocol, 'OPENAI')
+  assert.equal(connectionRequest.payload.temperature, 0.4)
+  assert.equal(connectionRequest.payload.top_p, 0.8)
+  assert.equal(connectionRequest.payload.max_tokens, 1024)
+  assert.equal(connectionRequest.payload.reasoning_effort, 'custom-review')
+
+  connectionRequest.deferred.resolve({ data: { data: { reply: 'Connection verified.' } } })
+  const completionRequest = await apiState.completionStarted.promise
+  assert.equal(apiState.completionRequests.length, 1)
+  const savedModel = normalize(completionRequest.payload.channel.model_ids[0])
+  assert.equal(savedModel.model_id, 'codex-auto-review')
+  assert.equal(savedModel.protocol, connectionRequest.payload.protocol)
+  assert.equal(savedModel.context_window_k, 32)
+  assert.equal(savedModel.max_tokens, connectionRequest.payload.max_tokens)
+  assert.equal(savedModel.temperature, connectionRequest.payload.temperature)
+  assert.equal(savedModel.top_p, connectionRequest.payload.top_p)
+  assert.deepEqual(savedModel.reasoning_efforts, [connectionRequest.payload.reasoning_effort])
+  assert.equal(savedModel.image_understanding, true)
+
+  completionRequest.deferred.resolve({
     data: {
       data: {
-        items: [{
-          id: profileId,
-          prompt_id: promptId,
-          configs: normalize(storedConfigs),
-        }],
-        meta: { tool_options: [] },
+        access_token: 'setup-access-token',
+        token_type: 'bearer',
+        profile_id: 1,
+        channel_id: 2,
       },
     },
   })
-  profileApi.update = async (id, payload) => {
-    profileUpdates.push({ id, payload: normalize(payload) })
-    storedConfigs = normalize(payload.configs)
-    return { data: { data: { configs: normalize(storedConfigs) } } }
-  }
-  promptApi.list = async () => ({
-    data: { data: { items: [{ ...storedPrompt }] } },
+  await submission
+
+  assert.equal(harness.storage.getItem('token'), 'setup-access-token')
+})
+
+test('expands connection options when the proxy fails channel validation', async t => {
+  const harness = createHarness(t)
+  const { apiState, module } = harness
+
+  module.handleServiceChange('custom')
+  module.form.channel.base_url = 'https://api.example.test/v1'
+  module.form.channel.api_key = 'valid-api-key'
+  module.form.channel.http_proxy = 'socks5://proxy:1080'
+  module.activeStep.value = 2
+  module.disclosureExpanded.connectionOptions = false
+
+  await module.nextStep()
+
+  assert.equal(module.disclosureExpanded.connectionOptions, true)
+  assert.equal(apiState.modelListRequests.length, 0)
+  assert.equal(module.form.channel.http_proxy, 'socks5://proxy:1080')
+
+  module.form.channel.http_proxy = 'http://proxy.example.test:8080'
+  assert.equal(await module.validateStep(2), true)
+})
+
+test('blocks setup and expands manual parameters when the context window is too small', async t => {
+  const harness = createHarness(t)
+  const { apiState, module } = harness
+
+  module.form.admin.password = 'valid-password-123'
+  module.form.admin.password_confirm = 'valid-password-123'
+  module.handleServiceChange('custom')
+  module.selectedModel.value = 'custom-alias'
+  module.form.channel.base_url = 'https://api.example.test/v1'
+  module.form.channel.api_key = 'valid-api-key'
+  module.activeStep.value = 3
+
+  module.toggleManualParameters()
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+
+  apiState.modelDirectoryRequests[0].deferred.resolve({
+    data: {
+      data: [{ id: 'different-model', context_length: 8192 }],
+    },
   })
-  promptApi.update = async (id, payload) => {
-    promptUpdates.push({ id, payload: { ...payload } })
-    storedPrompt = { ...storedPrompt, ...payload }
-    return { data: { data: { ...storedPrompt } } }
-  }
+  await harness.flush()
 
-  await module.loadProfileGuide()
+  const model = module.form.channel.model_ids[0]
+  model.context_window_k = 1
+  model.max_tokens = 744
+  module.toggleManualParameters()
+  assert.equal(module.manualParametersExpanded.value, false)
 
-  assert.equal(module.profileGuideReady.value, true)
-  assert.equal(module.profileGuideForm.prompt.id, promptId)
-  assert.equal(module.profileGuideForm.prompt.content, defaultPromptContent)
-  assert.equal(module.profileGuideStep.value, 0)
-  assert.deepEqual(normalize(module.profileGuideForm.configs.session), {
-    goal_mode: true,
-    max_turns: 5,
-    stream_llm_request: true,
-    enable_markdown: true,
-    show_tool_calls: true,
-    show_reasoning: true,
+  await module.nextStep()
+
+  assert.equal(module.activeStep.value, 3)
+  assert.equal(module.manualParametersExpanded.value, true)
+  assert.equal(apiState.connectionRequests.length, 0)
+  assert.equal(apiState.completionRequests.length, 0)
+
+  model.max_tokens = 743
+  assert.equal(await module.validateStep(3), true)
+})
+
+test('目录响应晚到不会覆盖用户已切换的手动参数', async t => {
+  const harness = createHarness(t)
+  const { apiState, module } = harness
+  const directoryRequest = apiState.modelDirectoryRequests[0]
+  const initialEntry = module.form.channel.model_ids[0]
+
+  assert.ok(directoryRequest)
+  module.handleServiceChange('custom')
+  module.selectedModel.value = 'manual-model'
+  const entry = module.form.channel.model_ids[0]
+
+  assert.notStrictEqual(entry, initialEntry)
+  assert.equal(entry.model_id, 'manual-model')
+  assert.equal(apiState.modelDirectoryRequests.length, 1)
+
+  module.toggleManualParameters()
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+  entry.context_window_k = 24
+  entry.max_tokens = 2048
+  module.manualReasoningEffort.value = 'manual-review'
+
+  directoryRequest.deferred.resolve({
+    data: {
+      data: [{
+        id: 'manual-model',
+        context_length: 131072,
+        reasoning: { supported_efforts: ['high', 'low'] },
+      }],
+    },
   })
+  await harness.flush()
 
-  const editedSessionSettings = {
-    goal_mode: false,
-    max_turns: 11,
-    stream_llm_request: false,
-    enable_markdown: false,
-    show_tool_calls: false,
-    show_reasoning: false,
-  }
-  Object.assign(module.profileGuideForm.configs.session, editedSessionSettings)
-  module.profileGuideForm.prompt.content = editedPromptContent
-  await module.saveProfileGuideStep()
+  assert.strictEqual(module.form.channel.model_ids[0], entry)
+  assert.equal(module.metadataLoading.value, false)
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+  assert.equal(entry.context_window_k, 24)
+  assert.equal(entry.max_tokens, 2048)
+  assert.equal(module.manualReasoningEffort.value, 'manual-review')
+  assert.deepEqual(normalize(entry.reasoning_efforts), ['manual-review'])
+})
 
-  assert.equal(profileUpdates.length, 1)
-  assert.equal(profileUpdates[0].id, profileId)
-  const expectedSavedConfigs = normalize(defaultProfileConfigs())
-  expectedSavedConfigs.session = editedSessionSettings
-  assert.deepEqual(normalize(profileUpdates[0].payload.configs), expectedSavedConfigs)
-  assert.deepEqual(normalize(profileUpdates[0].payload.configs.session), editedSessionSettings)
-  assert.deepEqual(promptUpdates, [{ id: promptId, payload: { content: editedPromptContent } }])
-  assert.equal(module.profileGuideStep.value, 1)
+test('匹配目录的自定义模型手动选择思考等级后仍保留完整真实候选', async t => {
+  const harness = createHarness(t)
+  const { apiState, module } = harness
+  const directoryRequest = apiState.modelDirectoryRequests[0]
 
-  await module.loadProfileGuide()
+  module.handleServiceChange('custom')
+  module.selectedModel.value = 'provider/reasoning-model'
+  assert.equal(apiState.modelDirectoryRequests.length, 1)
 
-  assert.equal(module.profileGuideReady.value, true)
-  assert.equal(module.profileGuideForm.prompt.id, promptId)
-  assert.equal(module.profileGuideForm.prompt.content, editedPromptContent)
-  assert.deepEqual(normalize(module.profileGuideForm.configs.session), editedSessionSettings)
+  directoryRequest.deferred.resolve({
+    data: {
+      data: [{
+        id: 'provider/reasoning-model',
+        context_length: 64000,
+        reasoning: { supported_efforts: ['high', 'medium', 'low'] },
+      }],
+    },
+  })
+  await harness.flush()
+
+  assert.equal(module.metadataReady.value, true)
+  assert.equal(module.form.channel.model_ids[0].context_window_k, 64)
+  assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
+
+  module.toggleManualParameters()
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+
+  module.manualReasoningEffort.value = 'low'
+  assert.equal(module.manualReasoningEffort.value, 'low')
+  assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
+
+  module.manualReasoningEffort.value = 'medium'
+  assert.equal(module.manualReasoningEffort.value, 'medium')
+  assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
+
+  module.manualReasoningEffort.value = ''
+  assert.equal(module.manualReasoningEffort.value, '')
+  assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
+})
+
+for (const { label, selectedEffort, expectedEffort } of [
+  { label: 'low', selectedEffort: 'low', expectedEffort: 'low' },
+  { label: 'cleared', selectedEffort: '', expectedEffort: null },
+]) {
+  test(`页面提交 ${label} 默认思考等级并保留完整真实候选`, async t => {
+    const harness = createHarness(t)
+    const { apiState, module } = harness
+
+    module.form.admin.username = 'admin'
+    module.form.admin.password = 'valid-password-123'
+    module.form.admin.password_confirm = 'valid-password-123'
+    module.handleServiceChange('custom')
+    module.form.channel.base_url = 'https://api.example.test/v1'
+    module.form.channel.api_key = 'valid-api-key'
+    module.selectedModel.value = 'provider/reasoning-model'
+
+    const directoryRequest = apiState.modelDirectoryRequests[0]
+    assert.ok(directoryRequest)
+    directoryRequest.deferred.resolve({
+      data: {
+        data: [{
+          id: 'provider/reasoning-model',
+          context_length: 64000,
+          reasoning: { supported_efforts: ['high', 'medium', 'low'] },
+        }],
+      },
+    })
+    await harness.flush()
+
+    assert.equal(module.metadataReady.value, true)
+    assert.equal(module.form.channel.model_ids[0].context_window_k, 64)
+    assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
+
+    module.toggleManualParameters()
+    assert.equal(module.manualParameters.value, true)
+    module.manualReasoningEffort.value = selectedEffort
+    assert.equal(module.manualReasoningEffort.value, selectedEffort)
+    assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
+    module.activeStep.value = 3
+
+    const submission = module.nextStep()
+    const connectionRequest = await apiState.connectionStarted.promise
+    assert.equal(connectionRequest.payload.reasoning_effort, expectedEffort)
+    assert.equal(apiState.completionRequests.length, 0)
+
+    connectionRequest.deferred.resolve({ data: { data: { reply: 'Connection verified.' } } })
+    const completionRequest = await apiState.completionStarted.promise
+    const payload = normalize(completionRequest.payload)
+    assert.equal(payload.profile.reasoning_effort, expectedEffort)
+    assert.deepEqual(payload.channel.model_ids[0].reasoning_efforts, ['high', 'medium', 'low'])
+
+    completionRequest.deferred.resolve({
+      data: {
+        data: {
+          access_token: 'setup-access-token',
+          token_type: 'bearer',
+          profile_id: 1,
+          channel_id: 2,
+        },
+      },
+    })
+    await submission
+
+    assert.equal(harness.storage.getItem('token'), 'setup-access-token')
+  })
+}
+
+test('切回自动参数后恢复手动参数入口焦点并保留默认候选', async t => {
+  const harness = createHarness(t)
+  const { apiState, module } = harness
+  const directoryRequest = apiState.modelDirectoryRequests[0]
+
+  module.handleServiceChange('custom')
+  module.selectedModel.value = 'provider/reasoning-model'
+  directoryRequest.deferred.resolve({
+    data: {
+      data: [{
+        id: 'provider/reasoning-model',
+        context_length: 64000,
+        reasoning: { supported_efforts: ['high', 'medium', 'low'] },
+      }],
+    },
+  })
+  await harness.flush()
+
+  module.toggleManualParameters()
+  assert.equal(module.manualParameters.value, true)
+  assert.equal(module.manualParametersExpanded.value, true)
+
+  let focusCalls = 0
+  module.manualParametersToggleRef.value = { $el: { focus() { focusCalls += 1 } } }
+  await module.useAutomaticParameters()
+
+  assert.equal(module.manualParameters.value, false)
+  assert.equal(module.manualParametersExpanded.value, false)
+  assert.equal(focusCalls, 1)
+  assert.deepEqual(normalize(module.reasoningEffortOptions.value), ['high', 'medium', 'low'])
 })

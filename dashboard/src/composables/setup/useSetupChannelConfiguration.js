@@ -1,80 +1,104 @@
-import { computed, reactive, ref, watch } from 'vue'
-import { defaultModelEntry } from '../../constants/index.js'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { truncateErrorMessage } from '../../utils/errorMessage.js'
 import { createChannelTestManager } from '../../utils/channelTestManager.js'
-import { normalizeHttpProxy, isValidHttpProxy } from '../../utils/channelHttpProxy.js'
+import { normalizeHttpProxy } from '../../utils/channelHttpProxy.js'
 import {
-  customHeadersTemplate,
-  customHeadersPlaceholder,
-  formatAdvancedSettings,
-  parseAdvancedSettingsDraft,
-  mergeCustomHeaders,
-} from '../../utils/channelAdvancedSettings.js'
-import {
-  SETUP_PROTOCOLS,
+  applyOpenRouterModelMetadata,
   getOpenRouterModelMatches,
   getOpenRouterReasoningEfforts,
-  applyOpenRouterModelMetadata,
 } from '../../utils/channelModelMetadata.js'
 import {
+  SETUP_SERVICES,
+  buildSetupRequest,
+  createSetupModel,
   validateSetupApiKey,
   validateSetupBaseUrl,
+  validateSetupContextWindow,
+  validateSetupHttpProxy,
+  validateSetupMaxTokens,
   validateSetupModelId,
-  validateSetupName,
   validateSetupPassword,
   validateSetupPasswordConfirmation,
-  validateSetupHttpProxy,
   validateSetupProtocol,
   validateSetupUsername,
-  addSetupDetectedModels,
 } from '../../utils/setupForm.js'
 
-export function useSetupChannelConfiguration({ form, t, setupApi, openRouterApi, message }) {
+export function useSetupChannelConfiguration({ form, t, setupApi, openRouterApi }) {
   const adminFormRef = ref()
   const channelFormRef = ref()
-  const proxyError = ref('')
-  const modelEntryStates = reactive(new Map())
+  const modelFormRef = ref()
+  const services = SETUP_SERVICES
+  const serviceId = ref(services[0].id)
+  const service = computed(() => services.find(item => item.id === serviceId.value))
+  const isCustomService = computed(() => serviceId.value === 'custom')
   const detectedModels = ref([])
-  const selectedDetectedModels = ref([])
   const detectingModels = ref(false)
-  const detectingMetadataEntry = ref(null)
-  const modelTestResultDialogVisible = ref(false)
-  const activeModelTestResultId = ref('')
-  const chatTestDialogVisible = ref(false)
-  const chatTestEntry = ref(null)
-  const chatTestPromptError = ref('')
-  const chatTestForm = reactive({
-    testMode: 'non_stream',
-    prompt: '',
-  })
+  const modelsError = ref('')
+  const modelsErrorDetail = ref('')
+  const metadataLoading = ref(false)
+  const metadataReady = ref(false)
+  const metadataError = ref('')
+  const metadataErrorDetail = ref('')
+  const manualParameters = ref(false)
+  const connectionTesting = ref(false)
+  const connectionError = ref('')
+  const connectionErrorDetail = ref('')
   const channelTestManager = createChannelTestManager()
+  const connectionKey = 'setup-connection'
+  let modelsVersion = 0
+  let connectionVersion = 0
+  let metadataVersion = 0
+  let metadataPromise = null
+  const modelDirectory = shallowRef(null)
+  let modelDirectoryPromise = null
+  let disposed = false
 
-  let openRouterModelsCache = null
-  let nextModelEntryId = 0
+  const selectedModel = computed({
+    get: () => form.channel.model_ids[0]?.model_id || '',
+    set: value => {
+      const modelId = typeof value === 'string' ? value.trim() : ''
+      if (modelId === selectedModel.value) return
+      const protocol = form.channel.model_ids[0]?.protocol || service.value.protocol
+      const model = createSetupModel(service.value, modelId)
+      model.protocol = protocol
+      form.channel.model_ids = [model]
+    },
+  })
 
-  function getModelEntryState(entry) {
-    let state = modelEntryStates.get(entry)
-    if (!state) {
-      state = {
-        id: `setup-model-${++nextModelEntryId}`,
-        modelIdError: '',
-        protocolError: '',
-        advancedSettingsDraft: formatAdvancedSettings(entry?.advanced_settings),
-        advancedSettingsError: '',
-        advancedSettingsExpanded: false,
-        reasoningEffortOptions: [],
-        testState: null,
+  const reasoningEffortOptions = computed(() => {
+    const matches = getOpenRouterModelMatches(modelDirectory.value, selectedModel.value)
+    if (matches.length !== 1) return []
+    return getOpenRouterReasoningEfforts(matches[0])
+  })
+
+  const manualReasoningEffort = computed({
+    get: () => {
+      if (Object.prototype.hasOwnProperty.call(form.profile, 'reasoning_effort')) return form.profile.reasoning_effort || ''
+      return form.channel.model_ids[0]?.reasoning_efforts?.[0] || ''
+    },
+    set: value => {
+      const entry = form.channel.model_ids[0]
+      if (!entry) return
+      const effort = typeof value === 'string' ? value.trim() : ''
+      form.profile.reasoning_effort = effort || null
+      const efforts = reasoningEffortOptions.value
+      if (efforts.length) {
+        entry.reasoning_efforts = [...efforts]
+        return
       }
-      modelEntryStates.set(entry, state)
-    }
-    return modelEntryStates.get(entry)
-  }
+      entry.reasoning_efforts = effort ? [effort] : []
+    },
+  })
 
-  function isEntryActive(entry) {
-    return form.channel.model_ids.includes(entry)
-  }
+  const modelOptions = computed(() => [...new Set([
+    service.value.model_id,
+    ...detectedModels.value,
+  ].filter(Boolean))])
+  const isRecommendedModel = computed(() => Boolean(
+    service.value.model_id && service.value.model_id === selectedModel.value
+  ))
 
-  const createSetupValidator = validator => (_rule, value, callback) => {
+  const _validator = validator => (_rule, value, callback) => {
     const error = validator(value)
     if (error) {
       callback(new Error(t('setup.' + error.key, error.params)))
@@ -83,545 +107,369 @@ export function useSetupChannelConfiguration({ form, t, setupApi, openRouterApi,
     callback()
   }
 
-  const validateChannelProxyRule = (_rule, value, callback) => {
+  const _proxyValidator = (_rule, value, callback) => {
     const error = validateSetupHttpProxy(value)
-    proxyError.value = error ? t('channels.http_proxy_format_error') : ''
     if (error) {
-      callback(new Error(proxyError.value))
+      callback(new Error(t('channels.http_proxy_format_error')))
       return
     }
     callback()
   }
 
   const adminRules = {
-    username: [{ validator: createSetupValidator(validateSetupUsername), trigger: 'blur' }],
-    password: [{ validator: createSetupValidator(validateSetupPassword), trigger: 'blur' }],
+    username: [{ validator: _validator(validateSetupUsername), trigger: 'blur' }],
+    password: [{ validator: _validator(validateSetupPassword), trigger: 'blur' }],
     password_confirm: [{
-      validator: createSetupValidator(value => validateSetupPasswordConfirmation(value, form.admin.password)),
+      validator: _validator(value => validateSetupPasswordConfirmation(value, form.admin.password)),
       trigger: 'blur',
     }],
   }
 
   const channelRules = {
-    name: [{ validator: createSetupValidator(validateSetupName), trigger: 'blur' }],
-    base_url: [{ validator: createSetupValidator(validateSetupBaseUrl), trigger: 'blur' }],
-    api_key: [{ validator: createSetupValidator(validateSetupApiKey), trigger: 'blur' }],
-    http_proxy: [{ validator: validateChannelProxyRule, trigger: 'blur' }],
+    base_url: [{ validator: _validator(validateSetupBaseUrl), trigger: 'blur' }],
+    api_key: [{ validator: _validator(validateSetupApiKey), trigger: 'blur' }],
+    http_proxy: [{ validator: _proxyValidator, trigger: 'blur' }],
+    'model_ids.0.protocol': [{ validator: _validator(validateSetupProtocol), trigger: 'change' }],
   }
 
-  const modelTestResults = computed(() => {
-    return form.channel.model_ids
-      .map((entry, idx) => {
-        const state = getModelEntryState(entry)
-        if (!state.testState) return null
-
-        const modelId = typeof entry.model_id === 'string' ? entry.model_id.trim() : ''
-        return {
-          id: state.id,
-          label: modelId || `${t('channels.model_entry')} #${idx + 1}`,
-          state: state.testState,
-        }
-      })
-      .filter(Boolean)
-  })
-
-  function syncModelTestResultDialog() {
-    const results = modelTestResults.value
-    if (results.length === 0) {
-      modelTestResultDialogVisible.value = false
-      activeModelTestResultId.value = ''
-      return
-    }
-
-    if (!results.some(result => result.id === activeModelTestResultId.value)) {
-      activeModelTestResultId.value = results[0].id
-    }
+  const modelRules = {
+    model_id: [{ validator: _validator(validateSetupModelId), trigger: 'blur' }],
+    protocol: [{ validator: _validator(validateSetupProtocol), trigger: 'change' }],
+    context_window_k: [{
+      validator: _validator(value => {
+        if (!manualParameters.value) return null
+        return validateSetupContextWindow(value)
+      }),
+      trigger: ['blur', 'change'],
+    }],
+    max_tokens: [{
+      validator: _validator(value => {
+        if (!manualParameters.value) return null
+        return validateSetupMaxTokens(value, form.channel.model_ids[0]?.context_window_k)
+      }),
+      trigger: ['blur', 'change'],
+    }],
   }
 
-  function clearChannelTest(entry) {
-    channelTestManager.cancel(entry)
-    if (isEntryActive(entry)) {
-      getModelEntryState(entry).testState = null
-    }
-    syncModelTestResultDialog()
-  }
-
-  function invalidateChannelTests() {
-    channelTestManager.invalidate()
-    for (const entry of form.channel.model_ids) {
-      getModelEntryState(entry).testState = null
-    }
-    modelTestResultDialogVisible.value = false
-    activeModelTestResultId.value = ''
-  }
-
-  function beginChannelTest(entry, testState) {
-    if (!isEntryActive(entry)) return null
-    const token = channelTestManager.begin(entry)
-    if (!token) return null
-    const state = getModelEntryState(entry)
-    state.testState = testState
-    activeModelTestResultId.value = state.id
-    modelTestResultDialogVisible.value = true
-    return token
-  }
-
-  function openModelTestResult(entry) {
-    if (!isEntryActive(entry)) return
-    const state = getModelEntryState(entry)
-    if (!state.testState) return
-    activeModelTestResultId.value = state.id
-    modelTestResultDialogVisible.value = true
-  }
-
-  function resetDetectedModels() {
-    selectedDetectedModels.value = []
+  function _resetModels() {
+    modelsVersion += 1
     detectedModels.value = []
+    detectingModels.value = false
+    modelsError.value = ''
+    modelsErrorDetail.value = ''
   }
 
-  function syncDetectedSelection() {
-    selectedDetectedModels.value = detectedModels.value
-      .filter(model => form.channel.model_ids.some(entry => (
-        typeof entry.model_id === 'string' && entry.model_id.trim() === model.id.trim()
-      )))
-      .map(model => model.id)
+  function _resetConnection() {
+    connectionVersion += 1
+    channelTestManager.cancel(connectionKey)
+    connectionTesting.value = false
+    connectionError.value = ''
+    connectionErrorDetail.value = ''
   }
 
-  function validateChannelHttpProxy() {
-    const valid = isValidHttpProxy(form.channel.http_proxy)
-    proxyError.value = valid ? '' : t('channels.http_proxy_format_error')
-    if (!valid) {
-      message.warning(proxyError.value)
-    }
-    return valid
+  function _resetChannelRequests() {
+    _resetModels()
+    _resetConnection()
   }
 
-  function validateModelAdvancedSettings(entry) {
-    if (!isEntryActive(entry)) return null
-
-    const state = getModelEntryState(entry)
-    const result = parseAdvancedSettingsDraft(state.advancedSettingsDraft, t)
-    state.advancedSettingsError = result.error
-    if (result.error) {
-      state.advancedSettingsExpanded = true
-      message.warning(result.error)
-      return null
-    }
-    return mergeCustomHeaders(entry, result.value)
+  function _resetMetadata() {
+    metadataVersion += 1
+    metadataPromise = null
+    metadataLoading.value = false
+    metadataReady.value = false
+    metadataError.value = ''
+    metadataErrorDetail.value = ''
   }
 
-  function validateAllAdvancedSettings() {
-    let firstError = ''
-    for (const entry of form.channel.model_ids) {
-      const state = getModelEntryState(entry)
-      const result = parseAdvancedSettingsDraft(state.advancedSettingsDraft, t)
-      state.advancedSettingsError = result.error
-      if (result.error) {
-        state.advancedSettingsExpanded = true
-        if (!firstError) firstError = result.error
-        continue
-      }
-      mergeCustomHeaders(entry, result.value)
-    }
+  function setManualParameters(enabled) {
+    const next = Boolean(enabled)
+    if (disposed || next === manualParameters.value || (next && !isCustomService.value)) return
 
-    if (firstError) {
-      message.warning(firstError)
-      return false
-    }
-    return true
-  }
-
-  function formatSetupValidationError(error) {
-    return error ? t('setup.' + error.key, error.params) : ''
-  }
-
-  function validateModelEntries() {
-    if (form.channel.model_ids.length === 0) {
-      message.warning(t('channels.fill_required'))
-      return false
-    }
-
-    let firstError = ''
-    const seenModelIds = new Map()
-    for (const entry of form.channel.model_ids) {
-      const state = getModelEntryState(entry)
-      state.modelIdError = formatSetupValidationError(validateSetupModelId(entry.model_id))
-      state.protocolError = formatSetupValidationError(validateSetupProtocol(entry.protocol))
-
-      if (!firstError && state.modelIdError) firstError = state.modelIdError
-      if (!firstError && state.protocolError) firstError = state.protocolError
-
-      const modelId = typeof entry.model_id === 'string' ? entry.model_id.trim() : ''
-      if (!modelId) continue
-      if (seenModelIds.has(modelId)) {
-        const previousEntry = seenModelIds.get(modelId)
-        const previousState = getModelEntryState(previousEntry)
-        state.modelIdError = t('channels.model_id_duplicate')
-        previousState.modelIdError = t('channels.model_id_duplicate')
-        if (!firstError) firstError = state.modelIdError
-      } else {
-        seenModelIds.set(modelId, entry)
-      }
-    }
-
-    if (firstError) {
-      message.warning(firstError)
-      return false
-    }
-    return true
-  }
-
-  function handleModelIdInput(entry) {
-    if (!isEntryActive(entry)) return
-    const state = getModelEntryState(entry)
-    state.modelIdError = ''
-    state.reasoningEffortOptions = []
-    clearChannelTest(entry)
-    syncDetectedSelection()
-  }
-
-  function handleProtocolChange(entry) {
-    if (!isEntryActive(entry)) return
-    getModelEntryState(entry).protocolError = ''
-    clearChannelTest(entry)
-  }
-
-  function handleAdvancedSettingsInput(entry) {
-    if (!isEntryActive(entry)) return
-    getModelEntryState(entry).advancedSettingsError = ''
-  }
-
-  function fillCustomHeadersTemplate(entry) {
-    if (!isEntryActive(entry)) return
-    clearChannelTest(entry)
-    const state = getModelEntryState(entry)
-    state.advancedSettingsDraft = JSON.stringify(customHeadersTemplate, null, 2)
-    state.advancedSettingsError = ''
-  }
-
-  function handleDetectedModelChange(values) {
-    if (!Array.isArray(values)) return
-    const touchedEntries = addSetupDetectedModels(form.channel.model_ids, values)
-    for (const touchedEntry of touchedEntries) {
-      const entry = form.channel.model_ids.find(candidate => candidate.model_id === touchedEntry.model_id)
-      if (!entry) continue
-      clearChannelTest(entry)
-      const state = getModelEntryState(entry)
-      state.modelIdError = ''
-      state.reasoningEffortOptions = []
-    }
-    syncDetectedSelection()
-  }
-
-  function addModelEntry() {
-    form.channel.model_ids.push(defaultModelEntry())
-    const entry = form.channel.model_ids[form.channel.model_ids.length - 1]
-    getModelEntryState(entry)
-  }
-
-  function removeModelEntry(entry) {
-    if (form.channel.model_ids.length <= 1) return
-    const index = form.channel.model_ids.indexOf(entry)
-    if (index < 0) return
-
-    clearChannelTest(entry)
-    if (chatTestEntry.value === entry) {
-      chatTestDialogVisible.value = false
-      resetChatTestDialogState()
-    }
-    if (detectingMetadataEntry.value === entry) {
-      detectingMetadataEntry.value = null
-    }
-
-    form.channel.model_ids.splice(index, 1)
-    modelEntryStates.delete(entry)
-    syncDetectedSelection()
-    syncModelTestResultDialog()
-  }
-
-  async function detectModelList() {
-    if (!form.channel.base_url || !form.channel.base_url.trim()) {
-      return message.warning(t('channels.model_list_base_url_required'))
-    }
-    if (!form.channel.api_key || !form.channel.api_key.trim()) {
-      return message.warning(t('channels.model_list_api_key_required'))
-    }
-    if (!validateChannelHttpProxy()) return
-
-    detectingModels.value = true
-    try {
-      const res = await setupApi.models({
-        api_key: form.channel.api_key || null,
-        base_url: form.channel.base_url || null,
-        http_proxy: normalizeHttpProxy(form.channel.http_proxy) || null,
-      })
-      const models = res.data?.data?.models
-      detectedModels.value = Array.isArray(models)
-        ? models.filter(model => (
-          model &&
-          typeof model === 'object' &&
-          !Array.isArray(model) &&
-          typeof model.id === 'string' &&
-          model.id.trim()
-        ))
-        : []
-      syncDetectedSelection()
-      if (detectedModels.value.length === 0) {
-        message.warning(t('channels.model_list_empty'))
-        return
-      }
-      message.success(t('channels.model_list_success', { count: detectedModels.value.length }))
-    } catch (error) {
-      message.error(error.message || t('channels.model_list_failed'))
-    } finally {
-      detectingModels.value = false
+    _resetConnection()
+    _resetMetadata()
+    manualParameters.value = next
+    modelFormRef.value?.clearValidate?.()
+    if (!next) {
+      delete form.profile.reasoning_effort
+      void ensureModelMetadata()
     }
   }
 
-  function formatErrorDetail(error) {
-    const detail = error?.response?.data
-    let errorMessage
-    if (detail && typeof detail === 'object') {
-      errorMessage = detail.message || detail.error || JSON.stringify(detail)
-    } else {
-      errorMessage = error?.message || t('channels.chat_test_failed')
-    }
-    return truncateErrorMessage(errorMessage)
+  function cancelPendingRequests() {
+    _resetChannelRequests()
+    _resetMetadata()
   }
 
-  async function detectModelMetadata(entry) {
-    if (!isEntryActive(entry)) return
-    if (detectingMetadataEntry.value) return
-    if (entry.usage !== 'CHAT') {
-      return message.warning(t('channels.model_metadata_chat_only'))
-    }
-    if (typeof entry.model_id !== 'string' || !entry.model_id.trim()) {
-      getModelEntryState(entry).modelIdError = t('channels.model_id_required')
-      return message.warning(t('channels.model_id_required'))
-    }
+  function _getModelDirectory() {
+    if (modelDirectory.value) return Promise.resolve(modelDirectory.value)
+    if (modelDirectoryPromise) return modelDirectoryPromise
 
-    const requestedModelId = entry.model_id.trim()
-    detectingMetadataEntry.value = entry
-    const state = getModelEntryState(entry)
-    state.reasoningEffortOptions = []
-    try {
-      if (!openRouterModelsCache) {
-        const res = await openRouterApi.models()
-        const models = res.data?.data
-        if (!Array.isArray(models) || models.some(model => (
-          !model || typeof model !== 'object' || Array.isArray(model)
-        ))) {
-          throw new Error(t('channels.model_metadata_invalid_response'))
-        }
-        openRouterModelsCache = models
-      }
-
-      const matches = getOpenRouterModelMatches(openRouterModelsCache, requestedModelId)
-      if (matches.length === 0) {
-        throw new Error(t('channels.model_metadata_not_found', { model: requestedModelId }))
-      }
-      if (matches.length > 1) {
-        throw new Error(t('channels.model_metadata_ambiguous', { models: matches.map(model => model.id).join(', ') }))
-      }
-
-      if (!isEntryActive(entry) || typeof entry.model_id !== 'string' || entry.model_id.trim() !== requestedModelId) return
-      const { fields: filledFields, model } = applyOpenRouterModelMetadata(entry, matches[0])
-      const reasoningEfforts = getOpenRouterReasoningEfforts(model)
-      if (filledFields.length === 0) {
-        throw new Error(t('channels.model_metadata_no_mappable_fields'))
-      }
-
-      state.reasoningEffortOptions = reasoningEfforts
-      clearChannelTest(entry)
-      message.success(t('channels.model_metadata_detect_success', {
-        model: typeof model.id === 'string' && model.id.trim() ? model.id : requestedModelId,
-        fields: filledFields.map(field => t('channels.' + field)).join(', '),
-      }))
-      if (filledFields.includes('max_tokens')) {
-        message.warning(t('channels.model_metadata_max_tokens_adjusted', {
-          context_window_k: entry.context_window_k,
-          max_tokens: entry.max_tokens,
-        }))
-      }
-    } catch (error) {
-      if (!isEntryActive(entry) || typeof entry.model_id !== 'string' || entry.model_id.trim() !== requestedModelId) return
-      message.error(error.message || t('channels.model_metadata_detect_failed'))
-    } finally {
-      if (detectingMetadataEntry.value === entry) {
-        detectingMetadataEntry.value = null
-      }
-    }
-  }
-
-  function openChatTestDialog(entry) {
-    if (!isEntryActive(entry)) return
-    chatTestEntry.value = entry
-    chatTestForm.testMode = 'non_stream'
-    chatTestForm.prompt = ''
-    chatTestPromptError.value = ''
-    chatTestDialogVisible.value = true
-  }
-
-  function resetChatTestDialogState() {
-    chatTestEntry.value = null
-    chatTestForm.testMode = 'non_stream'
-    chatTestForm.prompt = ''
-    chatTestPromptError.value = ''
-  }
-
-  function confirmChatTest() {
-    const prompt = chatTestForm.prompt.trim()
-    if (!prompt) {
-      chatTestPromptError.value = t('channels.chat_test_prompt_required')
-      return
-    }
-
-    const entry = chatTestEntry.value
-    if (!entry) return
-    const testMode = chatTestForm.testMode
-    chatTestDialogVisible.value = false
-    void testChatModel(entry, testMode, prompt)
-  }
-
-  async function testChatModel(entry, testMode, prompt) {
-    if (!isEntryActive(entry)) return
-    const state = getModelEntryState(entry)
-    if (entry.usage !== 'CHAT') {
-      return message.warning(t('channels.chat_test_chat_only'))
-    }
-    if (!entry.protocol) {
-      state.protocolError = t('channels.model_protocol_required')
-      return message.warning(t('channels.model_protocol_required'))
-    }
-    if (!form.channel.base_url || !form.channel.base_url.trim()) {
-      return message.warning(t('channels.model_list_base_url_required'))
-    }
-    if (!form.channel.api_key || !form.channel.api_key.trim()) {
-      return message.warning(t('channels.model_list_api_key_required'))
-    }
-    if (typeof entry.model_id !== 'string' || !entry.model_id.trim()) {
-      state.modelIdError = t('channels.model_id_required')
-      return message.warning(t('channels.model_id_required'))
-    }
-    if (!validateChannelHttpProxy()) return
-    const advancedSettings = validateModelAdvancedSettings(entry)
-    if (!advancedSettings) return
-
-    const token = beginChannelTest(entry, {
-      status: 'running',
-      kind: 'CHAT',
-      testMode,
-      data: null,
-      error: '',
+    modelDirectoryPromise = (async () => {
+      const res = await openRouterApi.models()
+      const models = res?.data?.data
+      if (!Array.isArray(models) || !models.length || !models.every(model => (
+        model && typeof model === 'object' && !Array.isArray(model) &&
+        typeof model.id === 'string' && model.id.trim()
+      ))) throw new Error(t('channels.model_metadata_invalid_response'))
+      if (!disposed) modelDirectory.value = models
+      return models
+    })().finally(() => {
+      modelDirectoryPromise = null
     })
-    if (!token) return
-
-    try {
-      const res = await setupApi.testChat({
-        api_key: form.channel.api_key || null,
-        base_url: form.channel.base_url || null,
-        http_proxy: normalizeHttpProxy(form.channel.http_proxy) || null,
-        model_id: entry.model_id.trim(),
-        protocol: entry.protocol,
-        temperature: entry.temperature,
-        top_p: entry.top_p,
-        reasoning_effort: null,
-        max_tokens: entry.max_tokens || 0,
-        test_mode: testMode,
-        prompt,
-        advanced_settings: advancedSettings,
-      }, { signal: token.signal })
-      if (!isEntryActive(entry) || !channelTestManager.isCurrent(token)) return
-      getModelEntryState(entry).testState = {
-        status: 'success',
-        kind: 'CHAT',
-        testMode,
-        data: res.data?.data || {},
-        error: '',
-      }
-    } catch (error) {
-      if (isEntryActive(entry) && channelTestManager.isCurrent(token)) {
-        getModelEntryState(entry).testState = {
-          status: 'error',
-          kind: 'CHAT',
-          testMode,
-          data: null,
-          error: formatErrorDetail(error),
-        }
-      }
-    } finally {
-      channelTestManager.finish(token)
-    }
+    return modelDirectoryPromise
   }
 
-  watch(
-    () => [form.channel.base_url, form.channel.api_key, form.channel.http_proxy],
-    () => {
-      resetDetectedModels()
-      invalidateChannelTests()
-      proxyError.value = ''
+  function _isCurrentMetadataRequest(snapshot) {
+    const entry = form.channel.model_ids[0]
+    return !disposed && !manualParameters.value && snapshot.version === metadataVersion && snapshot.serviceId === serviceId.value &&
+      snapshot.entry === entry && snapshot.modelId === entry?.model_id && snapshot.protocol === entry?.protocol
+  }
+
+  function ensureModelMetadata() {
+    if (disposed) return Promise.resolve(false)
+    if (manualParameters.value) return Promise.resolve(true)
+    if (metadataReady.value) return Promise.resolve(true)
+    if (metadataPromise) return metadataPromise
+    if (metadataError.value) return Promise.resolve(false)
+
+    const entry = form.channel.model_ids[0]
+    const modelId = entry?.model_id
+    if (typeof modelId !== 'string' || !modelId.trim()) return Promise.resolve(false)
+
+    const snapshot = {
+      version: metadataVersion,
+      serviceId: serviceId.value,
+      entry,
+      modelId,
+      protocol: entry.protocol,
     }
-  )
+    const task = (async () => {
+      try {
+        const models = await _getModelDirectory()
+        if (!_isCurrentMetadataRequest(snapshot)) return false
 
-  async function validateForm(formRef) {
-    if (!formRef.value) return false
+        const matches = getOpenRouterModelMatches(models, modelId)
+        if (matches.length !== 1 && isCustomService.value) {
+          setManualParameters(true)
+          return true
+        }
+        if (!matches.length) throw new Error(t('channels.model_metadata_not_found', { model: modelId }))
+        if (matches.length > 1) {
+          throw new Error(t('channels.model_metadata_ambiguous', { models: matches.map(model => model.id).join(', ') }))
+        }
 
+        const candidate = createSetupModel(service.value, modelId)
+        candidate.protocol = snapshot.protocol
+        const { fields } = applyOpenRouterModelMetadata(candidate, matches[0])
+        if (!fields.includes('context_window_k') && isCustomService.value) {
+          setManualParameters(true)
+          return true
+        }
+        if (!fields.includes('context_window_k')) throw new Error(t('channels.model_metadata_no_mappable_fields'))
+        candidate.reasoning_efforts = getOpenRouterReasoningEfforts(matches[0])
+        if (!_isCurrentMetadataRequest(snapshot)) return false
+        Object.assign(entry, candidate)
+        metadataReady.value = true
+        return true
+      } catch (error) {
+        if (!_isCurrentMetadataRequest(snapshot)) return false
+        let messageKey = 'setup.metadata_failed'
+        if (isCustomService.value) messageKey = 'setup.metadata_failed_custom'
+        metadataError.value = t(messageKey)
+        metadataErrorDetail.value = truncateErrorMessage(error?.message || '')
+        return false
+      } finally {
+        if (_isCurrentMetadataRequest(snapshot)) {
+          metadataPromise = null
+          metadataLoading.value = false
+        }
+      }
+    })()
+    metadataPromise = task
+    metadataLoading.value = true
+    return task
+  }
+
+  function retryModelMetadata() {
+    if (disposed) return Promise.resolve(false)
+    if (manualParameters.value) return Promise.resolve(false)
+    if (metadataLoading.value && metadataPromise) return metadataPromise
+    modelDirectory.value = null
+    _resetMetadata()
+    return ensureModelMetadata()
+  }
+
+  function selectService(id) {
+    if (id === serviceId.value) return
+    const nextService = services.find(item => item.id === id)
+    if (!nextService) return
+
+    cancelPendingRequests()
+    form.channel.api_key = ''
+    form.channel.http_proxy = ''
+    serviceId.value = id
+    form.channel.name = nextService.name
+    form.channel.base_url = nextService.base_url
+    form.channel.model_ids = [createSetupModel(nextService)]
+  }
+
+  function _errorDetail(error) {
+    return truncateErrorMessage(error?.response?.data?.message || error?.message || '')
+  }
+
+  async function _validateForm(formRef) {
+    if (!formRef?.value) return false
     try {
-      return await formRef.value.validate()
+      return Boolean(await formRef.value.validate())
     } catch {
       return false
     }
   }
 
   async function validateStep(index) {
-    if (index === 1) {
-      const modelsValid = validateModelEntries()
-      const advancedSettingsValid = validateAllAdvancedSettings()
-      const proxyValid = validateChannelHttpProxy()
-      const formValid = await validateForm(channelFormRef)
-      return modelsValid && advancedSettingsValid && proxyValid && formValid
-    }
-
-    const formRefs = [adminFormRef, channelFormRef]
-    return validateForm(formRefs[index])
+    if (index === 0) return _validateForm(adminFormRef)
+    if (index === 1) return true
+    if (index === 2) return _validateForm(channelFormRef)
+    if (index === 3) return _validateForm(modelFormRef)
+    return false
   }
 
+  async function detectModelList() {
+    if (detectingModels.value) return false
+    const validationVersion = modelsVersion
+    if (!await validateStep(2)) return false
+    if (validationVersion !== modelsVersion || detectingModels.value) return false
+
+    const version = ++modelsVersion
+    detectingModels.value = true
+    detectedModels.value = []
+    modelsError.value = ''
+    modelsErrorDetail.value = ''
+    try {
+      const res = await setupApi.models({
+        base_url: form.channel.base_url.trim(),
+        api_key: form.channel.api_key,
+        http_proxy: normalizeHttpProxy(form.channel.http_proxy) || null,
+      })
+      if (version !== modelsVersion) return false
+      const models = res.data?.data?.models
+      const ids = []
+      if (Array.isArray(models)) {
+        ids.push(...models.filter(model => (
+          model && typeof model === 'object' && !Array.isArray(model) &&
+          typeof model.id === 'string' && model.id.trim()
+        )).map(model => model.id.trim()))
+      }
+      detectedModels.value = [...new Set(ids)]
+      if (detectedModels.value.length === 0) {
+        modelsError.value = t('setup.models_unavailable')
+        modelsErrorDetail.value = truncateErrorMessage(res.data?.message || '')
+        return false
+      }
+      return true
+    } catch (error) {
+      if (version !== modelsVersion) return false
+      modelsError.value = t('setup.models_unavailable')
+      modelsErrorDetail.value = _errorDetail(error)
+      return false
+    } finally {
+      if (version === modelsVersion) detectingModels.value = false
+    }
+  }
+
+  async function testConnection() {
+    if (connectionTesting.value) return false
+    const validationVersion = connectionVersion
+    if (!await validateStep(2)) return false
+    if (!await validateStep(3)) return false
+    if (validationVersion !== connectionVersion || connectionTesting.value) return false
+    if (!await ensureModelMetadata()) return false
+    if (validationVersion !== connectionVersion || connectionTesting.value) return false
+
+    connectionVersion += 1
+    channelTestManager.cancel(connectionKey)
+    const token = channelTestManager.begin(connectionKey)
+    if (!token) return false
+    connectionTesting.value = true
+    connectionError.value = ''
+    connectionErrorDetail.value = ''
+    try {
+      const { channel, profile } = buildSetupRequest(form)
+      const model = channel.model_ids[0]
+      let reasoningEffort = model.reasoning_efforts[0] ?? null
+      if (Object.prototype.hasOwnProperty.call(profile, 'reasoning_effort')) reasoningEffort = profile.reasoning_effort
+      const res = await setupApi.testChat({
+        base_url: channel.base_url,
+        api_key: channel.api_key,
+        http_proxy: channel.http_proxy,
+        model_id: model.model_id,
+        protocol: model.protocol,
+        temperature: model.temperature,
+        top_p: model.top_p,
+        max_tokens: model.max_tokens,
+        advanced_settings: model.advanced_settings,
+        reasoning_effort: reasoningEffort,
+        test_mode: 'stream',
+        prompt: t('setup.connection_test_prompt'),
+      }, { signal: token.signal })
+      if (!channelTestManager.isCurrent(token)) return false
+      const reply = res.data?.data?.reply
+      if (typeof reply !== 'string' || !reply.trim()) {
+        connectionError.value = t('setup.connection_failed')
+        connectionErrorDetail.value = truncateErrorMessage(res.data?.message || '')
+        return false
+      }
+      return true
+    } catch (error) {
+      if (!channelTestManager.isCurrent(token)) return false
+      connectionError.value = t('setup.connection_failed')
+      connectionErrorDetail.value = _errorDetail(error)
+      return false
+    } finally {
+      if (channelTestManager.isCurrent(token)) {
+        channelTestManager.finish(token)
+        connectionTesting.value = false
+      }
+    }
+  }
+
+  watch(
+    () => [form.channel.base_url, form.channel.api_key, form.channel.http_proxy],
+    _resetChannelRequests,
+    { flush: 'sync' },
+  )
+  watch(
+    () => form.channel.model_ids[0],
+    _resetConnection,
+    { deep: true, flush: 'sync' },
+  )
+  watch(
+    () => [serviceId.value, form.channel.model_ids[0], form.channel.model_ids[0]?.model_id, form.channel.model_ids[0]?.protocol],
+    () => {
+      _resetMetadata()
+      delete form.profile.reasoning_effort
+      manualParameters.value = false
+      const modelId = form.channel.model_ids[0]?.model_id
+      if (typeof modelId !== 'string' || !modelId.trim()) return
+      void ensureModelMetadata()
+    },
+    { immediate: true, flush: 'sync' },
+  )
+
+  onScopeDispose(() => {
+    disposed = true
+    cancelPendingRequests()
+  })
+
   return {
-    adminFormRef,
-    channelFormRef,
-    adminRules,
-    channelRules,
-    SETUP_PROTOCOLS,
-    customHeadersPlaceholder,
-    proxyError,
-    modelEntryStates,
-    detectedModels,
-    selectedDetectedModels,
-    detectingModels,
-    detectingMetadataEntry,
-    modelTestResultDialogVisible,
-    activeModelTestResultId,
-    chatTestDialogVisible,
-    chatTestPromptError,
-    chatTestForm,
-    modelTestResults,
-    getModelEntryState,
-    clearChannelTest,
-    invalidateChannelTests,
-    openModelTestResult,
-    resetChatTestDialogState,
-    handleDetectedModelChange,
-    addModelEntry,
-    removeModelEntry,
-    detectModelList,
-    detectModelMetadata,
-    openChatTestDialog,
-    confirmChatTest,
-    handleModelIdInput,
-    handleProtocolChange,
-    handleAdvancedSettingsInput,
-    fillCustomHeadersTemplate,
-    validateStep,
-    testChatModel,
+    adminFormRef, channelFormRef, modelFormRef,
+    adminRules, channelRules, modelRules,
+    services, serviceId, service, isCustomService,
+    selectedModel, modelOptions, isRecommendedModel, manualParameters, manualReasoningEffort, reasoningEffortOptions,
+    detectedModels, detectingModels, modelsError, modelsErrorDetail,
+    metadataLoading, metadataReady, metadataError, metadataErrorDetail,
+    connectionTesting, connectionError, connectionErrorDetail,
+    selectService, detectModelList, testConnection, validateStep, cancelPendingRequests,
+    ensureModelMetadata, retryModelMetadata, setManualParameters,
   }
 }

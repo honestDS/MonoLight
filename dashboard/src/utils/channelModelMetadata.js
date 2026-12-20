@@ -26,8 +26,8 @@ function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function normalizeIdentifier(value) {
-  return typeof value === 'string' ? value.toLowerCase() : null
+function _normalizeOpenRouterModelId(value) {
+  return value.replace(/^~/, '').replace(/-latest$/, '')
 }
 
 function withoutProviderPrefix(value) {
@@ -35,59 +35,89 @@ function withoutProviderPrefix(value) {
   return separatorIndex === -1 ? value : value.slice(separatorIndex + 1)
 }
 
-function deduplicateById(models) {
-  const seenIds = new Set()
-  return models.filter(model => {
-    if (seenIds.has(model.id)) {
-      return false
-    }
-
-    seenIds.add(model.id)
-    return true
-  })
+function _getOpenRouterModelVariant(value) {
+  const separatorIndex = value.indexOf(':')
+  return separatorIndex === -1 ? '' : value.slice(separatorIndex)
 }
 
 /**
- * Finds OpenRouter models using exact identifiers first and provider-agnostic
- * identifiers second.
+ * Prefers full IDs and uses aliases only for lookup, preserving provider and
+ * variant boundaries.
  */
 export function getOpenRouterModelMatches(models, modelId) {
   if (!Array.isArray(models) || typeof modelId !== 'string' || !modelId.trim()) {
     return []
   }
 
-  const normalizedModelId = modelId.trim().toLowerCase()
-  const exactMatches = models.filter(model => {
-    if (!isObject(model)) {
-      return false
+  const requestedId = modelId.trim()
+  const requestedVariant = _getOpenRouterModelVariant(requestedId)
+  const _collectMatches = predicate => {
+    const matches = []
+    const seenIds = new Set()
+
+    for (const model of models) {
+      if (!isObject(model) || typeof model.id !== 'string' || !model.id.trim()) {
+        continue
+      }
+
+      if (!predicate(model) || seenIds.has(model.id)) {
+        continue
+      }
+
+      seenIds.add(model.id)
+      matches.push(model)
     }
 
-    return (
-      normalizeIdentifier(model.id) === normalizedModelId ||
-      normalizeIdentifier(model.canonical_slug) === normalizedModelId
-    )
-  })
-
-  if (exactMatches.length > 0) {
-    return deduplicateById(exactMatches)
+    return matches
   }
 
-  const providerAgnosticModelId = withoutProviderPrefix(normalizedModelId)
-  const providerAgnosticMatches = models.filter(model => {
-    if (!isObject(model)) {
+  let matches = _collectMatches(model => model.id === requestedId)
+  if (matches.length > 0) {
+    return matches
+  }
+
+  matches = _collectMatches(
+    model =>
+      typeof model.canonical_slug === 'string' &&
+      model.canonical_slug === requestedId &&
+      _getOpenRouterModelVariant(model.id) === requestedVariant,
+  )
+  if (matches.length > 0) {
+    return matches
+  }
+
+  const normalizedRequestedId = _normalizeOpenRouterModelId(requestedId)
+  if (!normalizedRequestedId) {
+    return []
+  }
+
+  const requestedHasProvider = normalizedRequestedId.includes('/')
+  matches = _collectMatches(model => {
+    const normalizedModelId = _normalizeOpenRouterModelId(model.id)
+    if (normalizedModelId === normalizedRequestedId) {
+      return true
+    }
+
+    if (requestedHasProvider) {
       return false
     }
 
-    const id = normalizeIdentifier(model.id)
-    const canonicalSlug = normalizeIdentifier(model.canonical_slug)
-    return (
-      (id !== null && withoutProviderPrefix(id) === providerAgnosticModelId) ||
-      (canonicalSlug !== null &&
-        withoutProviderPrefix(canonicalSlug) === providerAgnosticModelId)
-    )
+    return withoutProviderPrefix(normalizedModelId) === normalizedRequestedId
   })
+  if (matches.length > 0) {
+    return matches
+  }
 
-  return deduplicateById(providerAgnosticMatches)
+  if (requestedHasProvider) {
+    return []
+  }
+
+  return _collectMatches(
+    model =>
+      typeof model.canonical_slug === 'string' &&
+      withoutProviderPrefix(model.canonical_slug) === requestedId &&
+      _getOpenRouterModelVariant(model.id) === requestedVariant,
+  )
 }
 
 export function toPositiveInteger(value) {

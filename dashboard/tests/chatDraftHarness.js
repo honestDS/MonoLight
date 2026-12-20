@@ -839,7 +839,7 @@ export const createHarness = async (t, options = {}) => {
   let module
   scope.run(() => {
     vm.runInContext(
-      `${stripImports(chatViewScript)}\nglobalThis.__module = {\n        chat,\n        settings,\n        handleSelectSession,\n        handleCreateNewSession,\n        handleDeleteSession,\n        send,\n        loadSessions,\n        currentUid,\n        currentSessionId,\n        inputMsg,\n        messages,\n        sessions,\n        isCurrentSessionReadOnly,\n        sessionEngaged,\n        deferredContentSessionId\n      }`,
+      `${stripImports(chatViewScript)}\nglobalThis.__module = {\n        chat,\n        settings,\n        handleSelectSession,\n        handleCreateNewSession,\n        handleDeleteSession,\n        send,\n        loadSessions,\n        currentUid,\n        currentSessionId,\n        inputMsg,\n        messages: chat.messages,\n        sessions,\n        isCurrentSessionReadOnly,\n        sessionEngaged,\n        deferredContentSessionId\n      }`,
       viewContext,
       { filename: 'ChatView.vue?script-setup' }
     )

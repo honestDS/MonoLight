@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.api.v1.setup as setup_api
 import app.core.setup.service as setup_service
+import app.core.tools as setup_tools
+from app.core.channel.router import select_channel
 from app.core.constants import (
     CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     CONTEXT_WINDOW_TOKENS_PER_K,
@@ -36,7 +38,7 @@ from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.prompts import DEFAULT_PROMPT_CONTENT
 from app.core.security import verify_password
 from app.core.system_secrets import SystemSecrets, SystemSecretsError
-from app.models.channel import ENCRYPTED_API_KEY_PREFIX, ModelChannel, ModelProtocol, ModelUsage
+from app.models.channel import ENCRYPTED_API_KEY_PREFIX, ChannelConfig, ModelChannel, ModelProtocol, ModelUsage
 from app.models.user import User
 from tests.integration.system import test_setup_api as setup_api_tests
 from tests.integration.system.test_setup_api import (
@@ -163,6 +165,145 @@ async def test_setup_complete_persists_multiple_models_and_binds_profile_to_firs
         assert len(rules) == 1
         assert rules[0]["channel_id"] == channel.id
         assert rules[0]["model_id"] == first_model_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reasoning_efforts", "expected_reasoning_effort"),
+    [
+        pytest.param(["high", "low"], "high", id="first-reasoning-effort-high"),
+        pytest.param([], None, id="no-reasoning-efforts"),
+        pytest.param(None, None, id="reasoning-efforts-omitted"),
+    ],
+)
+async def test_setup_complete_persists_default_profile_configuration(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    reasoning_efforts: list[str] | None,
+    expected_reasoning_effort: str | None,
+) -> None:
+    model = {
+        "model_id": TEST_MODEL_ID,
+        "protocol": "OPENAI",
+        "context_window_k": 64,
+    }
+    if reasoning_efforts is not None:
+        model["reasoning_efforts"] = reasoning_efforts
+    assert "reasoning_effort" not in model
+
+    payload = _setup_payload()
+    payload["channel"] = {
+        "name": "setup-default-config-channel",
+        "base_url": "https://api.example.test/v1",
+        "api_key": TEST_API_KEY,
+        "model_ids": [model],
+    }
+
+    test_tool_name = "setup_future_test_tool"
+    test_tool_schema = {
+        "type": "function",
+        "function": {
+            "name": test_tool_name,
+            "description": "Test tool registration",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }
+    monkeypatch.setattr(
+        setup_tools,
+        "CONFIGURABLE_TOOL_SCHEMAS",
+        [*setup_tools.CONFIGURABLE_TOOL_SCHEMAS, test_tool_schema],
+    )
+
+    response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload)
+    _assert_standard_response(response, 200)
+    database = await _read_setup_data(setup_session_factory)
+
+    channel = database["channels"][0]
+    persisted_model = channel.model_ids[0]
+    assert persisted_model["model_id"] == TEST_MODEL_ID
+    assert persisted_model["reasoning_efforts"] == (reasoning_efforts or [])
+    assert persisted_model["reasoning_effort"] is None
+
+    profile = database["profiles"][0]
+    assert profile.configs["session"]["goal_mode"] is True
+    assert profile.configs["other"]["context_summary_threshold_percent"] == 50
+
+    expected_enabled_tools = []
+    for schema in setup_tools.CONFIGURABLE_TOOL_SCHEMAS:
+        expected_enabled_tools.append(schema["function"]["name"])
+    for schema in setup_tools.CONFIGURABLE_CONDITIONAL_TOOL_SCHEMAS:
+        expected_enabled_tools.append(schema["function"]["name"])
+    enabled_tools = profile.configs["tool"]["enabled_tools"]
+    assert set(enabled_tools) == set(expected_enabled_tools)
+    assert test_tool_name in enabled_tools
+
+    for channel_name in ("chat_channel", "subagent_channel", "context_summary_channel"):
+        rules = profile.configs["channel"][channel_name]["rules"]
+        assert len(rules) == 1
+        assert rules[0]["channel_id"] == channel.id
+        assert rules[0]["model_id"] == TEST_MODEL_ID
+        assert rules[0]["reasoning_effort"] == expected_reasoning_effort
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_effort", ["low", None], ids=["explicit-low", "explicit-null"])
+async def test_setup_complete_persists_explicit_profile_reasoning_effort_separately(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    reasoning_effort: str | None,
+) -> None:
+    reasoning_efforts = ["high", "medium", "low"]
+    payload = _setup_payload()
+    payload["channel"] = {
+        "name": "setup-explicit-reasoning-channel",
+        "base_url": "https://api.example.test/v1",
+        "api_key": TEST_API_KEY,
+        "model_ids": [
+            {
+                "model_id": TEST_MODEL_ID,
+                "protocol": "OPENAI",
+                "context_window_k": 64,
+                "reasoning_effort": "high",
+                "reasoning_efforts": reasoning_efforts,
+            }
+        ],
+    }
+    payload["profile"]["reasoning_effort"] = reasoning_effort
+
+    response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload)
+    _assert_standard_response(response, 200)
+    database = await _read_setup_data(setup_session_factory)
+
+    channel = database["channels"][0]
+    assert channel.model_ids[0]["reasoning_efforts"] == reasoning_efforts
+    assert channel.model_ids[0]["reasoning_effort"] is None
+
+    profile = database["profiles"][0]
+    for channel_name in ("chat_channel", "subagent_channel", "context_summary_channel"):
+        rules = profile.configs["channel"][channel_name]["rules"]
+        assert len(rules) == 1
+        assert rules[0]["channel_id"] == channel.id
+        assert rules[0]["model_id"] == TEST_MODEL_ID
+        assert rules[0]["reasoning_effort"] == reasoning_effort
+
+        channel_config = ChannelConfig.model_validate({"rules": rules})
+        async with setup_session_factory() as session:
+            selection = await select_channel(
+                session,
+                channel_config,
+                "CHAT",
+                cursor_key=None,
+                log_selection=False,
+            )
+
+        assert selection is not None
+        selected_channel, model_entry, selected_rule = selection
+        assert selected_channel.id == channel.id
+        assert selected_rule.reasoning_effort == reasoning_effort
+        assert model_entry["model_id"] == TEST_MODEL_ID
+        assert model_entry["reasoning_efforts"] == reasoning_efforts
+        assert model_entry["reasoning_effort"] == reasoning_effort
 
 
 @pytest.mark.asyncio

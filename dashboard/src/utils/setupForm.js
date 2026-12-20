@@ -1,6 +1,53 @@
 import { defaultModelEntry } from '../constants/index.js'
+import { CONTEXT_WINDOW_TOKENS_PER_K, CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS } from '../constants/channelModel.js'
 import { isValidHttpProxy, normalizeHttpProxy } from './channelHttpProxy.js'
 import { SETUP_PROTOCOLS, getModelReasoningEfforts } from './channelModelMetadata.js'
+
+export const SETUP_SERVICES = Object.freeze([
+  Object.freeze({
+    id: 'deepseek',
+    labelKey: 'setup.service_deepseek',
+    descriptionKey: 'setup.service_deepseek_hint',
+    name: 'DeepSeek',
+    base_url: 'https://api.deepseek.com',
+    protocol: 'DEEPSEEK',
+    model_id: 'deepseek-flash',
+    key_url: 'https://platform.deepseek.com/api_keys',
+    pricing_url: 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/'
+  }),
+  Object.freeze({
+    id: 'openai',
+    labelKey: 'setup.service_openai',
+    descriptionKey: 'setup.service_openai_hint',
+    name: 'OpenAI',
+    base_url: 'https://api.openai.com/v1',
+    protocol: 'OPENAI',
+    model_id: 'gpt-4o-mini',
+    key_url: 'https://platform.openai.com/api-keys',
+    pricing_url: 'https://openai.com/api/pricing/'
+  }),
+  Object.freeze({
+    id: 'custom',
+    labelKey: 'setup.service_custom',
+    descriptionKey: 'setup.service_custom_hint',
+    name: 'default',
+    base_url: '',
+    protocol: 'OPENAI',
+    model_id: '',
+    key_url: '',
+    pricing_url: ''
+  })
+])
+
+export function createSetupModel(service, modelId = service.model_id) {
+  return {
+    ...defaultModelEntry(),
+    model_id: modelId,
+    protocol: service.protocol,
+    context_window_k: 64,
+    max_tokens: 4096
+  }
+}
 
 function stringValue(value) {
   return typeof value === 'string' ? value : ''
@@ -153,6 +200,35 @@ export function validateSetupProtocol(value) {
   return null
 }
 
+export function validateSetupContextWindow(value) {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    return validationError('context_window_invalid')
+  }
+
+  if (!Number.isSafeInteger(value * CONTEXT_WINDOW_TOKENS_PER_K)) {
+    return validationError('context_window_invalid')
+  }
+
+  return null
+}
+
+export function validateSetupMaxTokens(value, contextWindowK) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    return validationError('max_tokens_invalid')
+  }
+
+  if (validateSetupContextWindow(contextWindowK)) {
+    return null
+  }
+
+  const maxAllowed = contextWindowK * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS - 1
+  if (value > maxAllowed) {
+    return validationError('max_tokens_exceeds_context', { max: maxAllowed })
+  }
+
+  return null
+}
+
 function serializeSetupModel(model) {
   const source = model && typeof model === 'object' ? model : {}
 
@@ -174,54 +250,18 @@ function serializeSetupModel(model) {
   }
 }
 
-export function addSetupDetectedModels(entries, values) {
-  if (!Array.isArray(entries) || !Array.isArray(values)) {
-    return []
-  }
-
-  const existingIds = new Set()
-  for (const entry of entries) {
-    if (entry && typeof entry === 'object') {
-      const modelId = trimmedString(entry.model_id)
-      if (modelId) {
-        existingIds.add(modelId)
-      }
-    }
-  }
-
-  const touchedEntries = []
-  for (const value of values) {
-    if (typeof value !== 'string') {
-      continue
-    }
-
-    const modelId = value.trim()
-    if (!modelId || existingIds.has(modelId)) {
-      continue
-    }
-
-    const emptyEntry = entries.find(
-      entry => entry && typeof entry === 'object' && !trimmedString(entry.model_id)
-    )
-    const entry = emptyEntry || defaultModelEntry()
-
-    if (!emptyEntry) {
-      entries.push(entry)
-    }
-
-    entry.model_id = modelId
-    existingIds.add(modelId)
-    touchedEntries.push(entry)
-  }
-
-  return touchedEntries
-}
-
 export function buildSetupRequest(form) {
   const source = form && typeof form === 'object' ? form : {}
   const admin = source.admin && typeof source.admin === 'object' ? source.admin : {}
   const channel = source.channel && typeof source.channel === 'object' ? source.channel : {}
   const profile = source.profile && typeof source.profile === 'object' ? source.profile : {}
+  const profileRequest = {
+    name: trimmedString(profile.name)
+  }
+
+  if (Object.prototype.hasOwnProperty.call(profile, 'reasoning_effort')) {
+    profileRequest.reasoning_effort = profile.reasoning_effort
+  }
 
   return {
     admin: {
@@ -237,9 +277,7 @@ export function buildSetupRequest(form) {
         ? channel.model_ids.map(serializeSetupModel)
         : []
     },
-    profile: {
-      name: trimmedString(profile.name)
-    }
+    profile: profileRequest
   }
 }
 
@@ -264,98 +302,5 @@ export function readSetupTokenData(response) {
     token_type: data.token_type,
     profile_id: data.profile_id,
     channel_id: data.channel_id
-  }
-}
-
-export function cloneSetupProfileConfigs(configs) {
-  try {
-    if (
-      !isPlainObject(configs) ||
-      !isPlainObject(configs.channel) ||
-      !isPlainObject(configs.security) ||
-      !isPlainObject(configs.tool) ||
-      !isPlainObject(configs.other) ||
-      !isPlainObject(configs.memory) ||
-      !Array.isArray(configs.tool.enabled_tools) ||
-      !Array.isArray(configs.tool.allowed_operation_dirs) ||
-      !Array.isArray(configs.tool.file_send_blocked_extensions)
-    ) {
-      return null
-    }
-
-    return JSON.parse(JSON.stringify(configs))
-  } catch {
-    return null
-  }
-}
-
-export function readSetupProfileGuideData(profileResponse, promptResponse, profileId) {
-  try {
-    if (!Number.isInteger(profileId) || profileId <= 0) {
-      return null
-    }
-
-    const profileData = profileResponse?.data?.data
-    if (
-      !Array.isArray(profileData?.items) ||
-      !Array.isArray(profileData?.meta?.tool_options)
-    ) {
-      return null
-    }
-
-    const profile = profileData.items.find(item => item?.id === profileId)
-    if (!Number.isInteger(profile?.prompt_id) || profile.prompt_id <= 0) {
-      return null
-    }
-
-    const promptItems = promptResponse?.data?.data?.items
-    if (!Array.isArray(promptItems)) {
-      return null
-    }
-
-    const prompt = promptItems.find(item => item?.id === profile.prompt_id)
-    if (
-      !isPlainObject(prompt) ||
-      !Number.isInteger(prompt.id) ||
-      prompt.id <= 0 ||
-      prompt.id !== profile.prompt_id ||
-      typeof prompt.name !== 'string' ||
-      !prompt.name ||
-      typeof prompt.content !== 'string'
-    ) {
-      return null
-    }
-
-    const configs = cloneSetupProfileConfigs(profile?.configs)
-    if (!configs) {
-      return null
-    }
-
-    const toolOptions = []
-    for (const option of profileData.meta.tool_options) {
-      if (
-        !isPlainObject(option) ||
-        typeof option.value !== 'string' ||
-        !option.value ||
-        typeof option.label !== 'string' ||
-        !option.label
-      ) {
-        return null
-      }
-
-      toolOptions.push({ value: option.value, label: option.label })
-    }
-
-    return {
-      configs,
-      prompt: {
-        id: prompt.id,
-        name: prompt.name,
-        content: prompt.content
-      },
-      toolOptions
-    }
-  } catch {
-    return null
   }
 }

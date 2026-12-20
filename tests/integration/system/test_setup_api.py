@@ -881,7 +881,13 @@ def test_main_openapi_exposes_setup_contract_without_reset_admin() -> None:
     assert reasoning_efforts_schema["items"] == {"type": "string", "minLength": 1, "maxLength": 64}
     protocol_schema = _resolve_schema(openapi, model_schema["properties"]["protocol"])
     assert set(protocol_schema["enum"]) == {protocol.value for protocol in MODEL_PROTOCOLS_BY_USAGE[ModelUsage.CHAT]}
-    assert set(profile_schema["properties"]) == set(SetupProfileInput.model_fields) == {"name"}
+    assert set(profile_schema["properties"]) == set(SetupProfileInput.model_fields) == {"name", "reasoning_effort"}
+    assert set(profile_schema["required"]) == {"name"}
+    profile_reasoning_effort_schema = profile_schema["properties"]["reasoning_effort"]
+    assert profile_reasoning_effort_schema["anyOf"] == [
+        {"type": "string", "minLength": 1, "maxLength": 64},
+        {"type": "null"},
+    ]
     assert set(SetupCompleteRequest.model_fields) == {"admin", "channel", "profile"}
 
     status_operation = paths["/api/v1/setup/status"]["get"]

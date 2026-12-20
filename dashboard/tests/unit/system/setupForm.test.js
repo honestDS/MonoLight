@@ -3,8 +3,11 @@ import test from 'node:test'
 
 import { defaultModelEntry } from '../../../src/constants/index.js'
 import {
-  addSetupDetectedModels,
   buildSetupRequest,
+  createSetupModel,
+  SETUP_SERVICES,
+  validateSetupContextWindow,
+  validateSetupMaxTokens,
   validateSetupProtocol
 } from '../../../src/utils/setupForm.js'
 import {
@@ -24,109 +27,59 @@ const createModel = (overrides = {}) => ({
   ...overrides
 })
 
-test('adds detected models in order and only reports entries it filled or added', () => {
-  const manual = createModel({
-    model_id: 'manual-model',
-    protocol: 'OPENAI_RESPONSES',
-    temperature: 0.15,
-    advanced_settings: { source: 'manual' }
-  })
-  const empty = createModel({
-    protocol: 'OPENAI_RESPONSES',
-    temperature: 0.25,
-    advanced_settings: { source: 'empty' }
-  })
-  const manualBefore = structuredClone(manual)
-  const entries = [manual, empty]
+test('creates independent default models for all setup services', () => {
+  const models = SETUP_SERVICES.map(service => createSetupModel(service))
 
-  const touched = addSetupDetectedModels(entries, [' model-a ', 'model-b'])
-
-  assert.deepEqual(entries.map(entry => entry.model_id), [
-    'manual-model',
-    'model-a',
-    'model-b'
-  ])
-  assert.strictEqual(touched[0], empty)
-  assert.strictEqual(touched[1], entries[2])
-  assert.equal(touched.includes(manual), false)
-  assert.equal(empty.protocol, 'OPENAI_RESPONSES')
-  assert.equal(empty.temperature, 0.25)
-  assert.deepEqual(empty.advanced_settings, { source: 'empty' })
-  assert.deepEqual(manual, manualBefore)
-})
-
-test('creates independent default model entries for multiple detected models', () => {
-  const entries = []
-
-  const touched = addSetupDetectedModels(entries, ['first-model', 'second-model'])
-
-  assert.deepEqual(touched.map(entry => entry.model_id), ['first-model', 'second-model'])
-  assert.notStrictEqual(entries[0].reasoning_efforts, entries[1].reasoning_efforts)
-  assert.notStrictEqual(entries[0].advanced_settings, entries[1].advanced_settings)
-
-  entries[0].reasoning_efforts.push('low')
-  entries[0].advanced_settings.source = 'first'
-  assert.deepEqual(entries[1].reasoning_efforts, [])
-  assert.deepEqual(entries[1].advanced_settings, {})
-})
-
-test('deduplicates trimmed ids, is idempotent, and ignores invalid input', () => {
-  const entries = [createModel({ model_id: ' existing-model ' })]
-
-  const touched = addSetupDetectedModels(entries, [
-    ' existing-model ',
-    ' first-model ',
-    'first-model',
-    '',
-    '   ',
-    null,
-    42,
-    'second-model'
+  assert.deepEqual(models.map(({ model_id, protocol }) => ({ model_id, protocol })), [
+    { model_id: 'deepseek-flash', protocol: 'DEEPSEEK' },
+    { model_id: 'gpt-4o-mini', protocol: 'OPENAI' },
+    { model_id: '', protocol: 'OPENAI' }
   ])
 
-  assert.deepEqual(entries.map(entry => entry.model_id), [
-    ' existing-model ',
-    'first-model',
-    'second-model'
-  ])
-  assert.deepEqual(touched.map(entry => entry.model_id), ['first-model', 'second-model'])
-
-  const afterFirstSelection = structuredClone(entries)
-  assert.deepEqual(addSetupDetectedModels(entries, [' first-model ', 'second-model']), [])
-  assert.deepEqual(addSetupDetectedModels(entries, []), [])
-  assert.deepEqual(entries, afterFirstSelection)
-
-  for (const values of [null, undefined, {}, '', [null, undefined, 0, '', '  ']]) {
-    const before = structuredClone(entries)
-    assert.deepEqual(addSetupDetectedModels(entries, values), [])
-    assert.deepEqual(entries, before)
+  for (const model of models) {
+    assert.deepEqual(
+      {
+        context_window_k: model.context_window_k,
+        max_tokens: model.max_tokens,
+        temperature: model.temperature,
+        top_p: model.top_p
+      },
+      {
+        context_window_k: 64,
+        max_tokens: 4096,
+        temperature: 0.7,
+        top_p: 1
+      }
+    )
   }
-  assert.deepEqual(addSetupDetectedModels(null, ['new-model']), [])
-  assert.deepEqual(addSetupDetectedModels({}, ['new-model']), [])
+
+  for (let index = 0; index < models.length; index += 1) {
+    for (let otherIndex = index + 1; otherIndex < models.length; otherIndex += 1) {
+      assert.notStrictEqual(models[index].reasoning_efforts, models[otherIndex].reasoning_efforts)
+      assert.notStrictEqual(models[index].advanced_settings, models[otherIndex].advanced_settings)
+    }
+  }
+
+  models[0].reasoning_efforts.push('low')
+  models[0].advanced_settings.source = 'deepseek'
+  assert.deepEqual(models[1].reasoning_efforts, [])
+  assert.deepEqual(models[1].advanced_settings, {})
+  assert.deepEqual(models[2].reasoning_efforts, [])
+  assert.deepEqual(models[2].advanced_settings, {})
 })
 
-test('does not delete existing entries and re-adds a removed id without changing survivors', () => {
-  const first = createModel({ model_id: 'first-model' })
-  const second = createModel({
-    model_id: 'second-model',
-    protocol: 'OPENAI_RESPONSES',
-    temperature: 0.3,
-    advanced_settings: { preserved: true }
-  })
-  const entries = [first, second]
-  const before = structuredClone(entries)
+test('preserves an explicit setup model id and its service protocol', () => {
+  const service = SETUP_SERVICES[0]
+  const model = createSetupModel(service, 'custom-model-name')
 
-  assert.deepEqual(addSetupDetectedModels(entries, ['first-model']), [])
-  assert.deepEqual(addSetupDetectedModels(entries, []), [])
-  assert.deepEqual(entries, before)
+  assert.equal(model.model_id, 'custom-model-name')
+  assert.equal(model.protocol, service.protocol)
+})
 
-  entries.splice(0, 1)
-  const touched = addSetupDetectedModels(entries, [' first-model '])
+test('uses the Chinese DeepSeek pricing page', () => {
+  const deepseekService = SETUP_SERVICES.find(service => service.id === 'deepseek')
 
-  assert.deepEqual(entries.map(entry => entry.model_id), ['second-model', 'first-model'])
-  assert.strictEqual(touched.length, 1)
-  assert.strictEqual(touched[0], entries[1])
-  assert.deepEqual(entries[0], before[1])
+  assert.equal(deepseekService.pricing_url, 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/')
 })
 
 test('builds an independent complete request for each configured model', () => {
@@ -258,6 +211,39 @@ test('builds an independent complete request for each configured model', () => {
   assert.deepEqual(form, before)
 })
 
+test('preserves the profile reasoning effort without narrowing channel candidates', () => {
+  const reasoningEfforts = ['high', 'medium', 'low']
+  const cases = [
+    {
+      profile: { name: 'Main profile' },
+      expectedProfile: { name: 'Main profile' }
+    },
+    {
+      profile: { name: 'Main profile', reasoning_effort: 'low' },
+      expectedProfile: { name: 'Main profile', reasoning_effort: 'low' }
+    },
+    {
+      profile: { name: 'Main profile', reasoning_effort: null },
+      expectedProfile: { name: 'Main profile', reasoning_effort: null }
+    }
+  ]
+
+  for (const { profile, expectedProfile } of cases) {
+    const form = {
+      channel: {
+        model_ids: [createModel({ reasoning_efforts: reasoningEfforts })]
+      },
+      profile
+    }
+    const before = structuredClone(form)
+    const request = buildSetupRequest(form)
+
+    assert.deepEqual(request.profile, expectedProfile)
+    assert.deepEqual(request.channel.model_ids[0].reasoning_efforts, reasoningEfforts)
+    assert.deepEqual(form, before)
+  }
+})
+
 test('returns no models when model_ids is missing, non-array, or empty', () => {
   const cases = [
     ['missing', { model_id: 'flat-model' }],
@@ -279,6 +265,52 @@ test('returns no models when model_ids is missing, non-array, or empty', () => {
 test('accepts each supported chat protocol during setup validation', () => {
   for (const protocol of chatProtocols) {
     assert.equal(validateSetupProtocol(protocol), null)
+  }
+})
+
+test('validates setup context windows as safe positive K values', () => {
+  assert.equal(validateSetupContextWindow(1), null)
+  assert.equal(validateSetupContextWindow(9_007_199_254_740), null)
+
+  for (const value of [
+    0,
+    -1,
+    1.5,
+    '',
+    null,
+    '1',
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER + 1
+  ]) {
+    assert.deepEqual(validateSetupContextWindow(value), {
+      key: 'context_window_invalid',
+      params: {}
+    })
+  }
+})
+
+test('validates setup max tokens against valid context windows', () => {
+  assert.equal(validateSetupMaxTokens(0, 1), null)
+  assert.equal(validateSetupMaxTokens(1, 1), null)
+  assert.equal(validateSetupMaxTokens(743, 1), null)
+  assert.deepEqual(validateSetupMaxTokens(744, 1), {
+    key: 'max_tokens_exceeds_context',
+    params: { max: 743 }
+  })
+
+  for (const value of [-1, 1.5, '', null, '1', Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.deepEqual(validateSetupMaxTokens(value, 1), {
+      key: 'max_tokens_invalid',
+      params: {}
+    })
+  }
+})
+
+test('does not duplicate max token errors when the context window is invalid', () => {
+  for (const contextWindowK of [0, -1, 1.5, '', null, '1', Infinity, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(validateSetupMaxTokens(0, contextWindowK), null)
   }
 })
 

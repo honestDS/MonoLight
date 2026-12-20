@@ -1,549 +1,633 @@
 <template>
   <div class="setup-page">
     <main class="setup-shell">
-      <div class="setup-language">
-        <LanguageSwitcher />
-      </div>
+      <aside class="setup-sidebar">
+        <header class="setup-brand">
+          <img class="setup-brand-image" :src="logoImage" alt="" aria-hidden="true" />
+          <span class="setup-brand-name">MonoLight</span>
+        </header>
+        <div class="setup-sidebar-intro">
+          <h1 id="setup-title" class="setup-title">{{ t('setup.title') }}</h1>
+        </div>
+        <nav v-if="setupStatus.phase === 'ready' && setupStatus.required" class="setup-progress" :aria-label="t('setup.progress_label')">
+          <ol class="setup-step-list">
+            <li
+              v-for="(step, index) in progressSteps"
+              :key="step.titleKey"
+              class="setup-step"
+              :class="{ 'is-current': index === activeStep, 'is-complete': index < activeStep }"
+              :aria-current="index === activeStep ? 'step' : undefined"
+            >
+              <span class="setup-step__number" aria-hidden="true">
+                <el-icon v-if="index < activeStep"><Check /></el-icon>
+                <template v-else>{{ index + 1 }}</template>
+              </span>
+              <span class="setup-step__copy">
+                <span class="setup-step__title">{{ t(step.titleKey) }}</span>
+              </span>
+            </li>
+          </ol>
+        </nav>
+      </aside>
 
-      <header class="setup-brand">
-        <el-icon class="setup-brand-mark"><Setting /></el-icon>
-        <span class="setup-brand-name">MonoLight</span>
-      </header>
-
-      <h1 class="setup-title">{{ t('setup.title') }}</h1>
-
-      <section
-        v-if="setupStatus.phase === 'idle' || setupStatus.phase === 'checking'"
-        class="setup-status"
-      >
-        <el-icon class="is-loading"><Loading /></el-icon>
-        <span>{{ t('setup.status_checking') }}</span>
-      </section>
-
-      <section v-else-if="setupStatus.phase === 'error'" class="setup-status">
-        <el-result
-          icon="error"
-          :title="t('setup.status_error_title')"
-          :sub-title="statusErrorMessage"
-        >
-          <template #extra>
-            <el-button type="primary" @click="refreshStatus">
-              <el-icon><Refresh /></el-icon>
-              <span>{{ t('setup.status_retry') }}</span>
-            </el-button>
-          </template>
-        </el-result>
-      </section>
-
-      <section
-        v-else-if="setupStatus.phase === 'ready' && (setupStatus.required || profileGuideActive)"
-        class="setup-content"
-      >
-        <el-steps v-if="!profileGuideStarted" :active="activeStep" finish-status="success" class="setup-steps" align-center>
-          <el-step :title="t('setup.step_admin')" />
-          <el-step :title="t('setup.step_channel')" />
-          <el-step :title="t('setup.step_profile')" />
-        </el-steps>
-        <el-steps v-else :active="profileGuideStep" finish-status="success" class="setup-steps" align-center>
-          <el-step :title="t('profiles.base_settings')" />
-          <el-step :title="t('profiles.security_settings')" />
-          <el-step :title="t('profiles.tool_settings')" />
-        </el-steps>
-
-        <div class="setup-section">
-          <div v-if="profileGuideActive && !profileGuideStarted" class="setup-profile-guide-entry">
-            <h2>{{ t('setup.profile_title') }}</h2>
-            <p class="setup-profile-guide-entry-description">{{ t('setup.profile_guide_description') }}</p>
-            <div class="setup-profile-guide-entry-actions">
-              <el-button @click="finishProfileGuide">
-                <span>{{ t('setup.skip_step') }}</span>
-              </el-button>
-              <el-button type="primary" @click="startProfileGuide">
-                <span>{{ t('setup.continue_configuration') }}</span>
-                <el-icon><ArrowRight /></el-icon>
-              </el-button>
-            </div>
+      <div class="setup-workspace">
+        <div class="setup-toolbar">
+          <span v-if="setupStatus.phase === 'ready' && setupStatus.required" class="setup-step-counter">
+            {{ t('setup.step_counter', { current: activeStep + 1, total: 5 }) }}
+          </span>
+          <div class="setup-language">
+            <LanguageSwitcher />
           </div>
+        </div>
 
-          <template v-else>
-            <div v-if="activeStep < 2" class="setup-section-header">
-              <h2 v-if="activeStep === 0">{{ t('setup.admin_title') }}</h2>
-              <h2 v-else>{{ t('setup.channel_title') }}</h2>
+        <section v-if="setupStatus.phase === 'idle' || setupStatus.phase === 'checking'" class="setup-status">
+          <el-icon class="is-loading"><Loading /></el-icon>
+          <span>{{ t('setup.status_checking') }}</span>
+        </section>
+
+        <section v-else-if="setupStatus.phase === 'error'" class="setup-status">
+          <el-result icon="error" :title="t('setup.status_error_title')" :sub-title="statusErrorMessage">
+            <template #extra>
+              <el-button type="primary" @click="refreshStatus">
+                <el-icon><Refresh /></el-icon>
+                <span>{{ t('setup.status_retry') }}</span>
+              </el-button>
+            </template>
+          </el-result>
+        </section>
+
+        <section v-else-if="setupStatus.phase === 'ready' && setupStatus.required" class="setup-content" aria-labelledby="setup-step-title" :aria-busy="busy">
+          <div class="setup-section">
+            <div class="setup-section-header">
+              <h2 id="setup-step-title">{{ stepTitle }}</h2>
+              <p v-show="activeStep === 0" class="setup-section-description">{{ t('setup.admin_hint') }}</p>
+              <p v-show="activeStep === 1" class="setup-section-description">{{ t('setup.service_hint') }}</p>
             </div>
 
             <div class="setup-content-viewport">
-              <Transition :name="stepTransitionName" mode="out-in">
-                <div :key="activeStep" class="setup-step-content">
-                  <el-form
-                    ref="adminFormRef"
-                    v-show="activeStep === 0"
-                    :model="form.admin"
-                    :rules="adminRules"
-                    label-position="top"
-                    @submit.prevent
-                  >
-                    <div class="setup-form-grid">
-                      <el-form-item class="setup-field--wide" :label="t('setup.username')" prop="username">
-                        <el-input
-                          v-model="form.admin.username"
-                          :placeholder="t('setup.username_placeholder')"
-                          maxlength="50"
-                          autocomplete="off"
-                        />
-                      </el-form-item>
+              <div class="setup-step-content">
+                <el-form
+                  ref="adminFormRef"
+                  class="setup-form"
+                  v-show="activeStep === 0"
+                  :model="form.admin"
+                  :rules="adminRules"
+                  :disabled="busy"
+                  label-position="top"
+                  @submit.prevent="nextStep"
+                >
+                  <div class="setup-form-grid">
+                    <el-form-item class="setup-field--wide" :label="t('setup.username')" prop="username" for="setup-username">
+                      <el-input id="setup-username" v-model="form.admin.username" :placeholder="t('setup.username_placeholder')" maxlength="50" autocomplete="username" aria-describedby="setup-username-hint">
+                        <template #prefix><el-icon aria-hidden="true"><User /></el-icon></template>
+                      </el-input>
+                      <p id="setup-username-hint" class="setup-field-hint">{{ t('setup.username_hint') }}</p>
+                    </el-form-item>
+                    <el-form-item class="setup-field--wide" :label="t('setup.password')" prop="password" for="setup-password">
+                      <el-input id="setup-password" v-model="form.admin.password" :placeholder="t('setup.password_placeholder')" type="password" show-password maxlength="72" autocomplete="new-password" aria-describedby="setup-password-hint">
+                        <template #prefix><el-icon aria-hidden="true"><Lock /></el-icon></template>
+                      </el-input>
+                      <p id="setup-password-hint" class="setup-field-hint">{{ t('setup.password_hint') }}</p>
+                    </el-form-item>
+                    <el-form-item class="setup-field--wide" :label="t('setup.password_confirm')" prop="password_confirm" for="setup-password-confirm">
+                      <el-input id="setup-password-confirm" v-model="form.admin.password_confirm" :placeholder="t('setup.password_confirm_placeholder')" type="password" show-password maxlength="72" autocomplete="new-password" aria-describedby="setup-password-confirm-hint">
+                        <template #prefix><el-icon aria-hidden="true"><Lock /></el-icon></template>
+                      </el-input>
+                      <p id="setup-password-confirm-hint" class="setup-field-hint">{{ t('setup.password_confirm_hint') }}</p>
+                    </el-form-item>
+                  </div>
+                </el-form>
 
-                      <el-form-item class="setup-field--wide" :label="t('setup.password')" prop="password">
-                        <el-input
-                          v-model="form.admin.password"
-                          :placeholder="t('setup.password_placeholder')"
-                          type="password"
-                          show-password
-                          maxlength="72"
-                          autocomplete="off"
-                        />
-                      </el-form-item>
+                <el-form v-show="activeStep === 1" class="setup-form" :model="form.channel" :disabled="busy" label-position="top" @submit.prevent="nextStep">
+                  <div class="setup-form-grid">
+                    <el-form-item class="setup-field--wide" :label="t('setup.service_label')">
+                      <el-radio-group class="setup-service-options" :aria-label="t('setup.service_label')" :model-value="serviceId" @update:model-value="handleServiceChange">
+                        <el-radio v-for="item in services" :key="item.id" class="setup-service-card" :value="item.id">
+                          <span class="setup-service-card__icon" aria-hidden="true"><el-icon><Connection /></el-icon></span>
+                          <span class="setup-service-card__body">
+                            <span class="setup-service-card__name">{{ t(item.labelKey) }}</span>
+                            <span class="setup-service-card__description">{{ t(item.descriptionKey) }}</span>
+                          </span>
+                        </el-radio>
+                      </el-radio-group>
+                    </el-form-item>
+                  </div>
+                </el-form>
 
-                      <el-form-item class="setup-field--wide" :label="t('setup.password_confirm')" prop="password_confirm">
-                        <el-input
-                          v-model="form.admin.password_confirm"
-                          :placeholder="t('setup.password_confirm_placeholder')"
-                          type="password"
-                          show-password
-                          maxlength="72"
-                          autocomplete="off"
-                        />
-                      </el-form-item>
-                    </div>
-                  </el-form>
-
-                  <el-form
-                    ref="channelFormRef"
-                    v-show="activeStep === 1"
-                    :model="form.channel"
-                    :rules="channelRules"
-                    class="channel-settings-form"
-                    label-position="top"
-                    @submit.prevent
-                  >
-                    <div class="setup-form-grid setup-form-grid--channel channel-settings-row--fields">
-                      <el-form-item :label="t('setup.channel_name')" prop="name">
-                        <el-input
-                          v-model="form.channel.name"
-                          :placeholder="t('setup.channel_name_placeholder')"
-                          maxlength="200"
-                          autocomplete="off"
-                        />
-                      </el-form-item>
-
-                      <el-form-item :label="t('setup.base_url')" prop="base_url">
-                        <el-input
-                          v-model="form.channel.base_url"
-                          :placeholder="t('setup.base_url_placeholder')"
-                          maxlength="4096"
-                          autocomplete="off"
-                        />
-                      </el-form-item>
-
-                      <el-form-item :label="t('setup.api_key')" prop="api_key">
-                        <el-input
-                          v-model="form.channel.api_key"
-                          :placeholder="t('setup.api_key_placeholder')"
-                          type="password"
-                          show-password
-                          autocomplete="off"
-                        />
-                      </el-form-item>
-
-                      <el-form-item
-                        :label="t('channels.http_proxy')"
-                        prop="http_proxy"
-                        :error="proxyError"
-                        class="http-proxy-form-item"
-                      >
-                        <div class="http-proxy-input-wrapper">
-                          <el-input
-                            v-model="form.channel.http_proxy"
-                            :placeholder="t('channels.http_proxy_placeholder')"
-                            @input="proxyError = ''"
-                          />
-                        </div>
-                      </el-form-item>
-
-                      <el-form-item class="channel-model-detect-form-item">
-                        <div class="channel-model-detect-row">
-                          <el-button type="primary" plain :loading="detectingModels" @click="detectModelList">
-                            {{ t('channels.detect_model_list') }}
-                          </el-button>
-                          <el-select
-                            v-model="selectedDetectedModels"
-                            multiple
-                            collapse-tags
-                            collapse-tags-tooltip
-                            class="channel-model-detect-select"
-                            popper-class="channel-model-detect-popper"
-                            filterable
-                            clearable
-                            fit-input-width
-                            :placeholder="t('channels.select_detected_model')"
-                            :disabled="detectedModels.length === 0"
-                            @change="handleDetectedModelChange"
-                          >
-                            <el-option v-for="model in detectedModels" :key="model.id" :label="model.id" :value="model.id">
-                              <div class="detected-model-option">
-                                <span class="detected-model-name" :title="model.id">{{ model.id }}</span>
-                                <span class="detected-model-meta">
-                                  <span v-if="model.owned_by" class="detected-model-owner" :title="model.owned_by">{{ model.owned_by }}</span>
-                                </span>
-                              </div>
-                            </el-option>
-                          </el-select>
-                        </div>
-                      </el-form-item>
-                    </div>
-
-                    <ChannelModelEntry
-                      v-for="(entry, idx) in form.channel.model_ids"
-                      :key="getModelEntryState(entry).id"
-                      :entry="entry"
-                      :index="idx"
-                      :model-usages="['CHAT']"
-                      :model-protocols="SETUP_PROTOCOLS"
-                      :reasoning-effort-options="getModelEntryState(entry).reasoningEffortOptions"
-                      :model-id-error="getModelEntryState(entry).modelIdError"
-                      :protocol-error="getModelEntryState(entry).protocolError"
-                      :advanced-settings-draft="getModelEntryState(entry).advancedSettingsDraft"
-                      :advanced-settings-error="getModelEntryState(entry).advancedSettingsError"
-                      :advanced-settings-expanded="getModelEntryState(entry).advancedSettingsExpanded ? [idx] : []"
-                      :custom-headers-placeholder="customHeadersPlaceholder"
-                      :testing="getModelEntryState(entry).testState?.status === 'running'"
-                      :test-state="getModelEntryState(entry).testState"
-                      :detecting-metadata="detectingMetadataEntry === entry"
-                      :metadata-detection-disabled="detectingMetadataEntry !== null && detectingMetadataEntry !== entry"
-                      :show-remove="form.channel.model_ids.length > 1"
-                      :show-enabled="false"
-                      @test-chat="openChatTestDialog(entry)"
-                      @detect-metadata="detectModelMetadata(entry)"
-                      @model-id-input="handleModelIdInput(entry)"
-                      @protocol-change="handleProtocolChange(entry)"
-                      @advanced-settings-input="handleAdvancedSettingsInput(entry)"
-                      @fill-headers-template="fillCustomHeadersTemplate(entry)"
-                      @test-config-change="clearChannelTest(entry)"
-                      @view-test-result="openModelTestResult(entry)"
-                      @remove="removeModelEntry(entry)"
-                      @update:advanced-settings-draft="value => getModelEntryState(entry).advancedSettingsDraft = value"
-                      @update:advanced-settings-expanded="value => getModelEntryState(entry).advancedSettingsExpanded = Array.isArray(value) && value.length > 0"
-                    />
-
-                    <el-button type="primary" :icon="Plus" @click="addModelEntry">
-                      {{ t('channels.add_model') }}
-                    </el-button>
-                  </el-form>
-
-                  <div v-if="activeStep === 2 && profileGuideLoading" class="setup-status">
-                    <el-icon class="is-loading"><Loading /></el-icon>
-                    <span>{{ t('setup.status_checking') }}</span>
+                <el-form
+                  ref="channelFormRef"
+                  class="setup-form"
+                  v-show="activeStep === 2"
+                  :model="form.channel"
+                  :rules="channelRules"
+                  :disabled="busy"
+                  label-position="top"
+                  @submit.prevent="nextStep"
+                  @validate="handleChannelValidation"
+                >
+                  <div class="setup-form-grid">
+                    <el-form-item v-if="isCustomService" class="setup-field--wide" :label="t('setup.base_url')" prop="base_url" for="setup-base-url">
+                      <el-input id="setup-base-url" v-model="form.channel.base_url" :placeholder="t('setup.base_url_placeholder')" maxlength="2048" aria-describedby="setup-base-url-hint">
+                        <template #prefix><el-icon aria-hidden="true"><Connection /></el-icon></template>
+                      </el-input>
+                      <p id="setup-base-url-hint" class="setup-field-hint">{{ t('setup.base_url_hint') }}</p>
+                    </el-form-item>
+                    <el-form-item class="setup-field--wide" :label="t('setup.api_key')" prop="api_key" for="setup-api-key">
+                      <el-input id="setup-api-key" v-model="form.channel.api_key" :placeholder="t('setup.api_key_placeholder')" type="password" show-password autocomplete="off" aria-describedby="setup-api-key-hint">
+                        <template #prefix><el-icon aria-hidden="true"><Key /></el-icon></template>
+                      </el-input>
+                    </el-form-item>
                   </div>
 
-                  <div v-else-if="activeStep === 2 && profileGuideError" class="setup-status">
-                    <el-result
-                      icon="error"
-                      :title="t('setup.guide_load_failed')"
-                      :sub-title="profileGuideError"
+                  <div class="setup-disclosure setup-parameter-disclosure" :class="{ 'is-open': disclosureExpanded.keyHelp }">
+                    <button
+                      class="setup-disclosure__trigger"
+                      type="button"
+                      :aria-expanded="disclosureExpanded.keyHelp"
+                      aria-controls="setup-key-help-content"
+                      @click="disclosureExpanded.keyHelp = !disclosureExpanded.keyHelp"
                     >
-                      <template #extra>
-                        <el-button type="primary" @click="loadProfileGuide">
-                          <el-icon><Refresh /></el-icon>
-                          <span>{{ t('setup.status_retry') }}</span>
-                        </el-button>
-                      </template>
-                    </el-result>
+                      <span class="setup-disclosure__heading">
+                        <el-icon aria-hidden="true"><QuestionFilled /></el-icon>
+                        {{ t('setup.key_help_title') }}
+                      </span>
+                      <el-icon class="setup-disclosure__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                    </button>
+                    <el-collapse-transition>
+                      <div id="setup-key-help-content" v-show="disclosureExpanded.keyHelp" class="setup-fold-content">
+                        <div class="setup-disclosure__body">
+                          <p id="setup-api-key-hint" class="setup-field-hint">{{ t('setup.api_key_hint') }}</p>
+                          <template v-if="!isCustomService && service.key_url">
+                            <p>
+                              <a class="setup-inline-link" :href="service.key_url" target="_blank" rel="noopener noreferrer">{{ t('setup.open_key_page', { service: serviceDisplayName }) }}</a>
+                            </p>
+                            <ol class="setup-help-steps">
+                              <li>{{ t('setup.key_help_steps_login') }}</li>
+                              <li>{{ t('setup.key_help_steps_balance') }}</li>
+                              <li>{{ t('setup.key_help_steps_create') }}</li>
+                            </ol>
+                          </template>
+                          <p v-if="isCustomService">{{ t('setup.key_help_custom') }}</p>
+                        </div>
+                      </div>
+                    </el-collapse-transition>
+                  </div>
+                  <div class="setup-disclosure setup-parameter-disclosure" :class="{ 'is-open': disclosureExpanded.connectionOptions }">
+                    <button
+                      class="setup-disclosure__trigger"
+                      type="button"
+                      :aria-expanded="disclosureExpanded.connectionOptions"
+                      aria-controls="setup-connection-options-content"
+                      @click="disclosureExpanded.connectionOptions = !disclosureExpanded.connectionOptions"
+                    >
+                      <span class="setup-disclosure__heading">
+                        <el-icon aria-hidden="true"><Setting /></el-icon>
+                        {{ t('setup.connection_options') }}
+                      </span>
+                      <el-icon class="setup-disclosure__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                    </button>
+                    <el-collapse-transition>
+                      <div id="setup-connection-options-content" v-show="disclosureExpanded.connectionOptions" class="setup-fold-content">
+                        <div class="setup-disclosure__body">
+                          <div class="setup-form-grid">
+                            <el-form-item class="setup-field--wide" :label="t('channels.http_proxy')" prop="http_proxy" for="setup-http-proxy">
+                              <el-input id="setup-http-proxy" v-model="form.channel.http_proxy" :placeholder="t('channels.http_proxy_placeholder')" aria-describedby="setup-http-proxy-hint">
+                                <template #prefix><el-icon aria-hidden="true"><Connection /></el-icon></template>
+                              </el-input>
+                              <p id="setup-http-proxy-hint" class="setup-field-hint">{{ t('setup.proxy_hint') }}</p>
+                            </el-form-item>
+                            <el-form-item v-if="isCustomService" class="setup-field--wide" :label="t('setup.protocol')" prop="model_ids.0.protocol" for="setup-protocol">
+                              <el-select id="setup-protocol" v-model="form.channel.model_ids[0].protocol" :placeholder="t('setup.protocol_placeholder')" aria-describedby="setup-protocol-hint">
+                                <el-option v-for="protocol in SETUP_PROTOCOLS" :key="protocol" :label="getModelProtocolLabel(protocol)" :value="protocol" />
+                              </el-select>
+                              <p id="setup-protocol-hint" class="setup-field-hint">{{ t('setup.protocol_hint') }}</p>
+                            </el-form-item>
+                          </div>
+                        </div>
+                      </div>
+                    </el-collapse-transition>
                   </div>
 
-                  <SetupProfileGuide
-                    v-else-if="activeStep === 2 && profileGuideReady"
-                    ref="profileGuideRef"
-                    :active-section="profileGuideStep"
-                    :transition-name="profileGuideTransitionName"
-                    :form="profileGuideForm"
-                    :audit-model-options="profileGuideAuditModelOptions"
-                    :tool-options="profileGuideToolOptions"
-                    :show-steps="false"
-                  />
+                  <p v-if="!isCustomService && service.pricing_url" class="setup-note">
+                    <a class="setup-inline-link" :href="service.pricing_url" target="_blank" rel="noopener noreferrer">{{ t('setup.view_pricing') }}</a>
+                  </p>
 
-                  <p v-if="completionError && activeStep < 2" class="setup-error">{{ completionErrorMessage }}</p>
-
-                  <div class="setup-actions">
-                    <template v-if="activeStep < 2">
-                      <el-button v-if="activeStep > 0" @click="previousStep">
-                        <el-icon><ArrowLeft /></el-icon>
-                        <span>{{ t('setup.back') }}</span>
-                      </el-button>
-                      <span v-else class="setup-actions-spacer" />
-
-                      <el-button type="primary" :loading="submitting" @click="nextStep">
-                        <span>{{ t('setup.next') }}</span>
-                        <el-icon><ArrowRight /></el-icon>
-                      </el-button>
-                    </template>
-                    <template v-else>
-                      <el-button
-                        v-if="profileGuideStep > 0"
-                        :disabled="!profileGuideReady || profileGuideSaving"
-                        @click="previousProfileGuideStep"
-                      >
-                        <el-icon><ArrowLeft /></el-icon>
-                        <span>{{ t('setup.back') }}</span>
-                      </el-button>
-                      <span v-else class="setup-actions-spacer" />
-
-                      <div class="setup-actions-right">
-                        <el-button
-                          :disabled="!profileGuideReady || profileGuideSaving"
-                          @click="skipProfileGuideStep"
-                        >
-                          <span>{{ t(profileGuideStep === 2 ? 'setup.skip_and_finish' : 'setup.skip_step') }}</span>
-                          <el-icon><ArrowRight /></el-icon>
-                        </el-button>
-                        <el-button
-                          type="primary"
-                          :loading="profileGuideSaving"
-                          :disabled="!profileGuideReady || profileGuideSaving"
-                          @click="saveProfileGuideStep"
-                        >
-                          <el-icon><Check /></el-icon>
-                          <span>{{ t(profileGuideStep === 2 ? 'setup.save_and_finish' : 'setup.save_and_continue') }}</span>
-                        </el-button>
+                  <el-alert v-if="modelsError" class="setup-feedback" :title="modelsError" type="error" :closable="false" show-icon />
+                  <div v-if="modelsError && modelsErrorDetail" class="setup-disclosure setup-disclosure--error" :class="{ 'is-open': disclosureExpanded.modelsError }">
+                    <button
+                      class="setup-disclosure__trigger"
+                      type="button"
+                      :aria-expanded="disclosureExpanded.modelsError"
+                      aria-controls="setup-model-list-error-content"
+                      @click="disclosureExpanded.modelsError = !disclosureExpanded.modelsError"
+                    >
+                      <span class="setup-disclosure__heading">
+                        <el-icon aria-hidden="true"><QuestionFilled /></el-icon>
+                        {{ t('setup.error_details') }}
+                      </span>
+                      <el-icon class="setup-disclosure__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                    </button>
+                    <el-collapse-transition>
+                      <div id="setup-model-list-error-content" v-show="disclosureExpanded.modelsError" class="setup-fold-content">
+                        <div class="setup-disclosure__body"><p class="setup-error-detail">{{ modelsErrorDetail }}</p></div>
                       </div>
-                    </template>
+                    </el-collapse-transition>
+                  </div>
+                </el-form>
+
+                <el-form
+                  ref="modelFormRef"
+                  class="setup-form"
+                  v-show="activeStep === 3"
+                  :model="form.channel.model_ids[0]"
+                  :rules="modelRules"
+                  :disabled="busy"
+                  label-position="top"
+                  @submit.prevent="nextStep"
+                >
+                  <div v-if="isRecommendedModel && !modelSelectionExpanded" class="setup-model-card">
+                    <span class="setup-model-card__icon" aria-hidden="true"><el-icon><ChatLineSquare /></el-icon></span>
+                    <div class="setup-model-card__body">
+                      <span class="setup-model-card__eyebrow">{{ t('setup.recommended_model') }}</span>
+                      <h3 class="setup-model-card__name">{{ selectedModel }}</h3>
+                    </div>
+                    <el-button class="setup-model-card__action" :icon="Refresh" native-type="button" aria-controls="setup-model-picker" :disabled="busy" @click="modelSelectionExpanded = true">{{ t('setup.change_model') }}</el-button>
+                  </div>
+                  <div class="setup-form-grid">
+                    <el-form-item
+                      id="setup-model-picker"
+                      v-show="isCustomService || !isRecommendedModel || modelSelectionExpanded"
+                      class="setup-field--wide"
+                      :label="t('setup.model_label')"
+                      prop="model_id"
+                      for="setup-model"
+                    >
+                      <el-select
+                        id="setup-model"
+                        v-model="selectedModel"
+                        aria-describedby="setup-model-hint"
+                        filterable
+                        allow-create
+                        default-first-option
+                        :reserve-keyword="false"
+                        :placeholder="t('setup.model_placeholder')"
+                      >
+                        <el-option v-for="model in modelOptions" :key="model" :label="model" :value="model" />
+                      </el-select>
+                      <p id="setup-model-hint" class="setup-field-hint">{{ t('setup.model_custom_hint') }}</p>
+                    </el-form-item>
+                  </div>
+                  <div v-if="isCustomService" class="setup-parameter-mode">
+                    <el-button
+                      id="setup-manual-parameters-toggle"
+                      class="setup-parameter-toggle"
+                      ref="manualParametersToggleRef"
+                      :class="{ 'is-expanded': manualParametersExpanded }"
+                      native-type="button"
+                      :disabled="busy"
+                      aria-controls="setup-manual-parameters"
+                      :aria-expanded="manualParametersExpanded"
+                      @click="toggleManualParameters"
+                    >
+                      <el-icon aria-hidden="true"><Edit /></el-icon>
+                      <span class="setup-parameter-toggle__label">{{ t('setup.manual_parameters') }}</span>
+                      <el-icon class="setup-parameter-toggle__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                    </el-button>
+                  </div>
+                  <el-collapse-transition>
+                    <div v-if="isCustomService && manualParameters" v-show="manualParametersExpanded" class="setup-fold-content">
+                      <div
+                        id="setup-manual-parameters"
+                        class="setup-manual-parameters"
+                        role="region"
+                        aria-labelledby="setup-manual-parameters-toggle"
+                      >
+                        <div class="setup-manual-parameters__intro">
+                          <p>{{ t('setup.manual_parameters_hint') }}</p>
+                          <el-button size="small" native-type="button" :icon="Refresh" :disabled="busy" @click="useAutomaticParameters">
+                            {{ t('setup.automatic_parameters') }}
+                          </el-button>
+                        </div>
+                        <div class="setup-form-grid setup-manual-grid">
+                          <el-form-item :label="t('channels.context_window_k')" prop="context_window_k" for="setup-context-window" required>
+                            <el-input-number
+                              id="setup-context-window"
+                              v-model="form.channel.model_ids[0].context_window_k"
+                              controls-position="right"
+                              :min="1"
+                              :precision="0"
+                              :step="1"
+                              step-strictly
+                              aria-describedby="setup-context-window-hint"
+                            />
+                            <p id="setup-context-window-hint" class="setup-field-hint">{{ t('setup.manual_context_hint') }}</p>
+                          </el-form-item>
+                          <el-form-item :label="t('channels.max_tokens')" prop="max_tokens" for="setup-max-tokens" required>
+                            <el-input-number
+                              id="setup-max-tokens"
+                              v-model="form.channel.model_ids[0].max_tokens"
+                              controls-position="right"
+                              :min="0"
+                              :precision="0"
+                              :step="1"
+                              step-strictly
+                              aria-describedby="setup-max-tokens-hint"
+                            />
+                            <p id="setup-max-tokens-hint" class="setup-field-hint">{{ t('setup.manual_max_tokens_hint') }}</p>
+                          </el-form-item>
+                        </div>
+                        <div class="setup-disclosure setup-parameter-disclosure" :class="{ 'is-open': disclosureExpanded.optionalParameters }">
+                          <button
+                            class="setup-disclosure__trigger"
+                            type="button"
+                            :aria-expanded="disclosureExpanded.optionalParameters"
+                            aria-controls="setup-optional-parameters-content"
+                            @click="disclosureExpanded.optionalParameters = !disclosureExpanded.optionalParameters"
+                          >
+                            <span class="setup-disclosure__heading">
+                              <el-icon aria-hidden="true"><Setting /></el-icon>
+                              {{ t('setup.manual_optional_parameters') }}
+                            </span>
+                            <el-icon class="setup-disclosure__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                          </button>
+                          <el-collapse-transition>
+                            <div id="setup-optional-parameters-content" v-show="disclosureExpanded.optionalParameters" class="setup-fold-content">
+                              <div class="setup-disclosure__body">
+                                <div class="setup-form-grid setup-manual-grid">
+                                  <el-form-item class="setup-field--wide" :label="t('channels.reasoning_effort')" for="setup-reasoning-effort">
+                                    <el-select
+                                      id="setup-reasoning-effort"
+                                      v-model="manualReasoningEffort"
+                                      clearable
+                                      filterable
+                                      default-first-option
+                                      :reserve-keyword="false"
+                                      :allow-create="reasoningEffortOptions.length === 0"
+                                      :placeholder="t('channels.reasoning_effort_placeholder')"
+                                      aria-describedby="setup-reasoning-effort-hint"
+                                    >
+                                      <el-option v-for="effort in reasoningEffortOptions" :key="effort" :label="effort" :value="effort" />
+                                    </el-select>
+                                    <p id="setup-reasoning-effort-hint" class="setup-field-hint">{{ t('setup.manual_reasoning_hint') }}</p>
+                                  </el-form-item>
+                                  <el-form-item :label="t('channels.temperature')" prop="temperature" for="setup-temperature">
+                                    <el-input-number
+                                      id="setup-temperature"
+                                      v-model="form.channel.model_ids[0].temperature"
+                                      controls-position="right"
+                                      :min="0"
+                                      :max="2"
+                                      :step="0.1"
+                                      :value-on-clear="null"
+                                      aria-describedby="setup-sampling-hint"
+                                    />
+                                  </el-form-item>
+                                  <el-form-item :label="t('channels.top_p')" prop="top_p" for="setup-top-p">
+                                    <el-input-number
+                                      id="setup-top-p"
+                                      v-model="form.channel.model_ids[0].top_p"
+                                      controls-position="right"
+                                      :min="0"
+                                      :max="1"
+                                      :step="0.05"
+                                      :value-on-clear="null"
+                                      aria-describedby="setup-sampling-hint"
+                                    />
+                                  </el-form-item>
+                                  <p id="setup-sampling-hint" class="setup-field-hint setup-field--wide">{{ t('setup.manual_sampling_hint') }}</p>
+                                  <el-form-item class="setup-field--wide" :label="t('setup.manual_modalities')">
+                                    <div class="setup-manual-capabilities">
+                                      <el-checkbox v-model="form.channel.model_ids[0].image_understanding">{{ t('channels.image_understanding') }}</el-checkbox>
+                                      <el-checkbox v-model="form.channel.model_ids[0].audio_understanding">{{ t('channels.audio_understanding') }}</el-checkbox>
+                                      <el-checkbox v-model="form.channel.model_ids[0].video_understanding">{{ t('channels.video_understanding') }}</el-checkbox>
+                                    </div>
+                                  </el-form-item>
+                                </div>
+                              </div>
+                            </div>
+                          </el-collapse-transition>
+                        </div>
+                      </div>
+                    </div>
+                  </el-collapse-transition>
+                  <div class="setup-note setup-note--usage">
+                    <el-icon aria-hidden="true"><InfoFilled /></el-icon>
+                    <p>{{ t('setup.connection_check_hint') }}</p>
+                  </div>
+                  <el-alert v-if="!manualParameters && metadataError" class="setup-feedback" :title="metadataError" type="error" :closable="false" show-icon />
+                  <div v-if="!manualParameters && metadataError && metadataErrorDetail" class="setup-disclosure setup-disclosure--error" :class="{ 'is-open': disclosureExpanded.metadataError }">
+                    <button
+                      class="setup-disclosure__trigger"
+                      type="button"
+                      :aria-expanded="disclosureExpanded.metadataError"
+                      aria-controls="setup-metadata-error-content"
+                      @click="disclosureExpanded.metadataError = !disclosureExpanded.metadataError"
+                    >
+                      <span class="setup-disclosure__heading">
+                        <el-icon aria-hidden="true"><QuestionFilled /></el-icon>
+                        {{ t('setup.error_details') }}
+                      </span>
+                      <el-icon class="setup-disclosure__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                    </button>
+                    <el-collapse-transition>
+                      <div id="setup-metadata-error-content" v-show="disclosureExpanded.metadataError" class="setup-fold-content">
+                        <div class="setup-disclosure__body"><p class="setup-error-detail">{{ metadataErrorDetail }}</p></div>
+                      </div>
+                    </el-collapse-transition>
+                  </div>
+                  <el-alert v-if="connectionError" class="setup-feedback" :title="connectionError" type="error" :closable="false" show-icon />
+                  <div v-if="connectionError && connectionErrorDetail" class="setup-disclosure setup-disclosure--error" :class="{ 'is-open': disclosureExpanded.connectionError }">
+                    <button
+                      class="setup-disclosure__trigger"
+                      type="button"
+                      :aria-expanded="disclosureExpanded.connectionError"
+                      aria-controls="setup-connection-error-content"
+                      @click="disclosureExpanded.connectionError = !disclosureExpanded.connectionError"
+                    >
+                      <span class="setup-disclosure__heading">
+                        <el-icon aria-hidden="true"><QuestionFilled /></el-icon>
+                        {{ t('setup.error_details') }}
+                      </span>
+                      <el-icon class="setup-disclosure__chevron" aria-hidden="true"><ArrowDown /></el-icon>
+                    </button>
+                    <el-collapse-transition>
+                      <div id="setup-connection-error-content" v-show="disclosureExpanded.connectionError" class="setup-fold-content">
+                        <div class="setup-disclosure__body"><p class="setup-error-detail">{{ connectionErrorDetail }}</p></div>
+                      </div>
+                    </el-collapse-transition>
+                  </div>
+                </el-form>
+
+                <p v-if="completionError" class="setup-error" role="alert">{{ completionError }}</p>
+                <div class="setup-actions">
+                  <el-button v-if="activeStep > 0" :disabled="busy" @click="previousStep">
+                    <el-icon><ArrowLeft /></el-icon>
+                    <span>{{ t('setup.back') }}</span>
+                  </el-button>
+                  <span v-else class="setup-actions-spacer" />
+                  <div class="setup-actions-right">
+                    <el-button v-if="activeStep === 2 && modelsError" text :disabled="busy" @click="manualModel">
+                      {{ t('setup.manual_model') }}
+                    </el-button>
+                    <el-button
+                      class="setup-next-button"
+                      type="primary"
+                      :loading="busy || (activeStep === 3 && !manualParameters && metadataLoading)"
+                      :disabled="busy || (activeStep === 3 && !manualParameters && !metadataReady && !metadataError)"
+                      @click="nextStep"
+                    >
+                      {{ nextLabel }}
+                      <el-icon v-if="metadataRetryNeeded"><Refresh /></el-icon>
+                      <el-icon v-else><ArrowRight /></el-icon>
+                    </el-button>
                   </div>
                 </div>
-              </Transition>
+              </div>
             </div>
-          </template>
-        </div>
-      </section>
+          </div>
+        </section>
 
-      <section
-        v-else-if="setupStatus.phase === 'ready' && setupStatus.required === false && !profileGuideActive"
-        class="setup-status"
-      >
-        <el-result
-          icon="success"
-          :title="t('setup.status_completed_title')"
-          :sub-title="t('setup.status_completed_description')"
-        >
-          <template #extra>
-            <el-button type="primary" @click="continueFromCompleted">
-              <span>{{ t('setup.continue') }}</span>
-              <el-icon><ArrowRight /></el-icon>
-            </el-button>
-          </template>
-        </el-result>
-      </section>
+        <section v-else-if="setupStatus.phase === 'ready' && setupStatus.required === false" class="setup-status">
+          <el-result icon="success" :title="t('setup.status_completed_title')" :sub-title="t('setup.status_completed_description')">
+            <template #extra>
+              <el-button type="primary" @click="continueFromCompleted">
+                <span>{{ t('setup.continue') }}</span>
+                <el-icon><ArrowRight /></el-icon>
+              </el-button>
+            </template>
+          </el-result>
+        </section>
 
-      <section v-else class="setup-status">
-        <el-icon class="is-loading"><Loading /></el-icon>
-        <span>{{ t('setup.status_checking') }}</span>
-       </section>
-      </main>
-
-    <ModelTestResultDialog
-      v-model:visible="modelTestResultDialogVisible"
-      :results="modelTestResults"
-      :active-id="activeModelTestResultId"
-      @update:active-id="activeModelTestResultId = $event"
-    />
-
-    <el-dialog
-      v-model="chatTestDialogVisible"
-      :title="t('channels.chat_test_config_title')"
-      width="520px"
-      append-to-body
-      :close-on-click-modal="true"
-      @closed="resetChatTestDialogState"
-    >
-      <el-form :model="chatTestForm" label-position="top" class="chat-test-form">
-        <el-form-item :label="t('channels.chat_test_mode')">
-          <el-radio-group v-model="chatTestForm.testMode">
-            <el-radio label="non_stream">{{ t('channels.chat_test_non_stream') }}</el-radio>
-            <el-radio label="stream">{{ t('channels.chat_test_stream') }}</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item :label="t('channels.chat_test_prompt')" :error="chatTestPromptError">
-          <el-input
-            v-model="chatTestForm.prompt"
-            type="textarea"
-            :rows="5"
-            :placeholder="t('channels.chat_test_prompt_placeholder')"
-            @input="chatTestPromptError = ''"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="chatTestDialogVisible = false">{{ t('channels.cancel') }}</el-button>
-        <el-button type="primary" @click="confirmChatTest">{{ t('channels.chat_test_start') }}</el-button>
-      </template>
-    </el-dialog>
+        <section v-else class="setup-status">
+          <el-icon class="is-loading"><Loading /></el-icon>
+          <span>{{ t('setup.status_checking') }}</span>
+        </section>
+      </div>
+    </main>
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ElMessage } from 'element-plus'
-import { ArrowLeft, ArrowRight, Check, Loading, Plus, Refresh, Setting } from '@element-plus/icons-vue'
-import { openRouterApi, profileApi, promptApi, setupApi } from '@/api'
+import { ArrowDown, ArrowLeft, ArrowRight, ChatLineSquare, Check, Connection, Edit, InfoFilled, Key, Loading, Lock, QuestionFilled, Refresh, Setting, User } from '@element-plus/icons-vue'
+import { openRouterApi, setupApi } from '@/api'
 import LanguageSwitcher from '@/components/LanguageSwitcher.vue'
-import ChannelModelEntry from '@/components/ChannelModelEntry.vue'
-import ModelTestResultDialog from '@/components/ModelTestResultDialog.vue'
-import SetupProfileGuide from '@/components/SetupProfileGuide.vue'
-import { defaultModelEntry } from '@/constants'
-import {
-  buildSetupRequest,
-  cloneSetupProfileConfigs,
-  readSetupTokenData,
-  readSetupProfileGuideData,
-} from '@/utils/setupForm'
 import { useSetupChannelConfiguration } from '@/composables/setup/useSetupChannelConfiguration.js'
-import {
-  HOME_PATH,
-  LOGIN_PATH,
-  normalizeSetupError,
-  refreshSetupStatus,
-  setupStatusState,
-} from '@/router/setupGuard'
+import { SETUP_PROTOCOLS, getModelProtocolLabel } from '@/utils/channelModelMetadata'
+import { SETUP_SERVICES, buildSetupRequest, createSetupModel, readSetupTokenData } from '@/utils/setupForm'
+import { HOME_PATH, LOGIN_PATH, normalizeSetupError, refreshSetupStatus, setupStatusState } from '@/router/setupGuard'
+import logoImage from '../../../logo.jpg'
+
+const progressSteps = [
+  { titleKey: 'setup.step_admin' },
+  { titleKey: 'setup.step_service' },
+  { titleKey: 'setup.step_connection' },
+  { titleKey: 'setup.step_model' },
+  { titleKey: 'setup.step_chat' },
+]
 
 const router = useRouter()
 const { t } = useI18n()
-
 const activeStep = ref(0)
-const stepTransitionName = ref('step-forward')
 const submitting = ref(false)
-const completionError = ref(null)
-const invalidTokenResponse = ref(false)
+const completionError = ref('')
+const modelSelectionExpanded = ref(false)
+const manualParametersExpanded = ref(false)
+const manualParametersToggleRef = ref(null)
+const disclosureExpanded = reactive({
+  keyHelp: false,
+  connectionOptions: false,
+  modelsError: false,
+  optionalParameters: false,
+  metadataError: false,
+  connectionError: false,
+})
 const setupStatus = ref(setupStatusState.getSnapshot())
-const profileGuideActive = ref(false)
-const profileGuideStarted = ref(false)
-const profileGuideStep = ref(0)
-const profileGuideTransitionName = ref('step-forward')
-const profileGuideLoading = ref(false)
-const profileGuideReady = ref(false)
-const profileGuideError = ref(null)
-const profileGuideSaving = ref(false)
-const profileGuideCommittedConfigs = ref(null)
-const profileGuideCommittedPromptContent = ref(null)
-const profileGuideRef = ref()
-
-const profileGuideResource = reactive({
-  profile_id: null,
-  channel_id: null,
-  channel_name: '',
-  model_ids: [],
-})
-
-const profileGuideForm = reactive({
-  configs: null,
-  prompt: null,
-})
-
-const profileGuideToolOptions = ref([])
 
 const form = reactive({
-  admin: {
-    username: 'admin',
-    password: '',
-    password_confirm: '',
-  },
+  admin: { username: 'admin', password: '', password_confirm: '' },
   channel: {
-    name: 'default',
-    base_url: '',
+    name: SETUP_SERVICES[0].name,
+    base_url: SETUP_SERVICES[0].base_url,
     api_key: '',
     http_proxy: '',
-    model_ids: [defaultModelEntry()],
+    model_ids: [createSetupModel(SETUP_SERVICES[0])],
   },
-  profile: {
-    name: 'default',
-  },
+  profile: { name: 'default' },
 })
 
 const {
-  adminFormRef,
-  channelFormRef,
-  adminRules,
-  channelRules,
-  SETUP_PROTOCOLS,
-  customHeadersPlaceholder,
-  proxyError,
-  modelEntryStates,
-  detectedModels,
-  selectedDetectedModels,
-  detectingModels,
-  detectingMetadataEntry,
-  modelTestResultDialogVisible,
-  activeModelTestResultId,
-  chatTestDialogVisible,
-  chatTestPromptError,
-  chatTestForm,
-  modelTestResults,
-  getModelEntryState,
-  clearChannelTest,
-  invalidateChannelTests,
-  openModelTestResult,
-  resetChatTestDialogState,
-  handleDetectedModelChange,
-  addModelEntry,
-  removeModelEntry,
-  detectModelList,
-  detectModelMetadata,
-  openChatTestDialog,
-  confirmChatTest,
-  handleModelIdInput,
-  handleProtocolChange,
-  handleAdvancedSettingsInput,
-  fillCustomHeadersTemplate,
-  validateStep,
-  testChatModel,
-} = useSetupChannelConfiguration({ form, t, setupApi, openRouterApi, message: ElMessage })
+  adminFormRef, channelFormRef, modelFormRef,
+  adminRules, channelRules, modelRules,
+  services, serviceId, service, isCustomService,
+  selectedModel, modelOptions, isRecommendedModel, manualParameters, manualReasoningEffort, reasoningEffortOptions,
+  detectingModels, modelsError, modelsErrorDetail,
+  metadataLoading, metadataReady, metadataError, metadataErrorDetail, retryModelMetadata,
+  connectionTesting, connectionError, connectionErrorDetail,
+  selectService, detectModelList, testConnection, validateStep, cancelPendingRequests, setManualParameters,
+} = useSetupChannelConfiguration({ form, t, openRouterApi, setupApi })
+
+const busy = computed(() => submitting.value || detectingModels.value || connectionTesting.value)
+const metadataRetryNeeded = computed(() => activeStep.value === 3 && !manualParameters.value && Boolean(metadataError.value))
+
+watch(manualParameters, value => {
+  manualParametersExpanded.value = value
+}, { flush: 'sync' })
+
+const serviceDisplayName = computed(() => {
+  if (isCustomService.value) return t('setup.service_custom')
+  return service.value.name
+})
+
+const stepTitle = computed(() => {
+  if (activeStep.value === 0) return t('setup.admin_title')
+  if (activeStep.value === 1) return t('setup.service_title')
+  if (activeStep.value === 2) return t('setup.connection_title', { service: serviceDisplayName.value })
+  return t('setup.model_title')
+})
+
+const nextLabel = computed(() => {
+  if (activeStep.value < 2) return t('setup.next')
+  if (activeStep.value === 2 && detectingModels.value) return t('setup.models_loading')
+  if (activeStep.value === 2) return t('setup.fetch_models')
+  if (activeStep.value === 3 && !manualParameters.value && metadataLoading.value) return t('setup.metadata_loading')
+  if (metadataRetryNeeded.value) return t('setup.metadata_retry')
+  if (connectionTesting.value) return t('setup.connection_testing')
+  return t('setup.connect_and_start')
+})
 
 const statusErrorMessage = computed(() => {
   const error = setupStatus.value.error
-  if (
-    error?.code !== null &&
-    error?.code !== undefined &&
-    typeof error.message === 'string' &&
-    error.message.length > 0
-  ) {
-    return error.message
-  }
+  if (error?.message) return error.message
   return t('setup.status_error_description')
 })
 
-const completionErrorMessage = computed(() => {
-  if (invalidTokenResponse.value) {
-    return t('setup.invalid_token_response')
-  }
-
-  const error = completionError.value
-  if (error?.code !== null && error?.code !== undefined && typeof error.message === 'string' && error.message) {
-    return error.message
-  }
-  return t('setup.complete_failed')
-})
-
-const profileGuideAuditModelOptions = computed(() => {
-  const { channel_id, channel_name, model_ids } = profileGuideResource
-  if (channel_id === null || channel_id === undefined || !channel_name || !Array.isArray(model_ids)) return []
-
-  return model_ids.filter(Boolean).map(model_id => ({
-    key: `${channel_id}::${model_id}`,
-    label: `${channel_name} / ${model_id}`,
-    channel_id,
-    model_id,
-  }))
-})
-
 let unsubscribeSetupStatus
+
+function handleServiceChange(id) {
+  if (busy.value) return
+  selectService(id)
+  modelSelectionExpanded.value = false
+}
+
+function handleChannelValidation(prop, valid) {
+  if (!valid && ['http_proxy', 'model_ids.0.protocol'].includes(prop)) disclosureExpanded.connectionOptions = true
+}
+
+function toggleManualParameters() {
+  if (busy.value) return
+  manualParametersExpanded.value = !manualParametersExpanded.value
+  if (manualParametersExpanded.value) setManualParameters(true)
+}
+
+async function useAutomaticParameters() {
+  if (busy.value) return
+  setManualParameters(false)
+  await nextTick()
+  manualParametersToggleRef.value?.$el?.focus()
+}
 
 function continueFromCompleted() {
   router.replace(localStorage.getItem('token') ? HOME_PATH : LOGIN_PATH)
@@ -555,243 +639,76 @@ async function refreshStatus() {
       statusRequest: () => setupApi.status(),
       state: setupStatusState,
     })
-
-    if (!required) {
-      continueFromCompleted()
-    }
+    if (!required) continueFromCompleted()
   } catch {
     // The shared setup state provides the retryable error view.
   }
 }
 
-async function nextStep() {
-  if (activeStep.value === 0 && await validateStep(0)) {
-    stepTransitionName.value = 'step-forward'
-    activeStep.value = 1
-    return
-  }
-
-  if (activeStep.value === 1 && await validateStep(1)) {
-    await completeSetup()
-  }
-}
-
 function previousStep() {
-  stepTransitionName.value = 'step-backward'
+  if (busy.value || activeStep.value <= 0) return
   activeStep.value -= 1
+  completionError.value = ''
 }
 
-async function completeSetup() {
-  for (let index = 0; index < 2; index += 1) {
-    if (!await validateStep(index)) {
-      activeStep.value = index
-      return
-    }
-  }
-
+async function manualModel() {
+  if (busy.value) return
   submitting.value = true
-  completionError.value = null
-  invalidTokenResponse.value = false
-
+  completionError.value = ''
   try {
-    const request = buildSetupRequest(form)
-    const response = await setupApi.complete(request)
-    const tokenData = readSetupTokenData(response)
-    const { access_token, token_type, profile_id, channel_id } = tokenData || {}
-
-    if (
-      !tokenData ||
-      typeof access_token !== 'string' ||
-      !access_token ||
-      typeof token_type !== 'string' ||
-      !token_type ||
-      !Number.isInteger(profile_id) ||
-      profile_id <= 0 ||
-      !Number.isInteger(channel_id) ||
-      channel_id <= 0
-    ) {
-      completionError.value = { code: null, message: '' }
-      invalidTokenResponse.value = true
-      ElMessage.error(t('setup.invalid_token_response'))
-      return
-    }
-
-    localStorage.setItem('token', access_token)
-    profileGuideResource.profile_id = profile_id
-    profileGuideResource.channel_id = channel_id
-    profileGuideResource.channel_name = request.channel.name
-    profileGuideResource.model_ids = request.channel.model_ids.map(model => model.model_id)
-    profileGuideActive.value = true
-    setupStatusState.setReady(false)
-    invalidateChannelTests()
-    form.admin.password = ''
-    form.admin.password_confirm = ''
-    form.channel.api_key = ''
-    activeStep.value = 2
-    ElMessage.success(t('setup.complete_success'))
-  } catch (error) {
-    completionError.value = normalizeSetupError(error)
-    ElMessage.error(completionErrorMessage.value)
+    if (!await validateStep(2)) return
+    modelSelectionExpanded.value = true
+    activeStep.value = 3
   } finally {
     submitting.value = false
   }
 }
 
-function startProfileGuide() {
-  if (!profileGuideActive.value || profileGuideStarted.value) return
+async function _completeSetup() {
+  for (const step of [0, 2, 3]) {
+    const valid = await validateStep(step)
+    if (!valid && step === 3 && manualParameters.value) manualParametersExpanded.value = true
+    if (!valid) {
+      activeStep.value = step
+      return
+    }
+  }
 
-  profileGuideStarted.value = true
-  void loadProfileGuide()
+  if (!await testConnection()) return
+  const response = await setupApi.complete(buildSetupRequest(form))
+  const tokenData = readSetupTokenData(response)
+  if (!tokenData) {
+    completionError.value = t('setup.invalid_token_response')
+    return
+  }
+
+  localStorage.setItem('token', tokenData.access_token)
+  form.admin.password = ''
+  form.admin.password_confirm = ''
+  form.channel.api_key = ''
+  setupStatusState.setReady(false)
+  await router.replace({ path: HOME_PATH, query: { setup: '1' } })
 }
 
-async function loadProfileGuide() {
-  profileGuideLoading.value = true
-  profileGuideReady.value = false
-  profileGuideError.value = null
-  profileGuideForm.configs = null
-  profileGuideForm.prompt = null
-  profileGuideCommittedConfigs.value = null
-  profileGuideCommittedPromptContent.value = null
-  profileGuideToolOptions.value = []
-
+async function nextStep() {
+  if (busy.value) return
+  submitting.value = true
+  completionError.value = ''
   try {
-    const [profileResponse, promptResponse] = await Promise.all([
-      profileApi.list({ page: 1, size: 1000 }),
-      promptApi.list({ page: 1, size: 1000 }),
-    ])
-    const guideData = readSetupProfileGuideData(
-      profileResponse,
-      promptResponse,
-      profileGuideResource.profile_id,
-    )
-    if (!guideData) {
-      throw new Error(t('setup.guide_load_failed'))
+    if (activeStep.value === 0 && !await validateStep(0)) return
+    if (activeStep.value === 2 && !await detectModelList()) return
+    if (metadataRetryNeeded.value) {
+      await retryModelMetadata()
+      return
     }
-
-    profileGuideForm.configs = guideData.configs
-    profileGuideForm.prompt = guideData.prompt
-    profileGuideCommittedConfigs.value = cloneSetupProfileConfigs(guideData.configs)
-    profileGuideCommittedPromptContent.value = guideData.prompt.content
-    profileGuideToolOptions.value = guideData.toolOptions
-    profileGuideReady.value = true
+    if (activeStep.value === 3) return await _completeSetup()
+    activeStep.value += 1
   } catch (error) {
-    profileGuideError.value = error?.message || t('setup.guide_load_failed')
+    const normalized = normalizeSetupError(error)
+    completionError.value = normalized?.message || t('setup.complete_failed')
   } finally {
-    profileGuideLoading.value = false
+    submitting.value = false
   }
-}
-
-function advanceProfileGuideStep() {
-  if (profileGuideStep.value >= 2) {
-    finishProfileGuide()
-    return
-  }
-
-  profileGuideTransitionName.value = 'step-forward'
-  profileGuideStep.value += 1
-}
-
-function previousProfileGuideStep() {
-  if (profileGuideStep.value <= 0 || profileGuideSaving.value) return
-
-  restoreProfileGuideDraft()
-  profileGuideTransitionName.value = 'step-backward'
-  profileGuideStep.value -= 1
-}
-
-function restoreProfileGuideDraft() {
-  profileGuideRef.value?.discardPendingInputs()
-  const configs = cloneSetupProfileConfigs(profileGuideCommittedConfigs.value)
-  if (configs) {
-    profileGuideForm.configs = configs
-  }
-  if (profileGuideForm.prompt && typeof profileGuideCommittedPromptContent.value === 'string') {
-    profileGuideForm.prompt.content = profileGuideCommittedPromptContent.value
-  }
-}
-
-async function saveProfileGuideStep() {
-  if (!profileGuideReady.value || profileGuideSaving.value) return
-
-  profileGuideRef.value?.commitPendingInputs()
-  const prompt = profileGuideForm.prompt
-  if (
-    !prompt ||
-    !Number.isInteger(prompt.id) ||
-    prompt.id <= 0 ||
-    typeof prompt.name !== 'string' ||
-    !prompt.name.trim() ||
-    typeof prompt.content !== 'string'
-  ) {
-    ElMessage.error(t('profiles.submit_failed'))
-    return
-  }
-
-  const shouldUpdatePrompt = (
-    profileGuideStep.value === 0 &&
-    prompt.content !== profileGuideCommittedPromptContent.value
-  )
-  if (shouldUpdatePrompt && prompt.content === '') {
-    ElMessage.warning(t('setup.default_prompt_required'))
-    return
-  }
-
-  const configs = cloneSetupProfileConfigs(profileGuideForm.configs)
-  if (!configs) {
-    ElMessage.error(t('profiles.submit_failed'))
-    return
-  }
-
-  profileGuideSaving.value = true
-  try {
-    const response = await profileApi.update(profileGuideResource.profile_id, { configs })
-    const updatedConfigs = cloneSetupProfileConfigs(response?.data?.data?.configs)
-    if (!updatedConfigs) {
-      throw new Error(t('profiles.submit_failed'))
-    }
-
-    profileGuideForm.configs = updatedConfigs
-    profileGuideCommittedConfigs.value = cloneSetupProfileConfigs(updatedConfigs)
-
-    if (shouldUpdatePrompt) {
-      const promptResponse = await promptApi.update(prompt.id, { content: prompt.content })
-      const updatedPrompt = promptResponse?.data?.data
-      if (
-        !updatedPrompt ||
-        updatedPrompt.id !== prompt.id ||
-        typeof updatedPrompt.name !== 'string' ||
-        !updatedPrompt.name.trim() ||
-        typeof updatedPrompt.content !== 'string'
-      ) {
-        throw new Error(t('prompts.submit_failed'))
-      }
-
-      profileGuideForm.prompt = {
-        id: updatedPrompt.id,
-        name: updatedPrompt.name,
-        content: updatedPrompt.content,
-      }
-      profileGuideCommittedPromptContent.value = updatedPrompt.content
-    }
-
-    ElMessage.success(t('profiles.save_success'))
-    advanceProfileGuideStep()
-  } catch (error) {
-    ElMessage.error(error?.message || t('profiles.submit_failed'))
-  } finally {
-    profileGuideSaving.value = false
-  }
-}
-
-function skipProfileGuideStep() {
-  if (!profileGuideReady.value || profileGuideSaving.value) return
-  restoreProfileGuideDraft()
-  advanceProfileGuideStep()
-}
-
-function finishProfileGuide() {
-  profileGuideActive.value = false
-  router.replace(HOME_PATH)
 }
 
 onMounted(() => {
@@ -799,18 +716,13 @@ onMounted(() => {
     setupStatus.value = snapshot
   })
   setupStatus.value = setupStatusState.getSnapshot()
-
-  if (setupStatus.value.phase === 'idle') {
-    void refreshStatus()
-  }
+  if (setupStatus.value.phase === 'idle') void refreshStatus()
 })
 
 onBeforeUnmount(() => {
   unsubscribeSetupStatus?.()
   unsubscribeSetupStatus = undefined
-  invalidateChannelTests()
-  chatTestDialogVisible.value = false
-  resetChatTestDialogState()
+  cancelPendingRequests()
 })
 </script>
 
