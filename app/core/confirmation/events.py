@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.crud.audit.audit import audit_crud
 from app.core.crud.session.message import message_crud
 from app.core.message_platforms.notifier import send_session_event
+from app.core.utils.time import to_timestamp
 from app.models.audit import AuditRecordStatus
 from app.models.message import InternalMessage, MessageRole, MessageType
 
@@ -76,7 +77,7 @@ async def _get_confirmation_tool_result_events(db: AsyncSession, record) -> list
             continue
         if tool_result.role != MessageRole.TOOL or tool_call_id not in expected_tool_call_ids or tool_call_id in results_by_tool_call_id:
             continue
-        created_at = message.created_at.timestamp() if message.created_at is not None else None
+        created_at = to_timestamp(message.created_at) if message.created_at is not None else None
         results_by_tool_call_id[tool_call_id] = {
             "id": message.id,
             "db_id": message.id,

@@ -36,7 +36,7 @@ from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.dispatchers.dispatcher import ChatDispatcher
 from app.core.prompts import AUDIT_BATCH_PROMPT, AUDIT_SUMMARY_PROMPT, AUDIT_TASK_AUTHORIZATION_PROMPT
 from app.core.utils.dispatcher.save_assistant_message import save_assistant_message
-from app.core.utils.time import get_local_time
+from app.core.utils.time import get_local_time, to_timestamp
 from app.models.agent_work import AgentWorkReportTarget, AgentWorkSpec
 from app.models.audit import AuditConfirmationClaim, AuditExecutionRecord, AuditFailureType, AuditRecord, AuditRecordStatus, AuditToolConclusion, AuditToolDetail
 from app.models.channel import ModelChannel
@@ -145,7 +145,7 @@ async def test_scheduled_task_mutation_waits_for_audit_confirmation(
         id=persisted_user_message.id,
         role=MessageRole.USER,
         content=persisted_user_message.content,
-        created_at=persisted_user_message.created_at.timestamp(),
+        created_at=to_timestamp(persisted_user_message.created_at),
     )
 
     monkeypatch.setattr(ModelChannel, "get_decrypted_api_key", lambda _channel: "test-api-key")

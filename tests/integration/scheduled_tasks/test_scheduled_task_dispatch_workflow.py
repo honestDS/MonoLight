@@ -19,7 +19,7 @@ from app.core.crud.task.scheduled import scheduled_task_crud
 from app.core.dispatchers.dispatcher import ChatDispatcher
 from app.core.prompts import AUDIT_BATCH_PROMPT
 from app.core.tools.scheduled_tasks import ManageScheduledTasksExecutor
-from app.core.utils.time import get_local_time
+from app.core.utils.time import get_local_time, to_timestamp
 from app.models.agent_work import AgentWorkReportTarget, AgentWorkSpec
 from app.models.audit import AuditConfirmationClaim, AuditRecord, AuditRecordStatus, AuditToolDetail
 from app.models.channel import ModelChannel
@@ -115,7 +115,7 @@ async def test_llm_workflow_creates_lists_and_deletes_scheduled_task(
         id=persisted_user_message.id,
         role=MessageRole.USER,
         content=persisted_user_message.content,
-        created_at=persisted_user_message.created_at.timestamp(),
+        created_at=to_timestamp(persisted_user_message.created_at),
     )
 
     monkeypatch.setattr(ModelChannel, "get_decrypted_api_key", lambda _channel: "test-api-key")

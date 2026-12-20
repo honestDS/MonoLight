@@ -6,6 +6,8 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +15,8 @@ from tempfile import TemporaryDirectory
 from dotenv import load_dotenv
 
 from app.core.constants import (
+    APPLICATION_LOCK_FILENAME,
+    ERR_APPLICATION_ALREADY_RUNNING,
     ERR_NOTIFICATION_READY_REPORT_REQUIRED,
     NOTIFICATION_IO_TIMEOUT_SECONDS,
     NOTIFICATION_READY_FILE_ENV,
@@ -23,7 +27,7 @@ from app.core.i18n import t
 from app.core.notifications.client import NotificationClient
 from app.core.notifications.config import NotificationConfig, load_notification_config
 from app.core.notifications.protocol import NotificationProtocolError
-from app.core.paths import DASHBOARD_INDEX_PATH
+from app.core.paths import DASHBOARD_INDEX_PATH, DATA_DIR
 from app.core.system_secrets import initialize_system_secrets
 from app.sqlite_runtime import build_sqlite_environment
 
@@ -36,9 +40,11 @@ PROCESS_KILL_TIMEOUT_SECONDS = 2.0
 PROCESS_POLL_INTERVAL_SECONDS = 0.05
 INITIALIZE_SYSTEM_CODE = """\
 import asyncio
-from start import initialize_system
+from start import initialize_system, _application_lock
+from app.core.constants import APPLICATION_INITIALIZATION_LOCK_FILENAME
 
-asyncio.run(initialize_system())
+with _application_lock(APPLICATION_INITIALIZATION_LOCK_FILENAME):
+    asyncio.run(initialize_system())
 """
 
 
@@ -349,8 +355,7 @@ def _restore_signal_handlers(previous_handlers: dict[int, signal.Handlers]) -> N
         signal.signal(shutdown_signal, previous_handler)
 
 
-def run() -> int:
-    config = load_start_config()
+def _run_services(config: StartConfig) -> int:
     validate_dashboard_assets()
     child_environment = build_sqlite_environment(os.environ)
     run_system_initialization(child_environment)
@@ -407,6 +412,28 @@ def run() -> int:
                     ready_directory.cleanup()
             finally:
                 _restore_signal_handlers(previous_handlers)
+
+
+@contextmanager
+def _application_lock(filename: str) -> Iterator[None]:
+    from filelock import FileLock, Timeout
+
+    lock = FileLock(DATA_DIR / filename, timeout=0)
+    try:
+        lock.acquire()
+    except Timeout as exc:
+        raise RuntimeError(t(ERR_APPLICATION_ALREADY_RUNNING)) from exc
+
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def run() -> int:
+    config = load_start_config()
+    with _application_lock(APPLICATION_LOCK_FILENAME):
+        return _run_services(config)
 
 
 def main() -> None:

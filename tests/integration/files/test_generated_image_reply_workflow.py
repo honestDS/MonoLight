@@ -31,6 +31,7 @@ from app.core.paths import get_user_temp_dir
 from app.core.security import get_current_user
 from app.core.tools import get_tools_for_profile
 from app.core.utils.dispatcher.process_single_tool import process_single_tool
+from app.core.utils.time import to_timestamp
 from app.handler import register_handlers
 from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
 from app.models.channel import ModelChannel
@@ -213,7 +214,7 @@ async def _seed_conversation(factory: async_sessionmaker[AsyncSession], session_
             id=initial_message.id,
             role=MessageRole.USER,
             content=initial_message.content,
-            created_at=initial_message.created_at.timestamp(),
+            created_at=to_timestamp(initial_message.created_at),
         )
 
 

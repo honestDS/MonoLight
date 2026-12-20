@@ -445,6 +445,7 @@ class SessionReplyConsumer:
         work_item_count = 0
         stream_event_count = 0
         sequence_count = 0
+        checkpoint_count = 0
         checkpoint_message_count = 0
         private_message_count = 0
         remaining = SESSION_REPLY_CLEANUP_MAX_ITEMS_PER_RUN
@@ -460,18 +461,20 @@ class SessionReplyConsumer:
             stream_event_count += cleanup_result.stream_events
             private_message_count += cleanup_result.private_messages
             sequence_count += cleanup_result.sequences
+            checkpoint_count += cleanup_result.checkpoints
             checkpoint_message_count += cleanup_result.checkpoint_messages
             remaining -= cleanup_result.total
             if cleanup_result.total < batch_size or remaining <= 0:
                 break
             await asyncio.sleep(0)
 
-        if work_item_count + stream_event_count + private_message_count + sequence_count + checkpoint_message_count > 0:
+        if work_item_count + stream_event_count + private_message_count + sequence_count + checkpoint_count + checkpoint_message_count > 0:
             logger.bind(
                 work_item_count=work_item_count,
                 stream_event_count=stream_event_count,
                 private_message_count=private_message_count,
                 sequence_count=sequence_count,
+                checkpoint_count=checkpoint_count,
                 checkpoint_message_count=checkpoint_message_count,
             ).info("Session reply data cleaned")
 

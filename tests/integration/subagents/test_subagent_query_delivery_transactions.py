@@ -809,6 +809,9 @@ async def test_query_delivery_save_and_automatic_delivery_race_without_duplicate
 
                 async with runtime.factory() as db:
                     db.info[SESSION_REPLY_WORK_CLAIM_INFO_KEY] = (parent_work_id, worker_id)
+                    persisted = await reply_work_crud.get_checkpoint(db, parent_work_id)
+                    assert isinstance(persisted, dict)
+                    assert _checkpoint_query_result(persisted, case["query_call_id"]).id == case["query_result_message_id"]
                     assert await reply_work_crud.mark_terminal(
                         db,
                         work_id=parent_work_id,
@@ -836,7 +839,7 @@ async def test_query_delivery_save_and_automatic_delivery_race_without_duplicate
             persisted = await reply_work_crud.get_checkpoint(db, parent_work_id)
             session = await db.get(ChatSession, runtime.session_id)
             assert parent is not None and b_call is not None and b_result is not None and query_result is not None and session is not None
-            assert isinstance(persisted, dict)
+            assert persisted is None
             assert parent.status == SessionReplyWorkStatus.SUCCEEDED
             assert b_call.delivered is True
             assert "child_work_waits" not in parent.execution_state
@@ -845,7 +848,6 @@ async def test_query_delivery_save_and_automatic_delivery_race_without_duplicate
             assert _message_receipt_snapshot(b_result) == case["b_result_snapshot"]
             assert _context_summary_snapshot(session) == case["context_summary_snapshot"]
             assert _message_payload(query_result) == case["query_result_payload"]
-            assert _checkpoint_query_result(persisted, case["query_call_id"]).id == case["query_result_message_id"]
             b_result_rows = []
             result_rows = (
                 (

@@ -340,9 +340,7 @@ async def test_board_review_interleaving_discards_stale_tool_generation(
                 assert parent.status == SessionReplyWorkStatus.SUCCEEDED
                 assert parent.result_message_id is None
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
-                assert isinstance(checkpoint, dict)
-                assert "pending_generation" not in checkpoint
-                assert checkpoint.get("yield_to_user_pending") is not True
+                assert checkpoint is None
 
                 tool_call_rows = (
                     (

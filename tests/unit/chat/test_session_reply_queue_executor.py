@@ -36,7 +36,7 @@ from app.core.session_reply_queue import (
     executor_replies as executor_replies_module,
 )
 from app.core.utils.context_summary import ContextSummaryTriggerMode
-from app.models.message import InternalMessage, MessageRole, MessageType
+from app.models.message import InternalMessage, Message, MessageRole, MessageType
 from app.models.provider_usage import ProviderUsageType
 from app.models.session_reply_work_item import (
     SessionReplySourceType,
@@ -201,8 +201,27 @@ def frozen_context_store(monkeypatch):
     return messages_by_id
 
 
+@pytest.fixture
+def foreground_message_crud(monkeypatch):
+    message = Message(
+        id=1,
+        uid="user-1",
+        session_id="session-1",
+        profile_id=1,
+        role=MessageRole.USER,
+        type=MessageType.TEXT,
+        content="original",
+        created_at=datetime(2026, 7, 20, 0, 0, 0),
+    )
+
+    async def get_message(_db, message_id):
+        return message if message_id == message.id else None
+
+    monkeypatch.setattr(executor_replies_module.message_crud, "get", get_message)
+
+
 @pytest.mark.asyncio
-async def test_foreground_executor_resumes_persisted_checkpoint(monkeypatch, checkpoint_store):
+async def test_foreground_executor_resumes_persisted_checkpoint(monkeypatch, checkpoint_store, foreground_message_crud):
     checkpoint = {
         "messages": [
             {"role": "user", "content": "original"},
@@ -459,6 +478,7 @@ async def test_rejected_foreground_reply_uses_history_without_decision_user_inpu
     )
     captured = {}
     metadata_updates = []
+    assistant_message = InternalMessage(role=MessageRole.ASSISTANT, content="已取消", created_at=1700000000.125)
     request_metadata = {
         "type": "llm_request_metadata",
         "input_tokens": 123,
@@ -480,7 +500,7 @@ async def test_rejected_foreground_reply_uses_history_without_decision_user_inpu
     async def generate_reply(db, **kwargs):
         captured.update(kwargs)
         await kwargs["request_metadata_callback"](request_metadata)
-        return InternalMessage(role=MessageRole.ASSISTANT, content="已取消"), [InternalMessage(role=MessageRole.ASSISTANT, content="已取消")], []
+        return assistant_message, [assistant_message], []
 
     async def update_request_metadata(db, **kwargs):
         metadata_updates.append(kwargs)
@@ -497,6 +517,7 @@ async def test_rejected_foreground_reply_uses_history_without_decision_user_inpu
     response = await executor_replies_module._execute_foreground(FakeDb(), work, "worker-1")
 
     assert response["choices"][0]["message"]["content"] == "已取消"
+    assert response["choices"][0]["created_at"] == 1700000000.125
     assert response["history"][0]["role"] == MessageRole.ASSISTANT
     assert response["history"][0]["content"] == "已取消"
     expected_request_metadata = {
@@ -521,7 +542,7 @@ async def test_rejected_foreground_reply_uses_history_without_decision_user_inpu
 
 
 @pytest.mark.asyncio
-async def test_foreground_executor_checkpoint_preserves_and_clears_active_audit_binding(monkeypatch):
+async def test_foreground_executor_checkpoint_preserves_and_clears_active_audit_binding(monkeypatch, foreground_message_crud):
     active_binding = {
         "audit_record_id": 42,
         "claim_token": "claim-token",
@@ -1290,6 +1311,7 @@ async def test_confirmed_external_resume_preserves_task_scope_and_frozen_context
         attachments=None,
         environment_prompt=None,
         guidance_prompt=None,
+        created_at=datetime(2026, 7, 20, 0, 0, 0),
     )
 
     async def get_message(db, message_id):

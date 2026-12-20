@@ -151,6 +151,7 @@ async def _recover_result(db: AsyncSession, work: SessionReplyWorkItem, call: Su
         if not _valid_id(saved.id):
             _bad()
         result.id = saved.id
+        result.created_at = saved.created_at
         return result
 
     _check_row(row, work, assistant.work_id)
@@ -174,8 +175,6 @@ async def _recover_result(db: AsyncSession, work: SessionReplyWorkItem, call: Su
     restored_result = parsed_results[0]
     if checkpoint_result is not None and checkpoint_result.id == row.id and checkpoint_result.created_at is not None:
         restored_result.created_at = checkpoint_result.created_at
-    else:
-        restored_result.created_at = row.created_at.timestamp()
     return restored_result
 
 

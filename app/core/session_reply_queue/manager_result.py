@@ -13,6 +13,7 @@ from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.session import session_crud
 from app.core.exceptions import ResourceNotFoundException
 from app.core.i18n import t
+from app.core.utils.time import to_timestamp
 from app.models.message import Message, MessageRole, MessageType
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import (
@@ -111,7 +112,7 @@ class SessionReplyResult:
                             "role": "assistant",
                             "type": MessageType.BACKGROUND_TASK_RESULT.value,
                             "content": message.content,
-                            "created_at": message.created_at.timestamp() if message.created_at is not None else None,
+                            "created_at": to_timestamp(message.created_at) if message.created_at is not None else None,
                         }
                     )
                     continue
@@ -124,7 +125,7 @@ class SessionReplyResult:
                         "role": "tool",
                         "type": "tool_result",
                         "content": message.content,
-                        "created_at": message.created_at.timestamp() if message.created_at is not None else None,
+                        "created_at": to_timestamp(message.created_at) if message.created_at is not None else None,
                     }
                 )
             if rows:

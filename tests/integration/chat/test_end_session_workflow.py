@@ -32,6 +32,7 @@ from app.core.session_reply_queue import executor_metadata as executor_metadata_
 from app.core.session_reply_queue.executor_common import _result_message_dedupe_key
 from app.core.session_reply_queue.manager import session_reply_queue_manager
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.time import to_timestamp
 from app.models.channel import ModelChannel
 from app.models.message import (
     InternalMessage,
@@ -214,7 +215,7 @@ async def _seed_conversation(
             id=initial_message.id,
             role=MessageRole.USER,
             content=initial_message.content,
-            created_at=initial_message.created_at.timestamp(),
+            created_at=to_timestamp(initial_message.created_at),
         )
 
 
@@ -1398,7 +1399,7 @@ async def test_end_session_context_is_loaded_for_model_in_subsequent_turn_while_
             id=second_message.id,
             role=MessageRole.USER,
             content=second_message.content,
-            created_at=second_message.created_at.timestamp(),
+            created_at=to_timestamp(second_message.created_at),
         )
 
     result_turn2 = await _dispatch(

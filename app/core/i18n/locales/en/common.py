@@ -93,6 +93,7 @@ MESSAGES = {
     "MSG_MEMORY_CLEANUP_RETRY_SUBMITTED": "Old collection cleanup retry submitted",
     "ERR_GENERIC_ERROR": "Operation failed",
     "ERR_INTERNAL_SERVER_ERROR": "Internal server error",
+    "ERR_APPLICATION_ALREADY_RUNNING": "The application is starting or already running. Use the existing instance.",
     "ERR_DB_OPERATION_FAILED": "Database operation failed, please check config or retry",
     "ERR_SESSION_ID_REQUIRED": "session_id is required",
     "ERR_PROFILE_CHANNEL_CONFIG_INVALID": "Invalid {channel_key} configuration: {error}",

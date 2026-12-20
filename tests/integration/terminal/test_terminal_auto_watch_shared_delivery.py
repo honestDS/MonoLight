@@ -1,5 +1,6 @@
 import copy
 import json
+from datetime import timedelta, timezone
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -477,11 +478,15 @@ async def test_terminal_auto_watch_timeout_delivery_stays_independent_per_waitin
 
 
 @pytest.mark.parametrize("event", ["process_exit", "observation_error"])
+@pytest.mark.parametrize("tz_offset", [0, -5])
 @pytest.mark.asyncio
 async def test_terminal_auto_watch_shared_subscriptions_deliver_independent_results(
     terminal_auto_watch_database: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
     event: str,
+    tz_offset: int,
 ) -> None:
+    monkeypatch.setenv("LOG_TZ_OFFSET", str(tz_offset))
     observer_worker_id = f"terminal-auto-watch-shared-{event}-observer"
     content = {
         "event": event,
@@ -625,6 +630,14 @@ async def test_terminal_auto_watch_shared_subscriptions_deliver_independent_resu
             assert marker_payload["task"]["condition"] == "output_contains"
             assert marker_payload["task"]["matched"] is False
             assert marker.id is not None
+            await db.refresh(marker)
+            assert marker.created_at.tzinfo is None
+            expected_created_at = marker.created_at.replace(tzinfo=timezone(timedelta(hours=tz_offset))).timestamp()
+            event_rows = (await db.execute(select(SessionEvent).where(SessionEvent.session_id == SESSION_ID))).scalars().all()
+            event_markers = [message for event_row in event_rows if event_row.event.get("type") == "tool_results_update" for message in event_row.event["messages"] if message["id"] == marker.id]
+            assert event_markers
+            assert all(message["created_at"] == expected_created_at for message in event_markers)
+            assert parse_db_messages_to_internal([marker])[0].created_at == expected_created_at
             claimed_ids.append(claimed_work.id)
             last_work = claimed_work
             last_work_id = claimed_work.id

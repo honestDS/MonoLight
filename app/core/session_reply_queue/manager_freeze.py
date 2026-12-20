@@ -10,6 +10,7 @@ from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.i18n import t
 from app.core.utils.context_messages import merge_user_message_contents
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
+from app.core.utils.time import to_timestamp
 from app.models.message import InternalMessage, Message, MessagePart, MessageRole, MessageType, decode_message_content
 from app.models.session_reply_work_item import (
     SessionReplyWorkItem,
@@ -253,6 +254,7 @@ class SessionReplyFreeze:
         source_message_ids = tuple(dict.fromkeys(message_ids))
         combined_message = InternalMessage.from_user_input(
             id=source_message_ids[-1],
+            created_at=to_timestamp(messages[-1].created_at),
             content=content or None,
             attachments=attachments or None,
             guidance_prompt=latest_guidance_prompt,

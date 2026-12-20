@@ -795,6 +795,7 @@ async def test_sent_file_history_isolated_across_same_work_reload_and_frozen_con
         transformer = OpenAIChatCompletionsTransformer if protocol == "OPENAI" else OpenAIResponsesTransformer
         fixture_post_json = transformer._post_json
         follow_up_submission = None
+        checkpoint_send_file_call_ids = []
 
         async def wrapped_post_json(_transformer, **kwargs):
             nonlocal follow_up_submission
@@ -809,6 +810,30 @@ async def test_sent_file_history_isolated_across_same_work_reload_and_frozen_con
                 )
                 assert follow_up.status_code == 200
                 follow_up_submission = follow_up.json()["data"]
+            if len(runtime.provider_payloads) + 1 == 3:
+                async with runtime.factory() as db:
+                    checkpoint = await session_reply_work_item_crud.get_checkpoint(db, initial_work_id)
+                    assert checkpoint is not None
+                    checkpoint_messages = checkpoint["messages"]
+                    checkpoint_tool_call_ids = [tool_call.get("id") for item in checkpoint_messages if item.get("role") == MessageRole.ASSISTANT.value for tool_call in item.get("tool_calls") or []]
+                    checkpoint_tool_result_ids = [item.get("tool_call_id") for item in checkpoint_messages if item.get("role") == MessageRole.TOOL.value]
+                    checkpoint_tool_calls = []
+                    for item in checkpoint_messages:
+                        if item.get("role") != MessageRole.ASSISTANT.value:
+                            continue
+                        for tool_call in item.get("tool_calls") or []:
+                            if tool_call.get("name") != "send_file_to_user":
+                                continue
+                            checkpoint_tool_calls.append(tool_call)
+                    assert len(checkpoint_tool_calls) == 1
+                    checkpoint_tool_call_id = checkpoint_tool_calls[0].get("id")
+                    assert isinstance(checkpoint_tool_call_id, str) and checkpoint_tool_call_id
+                    checkpoint_send_file_call_ids.append(checkpoint_tool_call_id)
+                    assert checkpoint_tool_call_id in checkpoint_tool_call_ids
+                    assert checkpoint_tool_call_id in checkpoint_tool_result_ids
+                    checkpoint_assistant_contents = [item.get("content") for item in checkpoint_messages if item.get("role") == MessageRole.ASSISTANT.value and not item.get("tool_calls")]
+                    assert original_assistant_text in checkpoint_assistant_contents
+                    assert all("assistant_files" not in str(content) for content in checkpoint_assistant_contents)
             return await fixture_post_json(_transformer, **kwargs)
 
         monkeypatch.setattr(transformer, "_post_json", wrapped_post_json)
@@ -842,6 +867,7 @@ async def test_sent_file_history_isolated_across_same_work_reload_and_frozen_con
             actual_tool_call = next(item for item in runtime.provider_payloads[1]["input"] if item.get("type") == "function_call" and item.get("name") == "send_file_to_user")
             tool_call_id = actual_tool_call.get("call_id") or actual_tool_call.get("id")
         assert isinstance(tool_call_id, str) and tool_call_id
+        assert checkpoint_send_file_call_ids == [tool_call_id]
 
         reply_response = await runtime.client.get(f"/api/v1/chat/reply-works/{initial_work_id}")
         assert reply_response.status_code == 200
@@ -971,15 +997,7 @@ async def test_sent_file_history_isolated_across_same_work_reload_and_frozen_con
             assert sent_download_url not in serialized_context
 
             checkpoint = await session_reply_work_item_crud.get_checkpoint(db, initial_work_id)
-            assert checkpoint is not None
-            checkpoint_messages = checkpoint["messages"]
-            checkpoint_tool_call_ids = [tool_call.get("id") for item in checkpoint_messages if item.get("role") == MessageRole.ASSISTANT.value for tool_call in item.get("tool_calls") or []]
-            checkpoint_tool_result_ids = [item.get("tool_call_id") for item in checkpoint_messages if item.get("role") == MessageRole.TOOL.value]
-            assert tool_call_id in checkpoint_tool_call_ids
-            assert tool_call_id in checkpoint_tool_result_ids
-            checkpoint_assistant_contents = [item.get("content") for item in checkpoint_messages if item.get("role") == MessageRole.ASSISTANT.value and not item.get("tool_calls")]
-            assert original_assistant_text in checkpoint_assistant_contents
-            assert all("assistant_files" not in str(content) for content in checkpoint_assistant_contents)
+            assert checkpoint is None
 
         async with runtime.factory() as db:
             rows_after_context_views = list((await db.execute(select(Message).where(Message.session_id == runtime.session_id).order_by(Message.id))).scalars().all())

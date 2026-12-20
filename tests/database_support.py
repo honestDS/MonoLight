@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.sql.schema import Table
 from sqlmodel import SQLModel
 
+from app.models.audit import AuditRecord
+from app.models.background_task import BackgroundTask
 from app.models.session_reply_work_item import (
     SessionReplyCheckpointMessage,
     SessionReplyCheckpointMessageReference,
@@ -30,6 +32,8 @@ def _resolve_tables(tables: Iterable[Table] | None) -> tuple[tuple[str, ...], tu
     resolved = list(tables)
     if SessionReplyWorkItem.__table__ in resolved:
         for dependency in (
+            AuditRecord.__table__,
+            BackgroundTask.__table__,
             SessionReplyWorkCheckpoint.__table__,
             SessionReplyCheckpointMessage.__table__,
             SessionReplyCheckpointMessageReference.__table__,

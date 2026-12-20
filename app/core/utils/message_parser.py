@@ -5,6 +5,7 @@ from app.core.audit.visibility import obscure_audit_tool_result
 from app.core.constants import TOOL_CANCELLATION_SOURCE_MESSAGE_ID_KEY
 from app.core.prompts import EXTERNAL_RESULT_REPLY_GUIDANCE_PROMPT, SCHEDULED_TASK_TRIGGER_EXECUTION_GUIDANCE_PROMPT
 from app.core.utils.assistant_files import model_visible_message_content
+from app.core.utils.time import to_timestamp
 from app.models.message import (
     InternalMessage,
     InternalToolCall,
@@ -189,6 +190,7 @@ def _parse_background_task_result_message(msg: Message, content: str) -> list[In
     return [
         InternalMessage(
             id=msg.id,
+            created_at=to_timestamp(msg.created_at),
             role=MessageRole.USER,
             content=content,
             type=msg.type,
@@ -288,6 +290,7 @@ def parse_db_messages_to_internal(raw_messages: list[Message]) -> list[InternalM
 
             message_kwargs = {
                 "id": msg.id,
+                "created_at": to_timestamp(msg.created_at),
                 "type": m_type,
                 "content": content,
                 "reasoning_content": None if suppress_tool_result_metadata else msg.reasoning_content,

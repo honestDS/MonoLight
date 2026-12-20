@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
@@ -329,11 +329,14 @@ async def test_concurrent_writers_keep_maximum_id_and_time(activity_session_fact
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_existing_message", [False, True], ids=["empty", "existing"])
+@pytest.mark.parametrize("tz_offset", [8, 0, -5])
 async def test_http_idempotent_submission_rolls_back_persisted_message_when_enqueue_fails(
     activity_session_factory,
     monkeypatch,
     has_existing_message: bool,
+    tz_offset: int,
 ):
+    monkeypatch.setenv("LOG_TZ_OFFSET", str(tz_offset))
     profile = Profile(id=1, uid=UID, name="activity projection profile")
     async with activity_session_factory() as db:
         db.add(profile)
@@ -427,7 +430,7 @@ async def test_http_idempotent_submission_rolls_back_persisted_message_when_enqu
 
     final_activity = await _activity(activity_session_factory)
     retry_created_at = next(created_at for message_id, created_at in final_message_rows if message_id == retry_message.id)
-    assert retry_message.created_at == retry_created_at.timestamp()
+    assert retry_message.created_at == retry_created_at.replace(tzinfo=timezone(timedelta(hours=tz_offset))).timestamp()
     assert final_activity["latest_message_id"] == retry_message.id
     assert final_activity["last_message_at"] == retry_created_at
     assert final_activity["last_read_message_id"] == activity_before["last_read_message_id"]

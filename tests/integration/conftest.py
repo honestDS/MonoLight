@@ -151,6 +151,7 @@ def image_chat_runtime(
     import json
     from collections import deque
     from contextlib import asynccontextmanager
+    from functools import partial
     from types import SimpleNamespace
 
     import httpx
@@ -158,6 +159,8 @@ def image_chat_runtime(
     from PIL import Image
     from sqlalchemy import select
 
+    import app.core.audit.persistence as audit_persistence_module
+    import app.core.confirmation.service as confirmation_service_module
     import app.core.crud.channel.cursor as channel_cursor_module
     import app.core.dispatchers.dispatcher as dispatcher_module
     import app.core.session_reply_queue.consumer as consumer_module
@@ -331,6 +334,11 @@ def image_chat_runtime(
                 monkeypatch.setattr(module, "AsyncSessionLocal", factory)
 
             manager = BackgroundTaskManager()
+            monkeypatch.setattr(
+                confirmation_service_module,
+                "persist_prepared_audit_round",
+                partial(audit_persistence_module.persist_prepared_audit_round, audit_root=tmp_path / "audit"),
+            )
             monkeypatch.setattr(background_manager_module, "background_task_manager", manager)
             monkeypatch.setattr(ModelChannel, "get_decrypted_api_key", lambda _channel: "test-api-key")
             monkeypatch.setattr(ImageGenerationClient, "generate_image", fake_generate_image)

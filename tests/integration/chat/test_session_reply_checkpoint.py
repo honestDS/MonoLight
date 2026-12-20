@@ -12,11 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
 import app.providers.database as database_module
+from app.core.crud.session.message import message_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.session_reply_queue import manager_result as manager_result_module
 from app.core.session_reply_queue.manager_result import SessionReplyResult
-from app.core.utils.time import get_local_time
-from app.models.message import InternalMessage
+from app.core.utils.time import get_local_time, to_timestamp
+from app.models.message import InternalMessage, Message, MessageRole, MessageType
 from app.models.session import ChatSession
 from app.models.session_reply_work_item import (
     SessionReplyCheckpointMessage,
@@ -388,7 +389,7 @@ async def test_checkpoint_lifecycle_respects_terminal_retention_and_cleanup(chec
         recent_work = await session_reply_work_item_crud.get(db, recent_id)
         assert recent_work is not None
         assert recent_work.status == SessionReplyWorkStatus.SUCCEEDED
-        assert await session_reply_work_item_crud.get_checkpoint(db, recent_id) == recent_checkpoint
+        assert await session_reply_work_item_crud.get_checkpoint(db, recent_id) is None
         active_expectations = [
             (old_ready_id, SessionReplyWorkStatus.READY_FOR_LLM, old_ready_checkpoint),
             (old_running_id, SessionReplyWorkStatus.RUNNING, old_running_checkpoint),
@@ -407,7 +408,7 @@ async def test_checkpoint_lifecycle_respects_terminal_retention_and_cleanup(chec
         assert cleanup_result.sequences == 0
 
     async with checkpoint_database() as db:
-        assert await session_reply_work_item_crud.get_checkpoint(db, recent_id) == recent_checkpoint
+        assert await session_reply_work_item_crud.get_checkpoint(db, recent_id) is None
         for work_id, expected_status, expected_checkpoint in active_expectations:
             work = await session_reply_work_item_crud.get(db, work_id)
             assert work is not None
@@ -416,6 +417,212 @@ async def test_checkpoint_lifecycle_respects_terminal_retention_and_cleanup(chec
         for work_id in terminal_ids:
             assert await session_reply_work_item_crud.get(db, work_id) is None
             assert await session_reply_work_item_crud.get_checkpoint(db, work_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.FAILED, SessionReplyWorkStatus.CANCELLED],
+)
+async def test_terminal_releases_only_its_snapshots_and_rollback_restores_them(checkpoint_database, status) -> None:
+    worker_id = "owner-worker"
+    async with checkpoint_database() as db:
+        message = Message(
+            session_id=SESSION_ID,
+            uid=UID,
+            profile_id=1,
+            role=MessageRole.TOOL,
+            type=MessageType.TOOL_RESULT,
+            content="tool result retained in chat history",
+            reasoning_content="recorded reasoning",
+            is_processed=True,
+            created_at=datetime(2026, 1, 2, 3, 4, 5),
+        )
+        db.add(message)
+        await db.commit()
+        await db.refresh(message)
+        assert message.id is not None
+        message_id = message.id
+        message_snapshot = message.model_dump()
+        shared_message = InternalMessage(
+            id=message_id,
+            role=message.role,
+            type=message.type,
+            content=message.content,
+            reasoning_content=message.reasoning_content,
+            tool_call_id="shared-call",
+            created_at=to_timestamp(message.created_at),
+        ).model_dump()
+
+    exclusive_message = InternalMessage(
+        id=7002,
+        role=MessageRole.ASSISTANT,
+        content="running checkpoint only",
+        created_at=1793775631.0,
+    ).model_dump()
+    frozen_only_message = InternalMessage(
+        id=7003,
+        role=MessageRole.USER,
+        content="running frozen context only",
+        created_at=1793775632.0,
+    ).model_dump()
+    running_checkpoint = {
+        "messages": [shared_message, exclusive_message],
+        "turn_messages": [exclusive_message],
+        "current_turn": 2,
+        "waiting": {"kind": "none"},
+    }
+    waiting_checkpoint = {
+        "messages": [shared_message],
+        "turn_messages": [shared_message],
+        "current_turn": 1,
+        "waiting": {"kind": "external"},
+    }
+    frozen_context = [shared_message, frozen_only_message]
+    metadata = {"response": {"content": "completed", "response_id": "checkpoint-response"}, "current_turn": 2}
+    running_id = await _enqueue_work(
+        checkpoint_database,
+        dedupe_key="checkpoint-terminal-owner",
+        status=SessionReplyWorkStatus.RUNNING,
+        locked_by=worker_id,
+        execution_state=metadata,
+    )
+    async with checkpoint_database() as db:
+        frozen_ids = await session_reply_work_item_crud.save_frozen_context(db, running_id, frozen_context)
+        assert await session_reply_work_item_crud.update_claimed(
+            db,
+            work_id=running_id,
+            worker_id=worker_id,
+            values={"execution_state": {**metadata, "frozen_context_message_ids": frozen_ids}},
+            checkpoint=running_checkpoint,
+        )
+    waiting_id = await _enqueue_work(
+        checkpoint_database,
+        dedupe_key="checkpoint-terminal-waiting",
+        status=SessionReplyWorkStatus.WAITING_EXTERNAL_WORK,
+        checkpoint=waiting_checkpoint,
+    )
+
+    payload_query = select(SessionReplyCheckpointMessage.id, SessionReplyCheckpointMessage.payload).where(SessionReplyCheckpointMessage.session_id == SESSION_ID)
+    reference_query = select(
+        SessionReplyCheckpointMessageReference.work_id,
+        SessionReplyCheckpointMessageReference.kind,
+        SessionReplyCheckpointMessageReference.message_id,
+    ).where(SessionReplyCheckpointMessageReference.work_id.in_([running_id, waiting_id]))
+    async with checkpoint_database() as db:
+        running = await session_reply_work_item_crud.get(db, running_id)
+        waiting = await session_reply_work_item_crud.get(db, waiting_id)
+        checkpoint_row = await db.get(SessionReplyWorkCheckpoint, running_id)
+        assert running is not None
+        assert waiting is not None
+        assert checkpoint_row is not None
+        assert running.work_type == waiting.work_type == SessionReplyWorkType.FOREGROUND_REPLY
+        assert await session_reply_work_item_crud.get_checkpoint(db, running_id) == running_checkpoint
+        assert await session_reply_work_item_crud.get_frozen_context(db, running) == frozen_context
+        assert await session_reply_work_item_crud.get_checkpoint(db, waiting_id) == waiting_checkpoint
+        running_snapshot = running.model_dump()
+        waiting_snapshot = waiting.model_dump()
+        checkpoint_snapshot = deepcopy(checkpoint_row.checkpoint)
+        checkpoint_ids = checkpoint_snapshot["messages"]
+        assert checkpoint_ids[0] == frozen_ids[0]
+        payloads_before = dict((await db.execute(payload_query)).tuples().all())
+        assert len(payloads_before) == 3
+        assert payloads_before == {
+            frozen_ids[0]: shared_message,
+            checkpoint_ids[1]: exclusive_message,
+            frozen_ids[1]: frozen_only_message,
+        }
+        references_before = set((await db.execute(reference_query)).tuples().all())
+        waiting_references = {(waiting_id, "checkpoint", frozen_ids[0])}
+        assert references_before == waiting_references | {
+            (running_id, "checkpoint", checkpoint_ids[0]),
+            (running_id, "checkpoint", checkpoint_ids[1]),
+            (running_id, "frozen", frozen_ids[0]),
+            (running_id, "frozen", frozen_ids[1]),
+        }
+
+    async with checkpoint_database() as db:
+        assert await session_reply_work_item_crud.mark_terminal(
+            db,
+            work_id=running_id,
+            worker_id=worker_id,
+            status=status,
+            result_message_id=message_id,
+            event_sent=True,
+            commit=False,
+        )
+        assert await session_reply_work_item_crud.get_checkpoint(db, running_id) is None
+        assert set((await db.execute(reference_query)).tuples().all()) == waiting_references
+        await db.rollback()
+
+    async with checkpoint_database() as db:
+        restored = await session_reply_work_item_crud.get(db, running_id)
+        restored_waiting = await session_reply_work_item_crud.get(db, waiting_id)
+        restored_checkpoint = await db.get(SessionReplyWorkCheckpoint, running_id)
+        restored_message = await db.get(Message, message_id)
+        assert restored is not None
+        assert restored.status == SessionReplyWorkStatus.RUNNING
+        assert restored.locked_by == worker_id
+        assert restored.model_dump() == running_snapshot
+        assert restored_waiting is not None
+        assert restored_waiting.model_dump() == waiting_snapshot
+        assert restored_checkpoint is not None
+        assert restored_checkpoint.checkpoint == checkpoint_snapshot
+        assert await session_reply_work_item_crud.get_checkpoint(db, running_id) == running_checkpoint
+        assert await session_reply_work_item_crud.get_frozen_context(db, restored) == frozen_context
+        assert await session_reply_work_item_crud.get_checkpoint(db, waiting_id) == waiting_checkpoint
+        assert set((await db.execute(reference_query)).tuples().all()) == references_before
+        assert dict((await db.execute(payload_query)).tuples().all()) == payloads_before
+        assert restored_message is not None
+        assert restored_message.model_dump() == message_snapshot
+
+    async with checkpoint_database() as db:
+        assert await session_reply_work_item_crud.mark_terminal(
+            db,
+            work_id=running_id,
+            worker_id=worker_id,
+            status=status,
+            result_message_id=message_id,
+            event_sent=True,
+        )
+
+    async with checkpoint_database() as db:
+        terminal = await session_reply_work_item_crud.get(db, running_id)
+        waiting = await session_reply_work_item_crud.get(db, waiting_id)
+        assert terminal is not None
+        assert terminal.status == status
+        assert terminal.result_message_id == message_id
+        assert terminal.event_sent is True
+        assert terminal.locked_by is None
+        assert terminal.execution_state == metadata
+        assert await session_reply_work_item_crud.get_checkpoint(db, running_id) is None
+        assert await session_reply_work_item_crud.get_frozen_context(db, terminal) is None
+        assert set((await db.execute(reference_query)).tuples().all()) == waiting_references
+        assert waiting is not None
+        assert waiting.model_dump() == waiting_snapshot
+        assert await session_reply_work_item_crud.get_checkpoint(db, waiting_id) == waiting_checkpoint
+        assert dict((await db.execute(payload_query)).tuples().all()) == payloads_before
+        terminal_snapshot = terminal.model_dump()
+
+    async with checkpoint_database() as db:
+        cleanup = await session_reply_work_item_crud.cleanup_terminal_items(db, retention_limit=1000, batch_size=2)
+        assert cleanup.total <= 2
+        assert cleanup.checkpoint_messages == 2
+        assert cleanup.total == cleanup.checkpoint_messages
+
+    async with checkpoint_database() as db:
+        retained = await session_reply_work_item_crud.get(db, running_id)
+        waiting = await session_reply_work_item_crud.get(db, waiting_id)
+        assert retained is not None
+        assert retained.model_dump() == terminal_snapshot
+        assert waiting is not None
+        assert waiting.model_dump() == waiting_snapshot
+        assert await session_reply_work_item_crud.get_checkpoint(db, running_id) is None
+        assert await session_reply_work_item_crud.get_checkpoint(db, waiting_id) == waiting_checkpoint
+        assert set((await db.execute(reference_query)).tuples().all()) == waiting_references
+        assert dict((await db.execute(payload_query)).tuples().all()) == {frozen_ids[0]: shared_message}
+        history = await message_crud.get_history(db, session_id=SESSION_ID, uid=UID)
+        assert [item.model_dump() for item in history] == [message_snapshot]
 
 
 @pytest.mark.asyncio

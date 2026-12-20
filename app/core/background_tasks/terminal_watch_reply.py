@@ -19,6 +19,7 @@ from app.core.crud.task.background import background_task_crud
 from app.core.log import get_logger
 from app.core.prompts import TERMINAL_AUTO_WATCH_RESUME_INSTRUCTION_PROMPT
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.time import to_timestamp
 from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
 from app.models.message import InternalMessage, Message, MessageRole, MessageType
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
@@ -501,7 +502,7 @@ async def prepare_terminal_auto_watch_resume(
                                 "role": "assistant",
                                 "type": MessageType.BACKGROUND_TASK_RESULT.value,
                                 "content": marker.content,
-                                "created_at": marker.created_at.timestamp() if marker.created_at is not None else None,
+                                "created_at": to_timestamp(marker.created_at) if marker.created_at is not None else None,
                             }
                             for _slot, _subscription, _payload, marker in subscription_entries
                         ],

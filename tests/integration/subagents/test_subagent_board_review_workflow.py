@@ -20,6 +20,7 @@ from app.core.session_reply_queue.child_delivery import (
     resume_child_work_for_parent,
 )
 from app.core.session_reply_queue.child_recovery import reconcile_child_work
+from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.models.message import InternalMessage, InternalToolCall, Message, MessageRole, MessageType
 from app.models.session_event import SessionEvent
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
@@ -599,11 +600,27 @@ async def test_send_message_board_review_query_result_does_not_rewake_parent(
                 }
 
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, new_work_id)
-                assert isinstance(checkpoint, dict)
-                checkpoint_messages = [InternalMessage.model_validate(item) for item in checkpoint["messages"]]
-                persisted_query_calls = [tool_call for message in checkpoint_messages if message.role == MessageRole.ASSISTANT for tool_call in message.tool_calls or [] if tool_call.id == actual_query_call_id and tool_call.arguments == query_arguments]
+                assert checkpoint is None
+                history_rows = (
+                    (
+                        await db.execute(
+                            select(Message)
+                            .where(
+                                Message.session_id == runtime.session_id,
+                                Message.uid == runtime.uid,
+                                Message.profile_id == runtime.profile.id,
+                                Message.work_id.is_(None),
+                            )
+                            .order_by(Message.id)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                history_messages = parse_db_messages_to_internal(history_rows)
+                persisted_query_calls = [tool_call for message in history_messages if message.role == MessageRole.ASSISTANT for tool_call in message.tool_calls or [] if tool_call.id == actual_query_call_id and tool_call.arguments == query_arguments]
                 assert len(persisted_query_calls) == 1
-                query_messages = [message for message in checkpoint_messages if message.role == MessageRole.TOOL and message.tool_call_id == actual_query_call_id]
+                query_messages = [message for message in history_messages if message.role == MessageRole.TOOL and message.tool_call_id == actual_query_call_id]
                 assert len(query_messages) == 1
                 query_message = query_messages[0]
                 query_content = query_message.content or ""
