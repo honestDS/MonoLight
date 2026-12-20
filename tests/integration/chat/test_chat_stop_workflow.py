@@ -50,6 +50,7 @@ from app.models.session_reply_work_item import (
 )
 from app.models.session_todo import SessionTodoPlan
 from app.models.subagent import Subagent, SubagentToolCall, SubagentWork
+from app.models.system_setting import SystemSetting
 from app.models.terminal_session import TerminalControlCommand, TerminalControlCommandStatus, TerminalSession
 from app.providers.database import get_db
 from tests.database_support import clone_sqlite_schema
@@ -77,6 +78,7 @@ async def db_session(tmp_path) -> AsyncIterator[async_sessionmaker[AsyncSession]
         tables=[
             PromptLibrary.__table__,
             Profile.__table__,
+            SystemSetting.__table__,
             ChatSession.__table__,
             SessionTodoPlan.__table__,
             Message.__table__,

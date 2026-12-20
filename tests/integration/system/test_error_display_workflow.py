@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 from starlette.responses import JSONResponse, Response
@@ -23,7 +23,7 @@ from app.api.v1 import chat as chat_api
 from app.api.v1 import files as files_api
 from app.api.v1 import memories as memories_api
 from app.api.v1 import system as system_api
-from app.core.constants import ERR_FILE_NOT_FOUND
+from app.core.constants import ERR_FILE_NOT_FOUND, ERR_INTERNAL_SERVER_ERROR
 from app.core.exceptions import BaseBusinessException, LLMException
 from app.core.i18n import t
 from app.core.message_platforms.manager import MessagePlatformPollingManager
@@ -262,6 +262,10 @@ async def error_display_runtime(database_factory, monkeypatch: pytest.MonkeyPatc
         async def runtime_error_probe():
             raise RuntimeError(RAW_ERROR)
 
+        @app.get("/test-probes/http-error/{status_code}")
+        async def http_error_probe(status_code: int):
+            raise HTTPException(status_code=status_code, detail=RAW_ERROR)
+
         @app.get("/test-probes/json-error-with-cookies")
         async def json_error_with_cookies_probe():
             response = JSONResponse(
@@ -406,24 +410,24 @@ async def test_error_display_settings_cover_http_websocket_storage_and_weixin(
         business_error = await client.get("/test-probes/business-error")
         assert business_error.status_code == 409
         assert business_error.json()["code"] == 409
-        assert business_error.json()["message"] == CUSTOM_ERROR
-        assert business_error.json()["data"] is None
+        assert business_error.json()["message"] == RAW_ERROR
+        assert business_error.json()["data"] == {"provider": "private"}
 
         llm_error = await client.get("/test-probes/llm-error")
         assert llm_error.status_code == 200
         llm_message = llm_error.json()["choices"][0]["message"]
         assert llm_message["role"] == "err"
-        assert llm_message["content"] == CUSTOM_ERROR
+        assert llm_message["content"] == RAW_ERROR
 
         runtime_error = await client.get("/test-probes/runtime-error")
         assert runtime_error.status_code == 500
         assert runtime_error.json()["code"] == 500
-        assert runtime_error.json()["message"] == CUSTOM_ERROR
+        assert runtime_error.json()["message"] == t(ERR_INTERNAL_SERVER_ERROR)
         assert RAW_ERROR not in runtime_error.text
 
         cookie_error = await client.get("/test-probes/json-error-with-cookies")
         assert cookie_error.status_code == 422
-        assert cookie_error.json() == {"code": 422, "message": CUSTOM_ERROR, "data": None}
+        assert cookie_error.json() == {"code": 422, "message": RAW_ERROR, "data": {"provider": "private"}}
         assert cookie_error.headers.get_list("set-cookie") == [
             "first=one; Path=/; SameSite=lax",
             "second=two; Path=/; SameSite=lax",
@@ -545,7 +549,50 @@ async def test_error_display_settings_cover_http_websocket_storage_and_weixin(
 
 
 @pytest.mark.asyncio
-async def test_memory_settings_nested_errors_follow_global_error_display_setting(
+@pytest.mark.parametrize(
+    ("method", "path", "status_code", "code"),
+    [
+        ("GET", "/test-probes/http-error/401", 401, 401),
+        ("GET", "/test-probes/http-error/403", 403, 403),
+        ("GET", "/unregistered-route", 404, 404),
+        ("GET", "/api/v1/chat/reply-works/not-an-integer", 422, 422),
+        ("GET", "/api/v1/chat/reply-works/9999", 404, 404),
+        ("GET", "/api/v1/chat/sessions/todo?session_id=missing", 200, 404),
+        ("POST", SETTINGS_PATH, 422, 422),
+    ],
+)
+async def test_api_errors_are_unaffected_by_chat_error_display_setting(
+    error_display_runtime,
+    method: str,
+    path: str,
+    status_code: int,
+    code: int,
+) -> None:
+    transport = httpx.ASGITransport(app=error_display_runtime.app, raise_app_exceptions=False)
+    request_options: dict[str, Any] = {}
+    if method == "POST":
+        request_options["json"] = {"show_error_details": False, "custom_error_message": ""}
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        settings = await client.get(SETTINGS_PATH)
+        assert settings.status_code == 200
+        assert settings.json()["data"]["show_error_details"] is True
+        original_response = await client.request(method, path, **request_options)
+        assert original_response.status_code == status_code
+        original = original_response.json()
+        assert original["code"] == code
+
+        await _save_error_settings(client, show_error_details=False, custom_error_message=CUSTOM_ERROR)
+        hidden_response = await client.request(method, path, **request_options)
+        assert hidden_response.status_code == original_response.status_code
+        hidden = hidden_response.json()
+        assert hidden["code"] == original["code"]
+        assert hidden["message"] == original["message"]
+        assert hidden.get("data") == original.get("data")
+        assert hidden["message"] != CUSTOM_ERROR
+
+
+@pytest.mark.asyncio
+async def test_memory_settings_nested_errors_are_unaffected_by_chat_error_display_setting(
     error_display_runtime,
 ) -> None:
     runtime = error_display_runtime
@@ -577,14 +624,14 @@ async def test_memory_settings_nested_errors_follow_global_error_display_setting
         assert hidden_response.status_code == 200
         hidden = hidden_response.json()["data"]
         hidden_organization = hidden["organization"]
-        assert hidden_organization["error"] == CUSTOM_ERROR
-        assert hidden_organization["recent_job"]["error"] == CUSTOM_ERROR
-        assert hidden_organization["validation_error"] == CUSTOM_ERROR
-        assert hidden["migration"]["error"] == CUSTOM_ERROR
-        assert hidden["old_collection_cleanup"]["error"] == CUSTOM_ERROR
-        assert hidden["store"]["organization_error"] == CUSTOM_ERROR
-        assert hidden["store"]["migration_error"] == CUSTOM_ERROR
-        assert hidden["store"]["old_collection_cleanup_error"] == CUSTOM_ERROR
+        assert hidden_organization["error"] == RAW_ERROR
+        assert hidden_organization["recent_job"]["error"] == RAW_ERROR
+        assert hidden_organization["validation_error"] == original_organization["validation_error"]
+        assert hidden["migration"]["error"] == RAW_ERROR
+        assert hidden["old_collection_cleanup"]["error"] == RAW_ERROR
+        assert hidden["store"]["organization_error"] == RAW_ERROR
+        assert hidden["store"]["migration_error"] == RAW_ERROR
+        assert hidden["store"]["old_collection_cleanup_error"] == RAW_ERROR
         assert hidden["configured"] is original["configured"]
         assert hidden_organization["recent_job"]["id"] == original_organization["recent_job"]["id"]
         assert hidden_organization["recent_job"]["status"] == original_organization["recent_job"]["status"]
@@ -714,7 +761,7 @@ async def test_missing_download_preserves_machine_reason_when_error_details_are_
         assert hidden_response.status_code == 404
         assert hidden_response.json() == {
             "code": 404,
-            "message": CUSTOM_ERROR,
+            "message": t(ERR_FILE_NOT_FOUND),
             "data": {"reason": "file_unavailable"},
         }
         assert str(source) not in hidden_response.text

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Valida
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.chat_web import _response_has_background_tasks, web_chat_adapter
-from app.api.error_display import send_chat_json
+from app.api.error_display import present_chat_payload, send_chat_json
 from app.core.channel.router import select_channel
 from app.core.confirmation.lifecycle import stop_interactive_reply
 from app.core.constants import (
@@ -400,7 +400,7 @@ async def get_reply_work_status(
         ):
             response["has_background_tasks"] = True
             response["background_task_poll_interval"] = 2
-    return StandardResponse.success(data=status)
+    return StandardResponse.success(data=await present_chat_payload(db, status))
 
 
 @router.get("/sessions/activity")
@@ -618,7 +618,7 @@ async def get_session_subagent_board_detail(
         before_post_id=before_post_id,
         before_round_id=before_round_id,
     )
-    return StandardResponse.success(data=data)
+    return StandardResponse.success(data=await present_chat_payload(db, data))
 
 
 @router.post("/sessions/delete")

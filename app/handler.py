@@ -8,7 +8,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.error_display import present_http_response
 from app.core.constants import (
     ERR_DB_OPERATION_FAILED,
     ERR_FAVICON_NOT_FOUND,
@@ -17,7 +16,6 @@ from app.core.constants import (
     ERR_VALIDATION_FAILED,
 )
 from app.core.crud.system.setting import system_setting_crud
-from app.core.error_display import present_error_payload
 from app.core.exceptions import BaseBusinessException, LLMException, ServerException
 from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.i18n.locale import normalize_locale
@@ -87,11 +85,7 @@ async def global_exception_handler(request: Request, exc: Exception):
         type(exc).__name__,
     )
     server_exc = ServerException(message=ERR_INTERNAL_SERVER_ERROR, cause=str(exc))
-    content = StandardResponse.from_exception(server_exc).model_dump()
-    settings = getattr(request.state, "error_display_settings", None)
-    if settings is not None:
-        content = present_error_payload(content, settings)
-    return JSONResponse(status_code=500, content=content)
+    return JSONResponse(status_code=500, content=StandardResponse.from_exception(server_exc).model_dump())
 
 
 async def locale_middleware(request: Request, call_next):
@@ -100,10 +94,8 @@ async def locale_middleware(request: Request, call_next):
     try:
         async with AsyncSessionLocal() as db:
             settings = await system_setting_crud.get_runtime_settings(db)
-            request.state.error_display_settings = settings
             log_locale_token = set_system_log_locale(settings.log_locale)
-        response = await call_next(request)
-        return await present_http_response(response, settings, path=request.url.path)
+        return await call_next(request)
     finally:
         if log_locale_token is not None:
             reset_system_log_locale(log_locale_token)

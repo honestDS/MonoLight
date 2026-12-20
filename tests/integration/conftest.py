@@ -16,6 +16,7 @@ from app.core.constants import (
     SETUP_STATUS_KEY,
     SETUP_STATUS_PENDING,
 )
+from app.core.system_secrets import initialize_system_secrets
 from app.models.channel import ModelChannel
 from app.models.message import Message
 from app.models.profile import Profile
@@ -24,6 +25,13 @@ from app.models.session import ChatSession
 from app.models.system_setting import SystemSetting
 from app.models.user import User
 from tests.database_support import clone_sqlite_schema
+
+
+@pytest.fixture(autouse=True)
+def temporary_channel_encryption_key(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    secrets_dir = tmp_path_factory.mktemp("channel-secrets")
+    system_secrets = initialize_system_secrets(secrets_dir / "system_secrets.json", secrets_dir / "system_secrets.lock", environment={})
+    monkeypatch.setattr("app.core.crypto.get_channel_encryption_key", lambda: system_secrets.channel_encryption_key)
 
 
 @pytest.fixture
