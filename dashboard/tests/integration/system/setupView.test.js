@@ -560,11 +560,14 @@ test('blocks setup and expands manual parameters when the context window is too 
   model.max_tokens = 744
   module.toggleManualParameters()
   assert.equal(module.manualParametersExpanded.value, false)
+  module.disclosureExpanded.optionalParameters = false
+  assert.equal(module.disclosureExpanded.optionalParameters, false)
 
   await module.nextStep()
 
   assert.equal(module.activeStep.value, 3)
   assert.equal(module.manualParametersExpanded.value, true)
+  assert.equal(module.disclosureExpanded.optionalParameters, true)
   assert.equal(apiState.connectionRequests.length, 0)
   assert.equal(apiState.completionRequests.length, 0)
 

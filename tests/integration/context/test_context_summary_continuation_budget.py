@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
-from app.core.utils.context_budget import calculate_context_summary_trigger_tokens
 from app.core.utils.context_summary import reduction as context_summary_reduction
 from app.core.utils.context_summary import service as context_summary_service
 from app.core.utils.context_summary import stage as context_summary_stage
@@ -144,12 +143,6 @@ async def test_context_summary_chunks_tool_results_and_preserves_continuation(
         "context_summary_revision": 0,
         "context_content_revision": 0,
     }
-    if entry_mode == "threshold":
-        assert provider_metadata["input_tokens"] >= calculate_context_summary_trigger_tokens(
-            context_window_k=8,
-            max_tokens=512,
-            threshold_percent=90,
-        )
     async with context_summary_database() as db:
         db.add(
             ChatSession(
@@ -312,6 +305,15 @@ async def test_context_summary_chunks_tool_results_and_preserves_continuation(
         tool_call_message,
         *tool_results,
     ]
+    if entry_mode == "threshold":
+        below_threshold = await _run_checkpoint(
+            initial_messages,
+            force=False,
+            previous_metadata={**provider_metadata, "input_tokens": 6_800},
+        )
+        assert below_threshold == initial_messages
+        assert summary_prompts == []
+
     first_checkpoint = await _run_checkpoint(
         initial_messages,
         force=entry_mode == "forced",
@@ -578,7 +580,7 @@ async def test_context_summary_chunks_tool_results_and_preserves_continuation(
     )
 
     stable_prompt_count = len(summary_prompts)
-    stable_checkpoint = await _run_checkpoint(second_checkpoint, force=True)
+    stable_checkpoint = await _run_checkpoint(second_checkpoint, force=False)
     assert len(summary_prompts) == stable_prompt_count
     assert len(stable_checkpoint) == 1
     assert stable_checkpoint[0].content == second_summary_message.content

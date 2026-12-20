@@ -258,8 +258,6 @@ async def test_organization_model_config_rejects_output_budget_below_required_to
         "protocol_invalid",
         "context_missing",
         "context_non_positive",
-        "max_tokens_missing",
-        "max_tokens_non_positive",
         "model_id_whitespace",
     ],
 )
@@ -295,10 +293,6 @@ async def test_invalid_organization_model_config_is_rejected(
         model.pop("context_window_k")
     elif case == "context_non_positive":
         model["context_window_k"] = 0
-    elif case == "max_tokens_missing":
-        model.pop("max_tokens")
-    elif case == "max_tokens_non_positive":
-        model["max_tokens"] = 0
     elif case == "model_id_whitespace":
         model_id = " chat-model "
 
@@ -375,6 +369,119 @@ async def test_update_organization_settings_writes_store_and_exposes_only_public
     assert "custom_headers" not in result["model"]
     assert "reasoning_effort" not in result["model"]
     assert "reasoning_efforts" not in result["model"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "output_config",
+    [{}, {"max_tokens": None}, {"max_tokens": 0}, {"max_tokens": 0.0}],
+)
+async def test_organization_settings_accepts_unlimited_output_tokens(
+    db_session: AsyncSession,
+    output_config: dict[str, int | float | None],
+) -> None:
+    model = _chat_model()
+    model.pop("max_tokens")
+    model.update(output_config)
+    channel = await _create_channel(db_session, model_ids=[model])
+    await _create_store(db_session, uid="unlimited-output-user")
+
+    result = await update_organization_settings(
+        db_session,
+        uid="unlimited-output-user",
+        auto_organize_enabled=True,
+        organization_channel_id=channel.id,
+        organization_model_id="chat-model",
+    )
+
+    store = await memory_store_crud.get_snapshot_by_uid(db_session, uid="unlimited-output-user")
+    assert store is not None
+    assert store.auto_organize_enabled is True
+    assert store.organization_channel_id == channel.id
+    assert store.organization_model_id == "chat-model"
+    assert result["validation_error"] is None
+    assert result["model"] is not None
+    assert result["model"]["max_tokens"] == 0
+
+    config = await load_organization_model_config(db_session, uid="unlimited-output-user", snapshot_count=2)
+    assert config.max_tokens == 0
+    assert isinstance(config.max_tokens, int)
+    assert config.required_output_tokens == 2 * 256
+    assert config.to_job_snapshot()["max_tokens"] == 0
+
+
+@pytest.mark.asyncio
+async def test_zero_output_budget_still_rejects_insufficient_context_without_partial_update(
+    db_session: AsyncSession,
+) -> None:
+    channel = await _create_channel(
+        db_session,
+        model_ids=[_chat_model(context_window_k=1, max_tokens=0)],
+    )
+    uid = "small-zero-output"
+    await _create_store(db_session, uid=uid)
+    await update_organization_settings(
+        db_session,
+        uid=uid,
+        auto_organize_enabled=False,
+        organization_channel_id=channel.id,
+        organization_model_id="chat-model",
+    )
+
+    with pytest.raises(ParameterException) as load_exc_info:
+        await load_organization_model_config(
+            db_session,
+            uid=uid,
+            snapshot_count=5,
+        )
+
+    expected_error = {
+        "required_tokens": 1280,
+        "available_tokens": 744,
+    }
+    assert load_exc_info.value.message == ERR_MEMORY_ORGANIZATION_CONTEXT_EXCEEDED
+    assert load_exc_info.value.kwargs == expected_error
+    assert load_exc_info.value.data == expected_error
+
+    await update_organization_settings(
+        db_session,
+        uid=uid,
+        auto_organize_enabled=False,
+        organization_channel_id=None,
+        organization_model_id=None,
+    )
+    db_session.add_all(
+        [
+            LongTermMemoryRecord(
+                uid=uid,
+                memory_key=f"memory-{index}",
+                content="fact",
+                content_token_count=1,
+                is_active=True,
+            )
+            for index in range(5)
+        ]
+    )
+    await db_session.flush()
+
+    with pytest.raises(ParameterException) as update_exc_info:
+        await update_organization_settings(
+            db_session,
+            uid=uid,
+            auto_organize_enabled=True,
+            organization_channel_id=channel.id,
+            organization_model_id="chat-model",
+        )
+
+    assert update_exc_info.value.message == ERR_MEMORY_ORGANIZATION_CONTEXT_EXCEEDED
+    assert update_exc_info.value.kwargs == expected_error
+    assert update_exc_info.value.data == expected_error
+
+    store = await memory_store_crud.get_snapshot_by_uid(db_session, uid=uid)
+    assert store is not None
+    assert store.auto_organize_enabled is False
+    assert store.organization_channel_id is None
+    assert store.organization_model_id is None
 
 
 @pytest.mark.asyncio

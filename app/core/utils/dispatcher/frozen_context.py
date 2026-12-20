@@ -148,9 +148,12 @@ async def compact_frozen_context_messages(
     system_messages = [message for message in messages if message.role == MessageRole.SYSTEM]
     history_messages = [message for message in messages if message.role != MessageRole.SYSTEM]
     threshold_percent = cfg.other.context_summary_threshold_percent
+    reserved_output_tokens = 0
+    if force:
+        reserved_output_tokens = max_tokens
     compression_target_tokens = calculate_context_summary_trigger_tokens(
         context_window_k=context_window_k,
-        max_tokens=max_tokens,
+        max_tokens=reserved_output_tokens,
         threshold_percent=threshold_percent,
         safety_margin_tokens=safety_margin_tokens,
     )

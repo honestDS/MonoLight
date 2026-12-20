@@ -377,7 +377,6 @@ async def generate_interactive_turn(
                 "max_output_tokens": max(0, int(state.chat_params["max_tokens"])),
                 "summary_trigger_tokens": calculate_context_summary_trigger_tokens(
                     context_window_k=state.chat_params["context_window_k"],
-                    max_tokens=state.chat_params["max_tokens"],
                     threshold_percent=state.cfg.other.context_summary_threshold_percent,
                 ),
                 **({"channel_id": current_channel_id} if current_channel_id is not None else {}),

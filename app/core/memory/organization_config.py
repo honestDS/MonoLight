@@ -142,7 +142,7 @@ def build_organization_model_config_for_channel_values(
 
     selected_item: ChannelModelItem | None = None
     context_window_k: Any = None
-    max_tokens: Any = None
+    max_tokens: int = 0
     for raw_item in model_ids or []:
         if not isinstance(raw_item, dict) or raw_item.get("model_id") != normalized_model_id:
             continue
@@ -153,20 +153,30 @@ def build_organization_model_config_for_channel_values(
         if item.model_id != normalized_model_id or item.usage != ModelUsage.CHAT or item.is_enabled is not True:
             continue
         raw_context_window_k = raw_item.get("context_window_k")
-        raw_max_tokens = raw_item.get("max_tokens")
-        if not _is_positive_integer(raw_context_window_k) or not _is_positive_integer(raw_max_tokens):
+        if not _is_positive_integer(raw_context_window_k) or isinstance(raw_item.get("max_tokens"), bool):
             continue
         selected_item = item
         context_window_k = raw_context_window_k
-        max_tokens = raw_max_tokens
+        max_tokens = 0
+        if item.max_tokens is not None:
+            max_tokens = item.max_tokens
         break
 
     if selected_item is None:
         _raise_organization_config_invalid()
-    if max_tokens < required_output_tokens:
+    if max_tokens > 0 and max_tokens < required_output_tokens:
         _raise_organization_context_exceeded(required_tokens=required_output_tokens, available_tokens=max_tokens)
 
     context_window_tokens = context_window_k * CONTEXT_WINDOW_TOKENS_PER_K
+    available_output_tokens = max(
+        0,
+        context_window_tokens - MEMORY_ORGANIZE_CONTEXT_SAFETY_MARGIN_TOKENS,
+    )
+    if required_output_tokens > available_output_tokens:
+        _raise_organization_context_exceeded(
+            required_tokens=required_output_tokens,
+            available_tokens=available_output_tokens,
+        )
     if normalized_snapshot_items is not None:
         required_input_tokens = calculate_organization_required_input_tokens(normalized_snapshot_items)
         available_input_tokens = context_window_tokens - required_output_tokens - MEMORY_ORGANIZE_CONTEXT_SAFETY_MARGIN_TOKENS

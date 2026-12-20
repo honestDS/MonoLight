@@ -44,8 +44,7 @@ export function createSetupModel(service, modelId = service.model_id) {
     ...defaultModelEntry(),
     model_id: modelId,
     protocol: service.protocol,
-    context_window_k: 64,
-    max_tokens: 4096
+    context_window_k: 64
   }
 }
 

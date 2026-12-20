@@ -272,15 +272,17 @@ def test_build_organization_execution_request_uses_complete_two_message_snapshot
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["openai", "openai_responses"])
 @pytest.mark.parametrize("reasoning_effort", [None, "high", "none"])
+@pytest.mark.parametrize("max_tokens", [0, 40_000])
 async def test_call_organization_model_cleans_reasoning_effort_and_uses_dynamic_request_budget(
     monkeypatch: pytest.MonkeyPatch,
     protocol: str,
     reasoning_effort: str | None,
+    max_tokens: int,
 ) -> None:
     snapshot = _snapshot()
     model = _model_config(
         snapshot.count,
-        max_tokens=40_000,
+        max_tokens=max_tokens,
         protocol=protocol,
         reasoning_effort=reasoning_effort,
     )

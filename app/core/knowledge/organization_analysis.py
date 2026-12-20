@@ -48,10 +48,17 @@ from app.providers.llm.client import LLMClient
 __all__ = []
 
 
+def _analysis_max_output_tokens(model: KnowledgeOrganizationModelConfig) -> int:
+    limit = KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS
+    if model.max_output_tokens > 0:
+        limit = min(limit, model.max_output_tokens)
+    return limit
+
+
 async def _default_analysis_caller(model: KnowledgeOrganizationModelConfig, *, content: str) -> str:
     payload = canonical_json_dumps({"content": content})
     prompt_tokens = estimate_tokens(KNOWLEDGE_ORGANIZATION_ANALYSIS_SYSTEM_PROMPT)
-    analysis_max_output_tokens = min(model.max_output_tokens, KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS)
+    analysis_max_output_tokens = _analysis_max_output_tokens(model)
     available = model.context_window_tokens - analysis_max_output_tokens - model.safety_margin_tokens - prompt_tokens
     if estimate_tokens(payload) > available:
         raise KnowledgeOrganizationContextExceededError()
@@ -147,7 +154,7 @@ async def _execute_analysis_stage(
     analysis_caller: Callable[..., Any],
 ) -> tuple[str, KnowledgeOrganizationStage]:
     analysis_prompt_tokens = estimate_tokens(KNOWLEDGE_ORGANIZATION_ANALYSIS_SYSTEM_PROMPT)
-    analysis_max_output_tokens = min(model.max_output_tokens, KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS)
+    analysis_max_output_tokens = _analysis_max_output_tokens(model)
     max_payload_tokens = model.context_window_tokens - analysis_max_output_tokens - model.safety_margin_tokens - analysis_prompt_tokens
     if max_payload_tokens <= 0:
         raise KnowledgeOrganizationContextExceededError()

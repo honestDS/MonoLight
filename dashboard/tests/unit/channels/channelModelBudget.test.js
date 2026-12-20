@@ -7,18 +7,19 @@ import zhChannels from '../../../src/i18n/locales/zh/channels.js'
 import { applyOpenRouterModelMetadata } from '../../../src/utils/channelModelMetadata.js'
 import { defaultModelEntry } from '../../../src/constants/index.js'
 
-test('adjusts the default output limit for a one-kilotoken context', () => {
+test('keeps the default output limit for a one-kilotoken context', () => {
   const entry = defaultModelEntry()
   const result = applyOpenRouterModelMetadata(entry, { context_length: 1000 })
 
   assert.equal(entry.context_window_k, 1)
-  assert.equal(entry.max_tokens, 743)
+  assert.equal(entry.max_tokens, 0)
   assert.equal(result.fields.includes('context_window_k'), true)
-  assert.equal(result.fields.includes('max_tokens'), true)
+  assert.equal(result.fields.includes('max_tokens'), false)
 })
 
 test('prefers top-provider context length when deriving the adjusted budget', () => {
   const entry = defaultModelEntry()
+  entry.max_tokens = 20480
   const result = applyOpenRouterModelMetadata(entry, {
     context_length: 128000,
     top_provider: { context_length: 12000 }
@@ -63,11 +64,7 @@ test('preserves invalid max_tokens values during metadata budget detection', () 
     assert.equal(entry.context_window_k, 1)
     assert.equal(result.fields.includes('context_window_k'), true)
     assert.equal(result.fields.includes('max_tokens'), false)
-    if (Number.isNaN(maxTokens)) {
-      assert.equal(Object.is(entry.max_tokens, maxTokens), true)
-    } else {
-      assert.equal(entry.max_tokens, maxTokens)
-    }
+    assert.equal(entry.max_tokens, maxTokens)
   }
 })
 
@@ -76,13 +73,14 @@ test('uses the default output limit when max_tokens is missing or null', () => {
   delete entries[0].max_tokens
   entries[1].max_tokens = null
 
-  for (const entry of entries) {
+  for (const [entry, expected] of [[entries[0], undefined], [entries[1], null]]) {
     const result = applyOpenRouterModelMetadata(entry, { context_length: 1000 })
 
     assert.equal(entry.context_window_k, 1)
-    assert.equal(entry.max_tokens, 743)
-    assert.equal(result.fields.includes('max_tokens'), true)
+    assert.equal(entry.max_tokens, expected)
+    assert.equal(result.fields.includes('max_tokens'), false)
   }
+  assert.equal(Object.hasOwn(entries[0], 'max_tokens'), false)
 })
 
 test('leaves the existing context and output limit when metadata has no valid context', () => {
@@ -115,7 +113,7 @@ test('does not adjust max_tokens for non-chat entries', () => {
   const result = applyOpenRouterModelMetadata(entry, { context_length: 1000 })
 
   assert.equal(entry.context_window_k, 1)
-  assert.equal(entry.max_tokens, 20480)
+  assert.equal(entry.max_tokens, 0)
   assert.equal(result.fields.includes('context_window_k'), true)
   assert.equal(result.fields.includes('max_tokens'), false)
 })
@@ -133,6 +131,7 @@ test('adjusts a one-kilotoken budget with exactly zero remaining capacity', () =
 
 test('does not report or lower max_tokens on a repeated metadata application', () => {
   const entry = defaultModelEntry()
+  entry.max_tokens = 20480
   const model = { context_length: 1000 }
 
   const first = applyOpenRouterModelMetadata(entry, model)
@@ -145,14 +144,17 @@ test('does not report or lower max_tokens on a repeated metadata application', (
 
 test('preserves unrelated model entry settings during budget adjustment', () => {
   const entry = defaultModelEntry()
+  entry.max_tokens = 20480
   entry.model_id = 'model-to-keep'
   entry.temperature = 0.15
   entry.advanced_settings = { custom_headers: { 'x-model': 'keep' } }
   entry.reasoning_efforts = ['manual']
   entry.description = 'Existing description'
 
-  applyOpenRouterModelMetadata(entry, { context_length: 1000 })
+  const result = applyOpenRouterModelMetadata(entry, { context_length: 1000 })
 
+  assert.equal(result.fields.includes('max_tokens'), true)
+  assert.equal(entry.max_tokens, 743)
   assert.equal(entry.model_id, 'model-to-keep')
   assert.equal(entry.temperature, 0.15)
   assert.deepEqual(entry.advanced_settings, { custom_headers: { 'x-model': 'keep' } })
@@ -162,6 +164,7 @@ test('preserves unrelated model entry settings during budget adjustment', () => 
 
 test('renders the automatic budget adjustment message in Chinese and English', () => {
   const entry = defaultModelEntry()
+  entry.max_tokens = 20480
   applyOpenRouterModelMetadata(entry, { context_length: 1000 })
   const expectedByLocale = {
     zh: {
@@ -197,6 +200,35 @@ test('renders the automatic budget adjustment message in Chinese and English', (
     assert.doesNotMatch(languageText, expectedByLocale[locale].foreignText)
     assert.doesNotMatch(rendered, /\{[^{}]*\}/)
   }
+})
+
+test('renders the max_tokens hint in Chinese and English', t => {
+  const consoleError = t.mock.method(console, 'error', () => {})
+  const consoleWarn = t.mock.method(console, 'warn', () => {})
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'zh',
+    fallbackLocale: 'en',
+    messages: { zh: zhChannels, en: enChannels },
+    missingWarn: false,
+    fallbackWarn: false
+  })
+
+  const expectations = [
+    ['zh', /保持 0/, /服务商要求填写/],
+    ['en', /leave this at 0/, /provider asks for a number/]
+  ]
+  for (const [locale, zeroGuidance, providerGuidance] of expectations) {
+    i18n.global.locale.value = locale
+    const rendered = i18n.global.t('max_tokens_hint')
+
+    assert.match(rendered, zeroGuidance)
+    assert.match(rendered, providerGuidance)
+    assert.doesNotMatch(rendered, /\{[^{}]*\}/)
+  }
+
+  assert.equal(consoleError.mock.callCount(), 0)
+  assert.equal(consoleWarn.mock.callCount(), 0)
 })
 
 test('renders HTTP proxy format errors without compiler errors', t => {

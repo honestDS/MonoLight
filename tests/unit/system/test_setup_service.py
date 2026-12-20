@@ -13,7 +13,6 @@ import app.api.v1.auth as auth
 from app.core.constants import (
     CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     CONTEXT_WINDOW_TOKENS_PER_K,
-    DEFAULT_CHAT_MAX_TOKENS,
     ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
     ERR_PASSWORD_TOO_LONG_BYTES,
     ERR_USER_NOT_FOUND_OR_DISABLED,
@@ -312,36 +311,31 @@ def test_setup_schema_accepts_chat_protocols(protocol: ModelProtocol) -> None:
 
 @pytest.mark.parametrize("protocol", [ModelProtocol.OPENAI, ModelProtocol.OPENAI_RESPONSES])
 @pytest.mark.parametrize(
-    ("context_window_k", "max_tokens", "include_max_tokens"),
+    ("context_window_k", "max_tokens"),
     [
-        pytest.param(1, 20480, True, id="default-max-tokens"),
-        pytest.param(1, 744, True, id="zero-input-budget"),
-        pytest.param(1, 745, True, id="negative-input-budget"),
-        pytest.param(1, None, False, id="max-tokens-omitted"),
-        pytest.param(1, None, True, id="max-tokens-null"),
+        pytest.param(1, 20480, id="explicit-max-tokens-overflow"),
+        pytest.param(1, 744, id="zero-input-budget"),
+        pytest.param(1, 745, id="negative-input-budget"),
     ],
 )
 def test_setup_schema_rejects_chat_model_budget_overflow(
     protocol: ModelProtocol,
     context_window_k: int,
-    max_tokens: int | None,
-    include_max_tokens: bool,
+    max_tokens: int,
 ) -> None:
     payload: dict[str, object] = {
         "model_id": "chat-model",
         "protocol": protocol,
         "context_window_k": context_window_k,
+        "max_tokens": max_tokens,
     }
-    if include_max_tokens:
-        payload["max_tokens"] = max_tokens
 
     with pytest.raises(ValidationError) as exc_info:
         SetupModelInput.model_validate(payload)
 
-    effective_max_tokens = max_tokens if max_tokens is not None else DEFAULT_CHAT_MAX_TOKENS
     expected_message = t(
         ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-        max_tokens=effective_max_tokens,
+        max_tokens=max_tokens,
         context_window_k=context_window_k,
         context_window_tokens=context_window_k * CONTEXT_WINDOW_TOKENS_PER_K,
         safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
@@ -355,9 +349,9 @@ def test_setup_schema_rejects_chat_model_budget_overflow(
     [
         pytest.param(1, 743, True, id="one-token-input-budget"),
         pytest.param(1, 0, True, id="zero-max-tokens"),
-        pytest.param(64, None, False, id="max-tokens-omitted"),
-        pytest.param(64, None, True, id="max-tokens-null"),
-        pytest.param(64, 20480, True, id="explicit-default-max-tokens"),
+        pytest.param(1, None, False, id="max-tokens-omitted"),
+        pytest.param(1, None, True, id="max-tokens-null"),
+        pytest.param(64, 20480, True, id="explicit-max-tokens"),
     ],
 )
 def test_setup_schema_accepts_chat_model_budget_boundaries(

@@ -359,8 +359,6 @@ async def test_setup_complete_rejects_invalid_model_arrays_without_creating_reco
         pytest.param("flat", 1, 20480, True, 0, 20480, id="flat-context1-max20480"),
         pytest.param("flat", 1, 744, True, 0, 744, id="flat-context1-max744"),
         pytest.param("flat", 1, 745, True, 0, 745, id="flat-context1-max745"),
-        pytest.param("flat", 1, None, False, 0, 20480, id="flat-context1-max-omitted"),
-        pytest.param("flat", 1, None, True, 0, 20480, id="flat-context1-max-none"),
         pytest.param("list", 12, 20480, True, 1, 20480, id="list-context12-second-max20480"),
     ],
 )
@@ -442,6 +440,27 @@ async def test_setup_complete_rejects_model_token_budget_without_writes(
         assert _business_record_counts(after) == _business_record_counts(before)
     finally:
         reset_current_locale(locale_token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [{}, {"max_tokens": None}, {"max_tokens": 0}])
+async def test_setup_complete_accepts_unlimited_model_tokens_with_small_context(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    case: dict[str, Any],
+) -> None:
+    payload = _setup_payload()
+    payload["channel"].update({"context_window_k": 1, **case})
+
+    response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload)
+    _assert_standard_response(response, 200)
+
+    database = await _read_setup_data(setup_session_factory)
+    assert database["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_COMPLETED
+    assert _business_record_counts(database) == {"users": 1, "channels": 1, "prompts": 1, "profiles": 1}
+    model = database["channels"][0].model_ids[0]
+    assert model["context_window_k"] == 1
+    assert model.get("max_tokens") == case.get("max_tokens")
 
 
 @pytest.mark.asyncio

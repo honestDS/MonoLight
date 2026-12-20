@@ -46,7 +46,7 @@ test('creates independent default models for all setup services', () => {
       },
       {
         context_window_k: 64,
-        max_tokens: 4096,
+        max_tokens: 0,
         temperature: 0.7,
         top_p: 1
       }

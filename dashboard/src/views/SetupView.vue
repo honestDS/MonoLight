@@ -322,19 +322,6 @@
                             />
                             <p id="setup-context-window-hint" class="setup-field-hint">{{ t('setup.manual_context_hint') }}</p>
                           </el-form-item>
-                          <el-form-item :label="t('channels.max_tokens')" prop="max_tokens" for="setup-max-tokens" required>
-                            <el-input-number
-                              id="setup-max-tokens"
-                              v-model="form.channel.model_ids[0].max_tokens"
-                              controls-position="right"
-                              :min="0"
-                              :precision="0"
-                              :step="1"
-                              step-strictly
-                              aria-describedby="setup-max-tokens-hint"
-                            />
-                            <p id="setup-max-tokens-hint" class="setup-field-hint">{{ t('setup.manual_max_tokens_hint') }}</p>
-                          </el-form-item>
                         </div>
                         <div class="setup-disclosure setup-parameter-disclosure" :class="{ 'is-open': disclosureExpanded.optionalParameters }">
                           <button
@@ -354,6 +341,19 @@
                             <div id="setup-optional-parameters-content" v-show="disclosureExpanded.optionalParameters" class="setup-fold-content">
                               <div class="setup-disclosure__body">
                                 <div class="setup-form-grid setup-manual-grid">
+                                  <el-form-item :label="t('channels.max_tokens')" prop="max_tokens" for="setup-max-tokens">
+                                    <el-input-number
+                                      id="setup-max-tokens"
+                                      v-model="form.channel.model_ids[0].max_tokens"
+                                      controls-position="right"
+                                      :min="0"
+                                      :precision="0"
+                                      :step="1"
+                                      step-strictly
+                                      aria-describedby="setup-max-tokens-hint"
+                                    />
+                                    <p id="setup-max-tokens-hint" class="setup-field-hint">{{ t('channels.max_tokens_hint') }}</p>
+                                  </el-form-item>
                                   <el-form-item class="setup-field--wide" :label="t('channels.reasoning_effort')" for="setup-reasoning-effort">
                                     <el-select
                                       id="setup-reasoning-effort"
@@ -667,7 +667,10 @@ async function manualModel() {
 async function _completeSetup() {
   for (const step of [0, 2, 3]) {
     const valid = await validateStep(step)
-    if (!valid && step === 3 && manualParameters.value) manualParametersExpanded.value = true
+    if (!valid && step === 3 && manualParameters.value) {
+      manualParametersExpanded.value = true
+      disclosureExpanded.optionalParameters = true
+    }
     if (!valid) {
       activeStep.value = step
       return

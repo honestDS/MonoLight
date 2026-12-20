@@ -52,6 +52,7 @@ export default {
   reasoning_efforts_placeholder: '选择候选或输入后按回车添加',
   reasoning_efforts_hint: '仅保存可选等级；实际使用的思考等级请在配置文件中对应模型的路由规则里设置。',
   max_tokens: '最大输出 Token 数',
+  max_tokens_hint: '一般保持 0，让模型服务决定一次回复最多能写多长。服务商要求填写时，再按它的说明填；数字太小，回复可能还没写完就停了。',
   context_window_k: '上下文容量（千 Token）',
   image_understanding: '图像理解',
   audio_understanding: '音频理解',

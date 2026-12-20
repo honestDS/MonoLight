@@ -211,7 +211,6 @@ def calc_token_usage(
     context_window_k: int,
     max_tokens: int,
     safety_margin_tokens: int,
-    threshold_percent: int,
     history_tokens_override: int | None = None,
     history_message_count_override: int | None = None,
     model_id: str | None = None,
@@ -253,7 +252,6 @@ def calc_token_usage(
         protocol=protocol,
     )
     required_tokens = reserved_tokens + summary_tokens + history_tokens + current_message_tokens + tools_tokens
-    summary_trigger_tokens = max(1, input_budget * threshold_percent // 100)
     return {
         "summary_tokens": summary_tokens,
         "history_tokens": history_tokens,
@@ -264,9 +262,6 @@ def calc_token_usage(
         "input_budget": input_budget,
         "current_message_tokens": current_message_tokens,
         "required_tokens": required_tokens,
-        "summary_trigger_tokens": summary_trigger_tokens,
-        "compression_goal_tokens": summary_trigger_tokens,
         "reserved_tokens": reserved_tokens,
-        "threshold_percent": threshold_percent,
         "history_message_count": history_message_count_override if history_message_count_override is not None else len(messages),
     }

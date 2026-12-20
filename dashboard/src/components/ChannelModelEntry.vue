@@ -70,11 +70,6 @@
           </el-form-item>
         </div>
         <div class="model-entry-field">
-          <el-form-item :label="$t('channels.max_tokens')">
-            <el-input-number v-model="props.entry.max_tokens" :min="0" controls-position="right" :disabled="props.locked" @change="emit('test-config-change')" />
-          </el-form-item>
-        </div>
-        <div class="model-entry-field">
           <el-form-item :label="$t('channels.context_window_k')">
             <el-input-number v-model="props.entry.context_window_k" :min="1" controls-position="right" :disabled="props.locked" />
           </el-form-item>
@@ -188,6 +183,13 @@
             <span>{{ $t('channels.advanced_settings') }}</span>
           </div>
         </template>
+        <el-form-item v-if="props.entry.usage === 'CHAT'">
+          <template #label>
+            {{ $t('channels.max_tokens') }}
+            <HelpTooltip :content="$t('channels.max_tokens_hint')" />
+          </template>
+          <el-input-number v-model="props.entry.max_tokens" :min="0" controls-position="right" :disabled="props.locked" @change="emit('test-config-change')" />
+        </el-form-item>
         <el-form-item v-if="props.entry.usage === 'CHAT' && props.entry.protocol === 'OPENAI'">
           <template #label>
             {{ $t('channels.tool_call_placeholder') }}

@@ -1,3 +1,5 @@
+import { CONTEXT_WINDOW_TOKENS_PER_K, CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS } from '../constants/channelModel.js'
+
 export { createLatestRequestTracker } from './requestTaskManager.js'
 
 const hasValue = value => value !== undefined
@@ -224,17 +226,23 @@ export const validateOrganizationSettings = (form, selectedModel, requiredOutput
     return 'organization_model_invalid'
   }
 
+  const maxTokens = Number(selectedModel?.max_tokens ?? 0)
   if (hasChannel && (
     !Number.isInteger(Number(selectedModel.context_window_k)) ||
     Number(selectedModel.context_window_k) <= 0 ||
-    !Number.isInteger(Number(selectedModel.max_tokens)) ||
-    Number(selectedModel.max_tokens) <= 0
+    typeof selectedModel?.max_tokens === 'boolean' ||
+    !Number.isInteger(maxTokens) ||
+    maxTokens < 0
   )) {
     return 'organization_model_limits_invalid'
   }
 
-  if (hasChannel && Number(selectedModel.max_tokens) < Number(requiredOutputTokens)) {
+  if (hasChannel && maxTokens > 0 && maxTokens < Number(requiredOutputTokens)) {
     return 'organization_max_tokens_too_small'
+  }
+
+  if (hasChannel && Number(selectedModel.context_window_k) * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS < Number(requiredOutputTokens)) {
+    return 'organization_context_too_small'
   }
 
   if (form?.auto_organize_enabled && !selectedModel) return 'organization_model_required'

@@ -52,6 +52,7 @@ export default {
   reasoning_efforts_placeholder: 'Select options or type and press Enter to add',
   reasoning_efforts_hint: 'Stores selectable levels only. Set the reasoning effort used by each channel/model rule in the profile.',
   max_tokens: 'Maximum Output Tokens',
+  max_tokens_hint: 'Usually, leave this at 0 so your model service decides how long a reply can be. If your provider asks for a number, follow its instructions; a small number can cut a reply short.',
   context_window_k: 'Context Capacity (thousand tokens)',
   image_understanding: 'Image Understanding',
   audio_understanding: 'Audio Understanding',

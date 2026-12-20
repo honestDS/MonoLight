@@ -45,7 +45,10 @@ from app.core.utils.context_summary.history import (
 )
 from app.core.utils.context_summary.model_call import estimate_context_summary_prompt_tokens
 from app.core.utils.context_summary.selection import select_context_summary_model
-from app.core.utils.context_summary.snapshot import build_context_summary_snapshot
+from app.core.utils.context_summary.snapshot import (
+    build_context_summary_snapshot,
+    build_frozen_context_summary_snapshot,
+)
 from app.core.utils.context_summary.stage import (
     build_summary_work_identity,
     call_fixed_summary_model,
@@ -336,6 +339,7 @@ async def _ensure_context_summary(
             break
         if live_summary is not None:
             state = replace(state, covered_user_request=live_summary)
+    can_refine_existing_summary = force and summary_message is not None and summary_message.conversation_summary is not None and bool(summary_message.conversation_summary.content)
 
     async def combined_work_validity_checker() -> bool:
         if work_validity_checker is not None and not await work_validity_checker():
@@ -352,7 +356,6 @@ async def _ensure_context_summary(
     threshold_percent = cfg.other.context_summary_threshold_percent
     summary_trigger_tokens = calculate_context_summary_trigger_tokens(
         context_window_k=context_window_k,
-        max_tokens=max_tokens,
         threshold_percent=threshold_percent,
         safety_margin_tokens=safety_margin_tokens,
     )
@@ -377,7 +380,7 @@ async def _ensure_context_summary(
         await release_db_session(db)
         return state
 
-    if fixed_upper_message_id is not None and state.message_id is not None and fixed_upper_message_id <= state.message_id:
+    if fixed_upper_message_id is not None and state.message_id is not None and fixed_upper_message_id <= state.message_id and not can_refine_existing_summary:
         await release_db_session(db)
         return state
 
@@ -390,6 +393,7 @@ async def _ensure_context_summary(
             expected_summary_message_id=state.message_id,
             trigger_mode=trigger_mode,
             fixed_upper_message_id=fixed_upper_message_id,
+            allow_existing_summary=can_refine_existing_summary,
         )
 
     if boundary is not None and boundary.target_message_id is None:
@@ -468,6 +472,14 @@ async def _ensure_context_summary(
         protocol=protocol,
     )
     await ensure_context_summary_work_valid(combined_work_validity_checker)
+    compression_goal_tokens = summary_trigger_tokens
+    if force:
+        compression_goal_tokens = calculate_context_summary_trigger_tokens(
+            context_window_k=context_window_k,
+            max_tokens=max_tokens,
+            threshold_percent=threshold_percent,
+            safety_margin_tokens=safety_margin_tokens,
+        )
     request_usage = None
     if fixed_request_messages_for_budget is not None:
         materialized_fixed_request_messages = materialize_user_environment_prompts(fixed_request_messages_for_budget)
@@ -502,10 +514,7 @@ async def _ensure_context_summary(
             "input_budget": request_usage.budget.context_window_tokens - request_usage.budget.output_tokens - request_usage.budget.safety_margin_tokens,
             "current_message_tokens": request_usage.non_system_tokens,
             "required_tokens": request_usage.required_input_tokens,
-            "summary_trigger_tokens": request_usage.summary_trigger_tokens,
-            "compression_goal_tokens": request_usage.summary_trigger_tokens,
             "reserved_tokens": request_usage.system_tokens,
-            "threshold_percent": threshold_percent,
             "history_message_count": history_message_count,
         }
     else:
@@ -518,7 +527,6 @@ async def _ensure_context_summary(
             context_window_k=context_window_k,
             max_tokens=max_tokens,
             safety_margin_tokens=safety_margin_tokens,
-            threshold_percent=threshold_percent,
             history_tokens_override=history_tokens,
             history_message_count_override=history_message_count,
             model_id=model_id,
@@ -540,8 +548,8 @@ async def _ensure_context_summary(
         safety_margin_tokens=usage["safety_tokens"],
         input_budget=usage["input_budget"],
         threshold_percent=threshold_percent,
-        summary_trigger_tokens=usage["summary_trigger_tokens"],
-        compression_goal_tokens=usage["compression_goal_tokens"],
+        summary_trigger_tokens=summary_trigger_tokens,
+        compression_goal_tokens=compression_goal_tokens,
         required_tokens=usage["required_tokens"],
         trigger_input_tokens=normalized_confirmed_input_tokens,
         trigger_input_tokens_source="provider" if normalized_confirmed_input_tokens is not None else "unavailable",
@@ -560,8 +568,8 @@ async def _ensure_context_summary(
         check_result=check_result,
         required_tokens=usage["required_tokens"],
         trigger_input_tokens=normalized_confirmed_input_tokens,
-        summary_trigger_tokens=usage["summary_trigger_tokens"],
-        compression_goal_tokens=usage["compression_goal_tokens"],
+        summary_trigger_tokens=summary_trigger_tokens,
+        compression_goal_tokens=compression_goal_tokens,
         threshold_percent=threshold_percent,
         input_budget=usage["input_budget"],
         output_tokens=usage["output_tokens"],
@@ -585,11 +593,26 @@ async def _ensure_context_summary(
     candidate_summary = existing_model_summary
     summarized_message_count = 0
     completed_stage = None
-    if snapshot.has_persistent_history:
+    generation_snapshot = snapshot
+    generation_existing_summary = existing_model_summary
+    if can_refine_existing_summary and not snapshot.has_persistent_history:
+        generation_message = InternalMessage(
+            role=MessageRole.USER,
+            conversation_summary=summary_message.conversation_summary,
+        )
+        generation_snapshot = replace(
+            build_frozen_context_summary_snapshot(
+                [generation_message],
+                work_id=state.message_id,
+            ),
+            content_revision=state.content_revision,
+        )
+        generation_existing_summary = None
+    if generation_snapshot.has_persistent_history:
         _, lifecycle.work_dedupe_key, _ = build_summary_work_identity(
             session_id=session_id,
             uid=uid,
-            snapshot=snapshot,
+            snapshot=generation_snapshot,
             revision=state.revision,
         )
         generated = await generate_snapshot_summary_result(
@@ -598,14 +621,15 @@ async def _ensure_context_summary(
             uid=uid,
             profile=profile,
             cfg=cfg,
-            snapshot=snapshot,
-            existing_summary=existing_model_summary,
+            snapshot=generation_snapshot,
+            existing_summary=generation_existing_summary,
             existing_summary_revision=state.revision,
             safety_margin_tokens=safety_margin_tokens,
             work_validity_checker=combined_work_validity_checker,
         )
         candidate_summary = generated.content
-        summarized_message_count = generated.message_count
+        if snapshot.has_persistent_history:
+            summarized_message_count = generated.message_count
         completed_stage = generated.completed_stage
         if not candidate_summary or completed_stage is None:
             await release_db_session(db)
@@ -659,7 +683,6 @@ async def _ensure_context_summary(
             context_window_k=context_window_k,
             max_tokens=max_tokens,
             safety_margin_tokens=safety_margin_tokens,
-            threshold_percent=threshold_percent,
             model_id=model_id,
             protocol=protocol,
         )["required_tokens"]
@@ -723,7 +746,7 @@ async def _ensure_context_summary(
 
     candidate_summary = await refine_context_summary_to_fit(
         candidate_summary,
-        input_budget_tokens=summary_trigger_tokens,
+        input_budget_tokens=compression_goal_tokens,
         measure_request_tokens=measure_final_request_tokens,
         refine_summary=refine_candidate,
         model_id=model_id,

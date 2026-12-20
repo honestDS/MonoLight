@@ -320,11 +320,14 @@ def _minimum_organization_input_tokens() -> int:
 
 
 def _build_model_config(channel, item: ChannelModelItem) -> KnowledgeOrganizationModelConfig:
-    if item.context_window_k is None or item.max_tokens is None or item.max_tokens <= 0:
+    if item.context_window_k is None:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_MODEL_CONFIG_INVALID))
+    max_output_tokens = 0
+    if item.max_tokens is not None:
+        max_output_tokens = item.max_tokens
     context_window_tokens = item.context_window_k * CONTEXT_WINDOW_TOKENS_PER_K
     system_prompt_tokens = estimate_tokens(KNOWLEDGE_ORGANIZATION_SYSTEM_PROMPT)
-    available_input_tokens = context_window_tokens - item.max_tokens - KNOWLEDGE_ORGANIZATION_CONTEXT_SAFETY_MARGIN_TOKENS - system_prompt_tokens
+    available_input_tokens = context_window_tokens - max_output_tokens - KNOWLEDGE_ORGANIZATION_CONTEXT_SAFETY_MARGIN_TOKENS - system_prompt_tokens
     if available_input_tokens < _minimum_organization_input_tokens():
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_MODEL_CONFIG_INVALID))
     return KnowledgeOrganizationModelConfig(
@@ -341,7 +344,7 @@ def _build_model_config(channel, item: ChannelModelItem) -> KnowledgeOrganizatio
         reasoning_effort=item.reasoning_effort,
         timeout=MEMORY_ORGANIZE_LLM_TIMEOUT_SECONDS,
         context_window_tokens=context_window_tokens,
-        max_output_tokens=item.max_tokens,
+        max_output_tokens=max_output_tokens,
         safety_margin_tokens=KNOWLEDGE_ORGANIZATION_CONTEXT_SAFETY_MARGIN_TOKENS,
         system_prompt_tokens=system_prompt_tokens,
         channel_usage_key=channel.usage_key,
@@ -368,7 +371,7 @@ async def load_knowledge_organization_model_candidates(
             continue
         if item.usage != ModelUsage.CHAT or not is_channel_model_available(item):
             continue
-        if item.context_window_k is None or item.max_tokens is None:
+        if item.context_window_k is None:
             continue
         parsed.append(item)
     primary = next((item for item in parsed if item.model_id == store.organization_model_id), None)
