@@ -253,7 +253,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
             effective_show_error_details = normalized.show_error_details
         if "custom_error_message" in provided_fields:
             effective_custom_error_message = normalized.custom_error_message
-        if error_display_fields_provided and effective_show_error_details and not effective_custom_error_message:
+        if error_display_fields_provided and not effective_show_error_details and not effective_custom_error_message:
             raise ParameterException(code=422)
         values = {
             "log_locale": normalized.log_locale,

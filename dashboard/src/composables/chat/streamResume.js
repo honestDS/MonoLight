@@ -1,6 +1,7 @@
 import {
   findAssistantResponseReplacementIndex,
   getMessageDbId,
+  isPlainAssistantResponse,
   mergeAssistantResponse,
   mergeAssistantResponseIntoList
 } from '../../utils/assistantResponseIdentity.js'
@@ -112,6 +113,32 @@ export const applyResumedTurnEnd = (
     requestId: canonicalRequestId,
     workId: canonicalWorkId,
     dbId: getMessageDbId(canonicalMessage)
+  })
+}
+
+export const applyResponseRetraction = (messages, data, requestId = null, resolveDisplayContent) => {
+  if (data?.type !== 'response_retracted' || !hasIdentity(data.response_id)) return messages
+  if (typeof data.response_id === 'string' && !data.response_id.trim()) return messages
+  if (!Array.isArray(messages)) return messages
+
+  const identity = { role: 'assistant', response_id: data.response_id }
+  const matchesResponse = message => isPlainAssistantResponse(message)
+    && findAssistantResponseReplacementIndex([message], identity) !== -1
+  const clearedMessages = messages.map(message => {
+    if (!matchesResponse(message)) return message
+    return { ...message, content: '', files: [] }
+  })
+  const mergedMessages = applyResumedTurnEnd(
+    clearedMessages, { ...data, type: 'turn_end' }, requestId, resolveDisplayContent
+  )
+  const hasSnapshotContent = [data.content, data.refusal, data.reasoning_content]
+    .some(value => typeof value === 'string' && Boolean(value.trim()))
+  if (hasIdentity(data.message_id) || hasSnapshotContent) return mergedMessages
+
+  return mergedMessages.filter(message => {
+    if (!matchesResponse(message)) return true
+    if (message.content || message.reasoning_content) return true
+    return false
   })
 }
 

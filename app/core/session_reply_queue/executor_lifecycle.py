@@ -390,9 +390,12 @@ async def fail_session_reply_work(
             commit=False,
         )
         direct_independent_work = await _promote_independent_work_message(db, work, error_message.id)
+        response = {"content": error_message.content}
+        if direct_independent_work:
+            response["history"] = []
         identified_response = build_identified_work_response(
             work,
-            {"content": error_content, "history": []} if direct_independent_work else {"content": error_content},
+            response,
             message_id=error_message.id,
         )
         event_sent = not is_independent_work or direct_independent_work

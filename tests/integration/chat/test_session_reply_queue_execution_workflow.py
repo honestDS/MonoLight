@@ -8,10 +8,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.util import await_only
 from sqlmodel import select
 
-from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY, TERMINAL_WATCH_TOOL_NAME
+from app.core.constants import (
+    ERR_LLM_OUTPUT_LIMIT_REACHED,
+    ERR_LLM_RESPONSE_INCOMPLETE,
+    ERR_LLM_RESPONSE_REFUSED,
+    SESSION_REPLY_WORK_CLAIM_INFO_KEY,
+    TERMINAL_WATCH_TOOL_NAME,
+)
 from app.core.crud.session.message import message_crud
 from app.core.crud.session.reply_stream_event import context_summary_running_expression, session_reply_stream_event_crud
 from app.core.crud.session.reply_work_item import CRUDSessionReplyWorkItem
+from app.core.i18n import t as translate
 from app.core.prompts import PROMPT_TOOL_INTERRUPTED
 from app.core.session_reply_queue import executor_interactive as executor_interactive_module
 from app.core.session_reply_queue import executor_lifecycle as executor_lifecycle_module
@@ -30,6 +37,7 @@ from app.models.session_todo import SessionTodoPlan
 from app.models.user import User
 from app.providers.database.client import CancellationSafeAsyncSession
 from app.transformers.openai.chat_completions import OpenAIChatCompletionsTransformer
+from tests.integration.chat.test_chat_output_limit_workflow import WORKER_ID, _history, _patch_database, _seed_work, _snapshot
 from tests.integration.chat.test_session_reply_queue import db_session as _db_session
 from tests.integration.session_reply_queue_fixture import concurrent_session_factory as _concurrent_session_factory
 from tests.integration.session_reply_queue_test_support import enqueue
@@ -303,6 +311,63 @@ async def test_failed_reply_reuses_persisted_message_id_across_notification_hist
             assert stream_event["work_id"] == notification["work_id"] == work_id
             assert stream_event["request_ids"] == notification["request_ids"] == request_ids
             assert stream_event["message"] == error_message.content == user_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["http", "weixin-openclaw"])
+@pytest.mark.parametrize("error_key", [ERR_LLM_OUTPUT_LIMIT_REACHED, ERR_LLM_RESPONSE_REFUSED, ERR_LLM_RESPONSE_INCOMPLETE])
+async def test_failure_delivery_reuses_saved_error_after_interruption(database_factory, monkeypatch, source, error_key):
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        _patch_database(monkeypatch, factory)
+        monkeypatch.setattr("app.core.session.notifier.AsyncSessionLocal", factory)
+        work_id = await _seed_work(factory, source=source, stream=True, goal_mode=False)
+        send_session_event = executor_lifecycle_module.send_session_event
+
+        async def interrupt_delivery(_uid, _session_id, _event):
+            raise RuntimeError("delivery interrupted")
+
+        monkeypatch.setattr(executor_lifecycle_module, "send_session_event", interrupt_delivery)
+        with pytest.raises(RuntimeError, match="delivery interrupted"):
+            await executor_lifecycle_module.fail_session_reply_work(work_id, WORKER_ID, "worker failure", user_error=translate(error_key))
+
+        interrupted = await _snapshot(factory, work_id)
+        errors = [message for message in interrupted["messages"] if message.role == MessageRole.ERR]
+        assert len(errors) == 1
+        error = errors[0]
+        assert error.id is not None
+        assert error.content == translate(error_key)
+        assert interrupted["work"].status == SessionReplyWorkStatus.RUNNING
+        assert interrupted["work"].result_message_id is None
+        assert interrupted["notifications"] == interrupted["outbox"] == []
+
+        monkeypatch.setattr(executor_lifecycle_module, "send_session_event", send_session_event)
+        await executor_lifecycle_module.fail_session_reply_work(work_id, WORKER_ID, "worker failure", user_error=None)
+        recovered = await _snapshot(factory, work_id)
+        assert recovered["work"].status == SessionReplyWorkStatus.FAILED
+        assert recovered["work"].result_message_id == error.id
+        assert [(message.id, message.content) for message in recovered["messages"] if message.role == MessageRole.ERR] == [(error.id, error.content)]
+        notifications = recovered["notifications"]
+        if source == "weixin-openclaw":
+            assert notifications == []
+            notifications = recovered["outbox"]
+        if source == "http":
+            assert recovered["outbox"] == []
+            history = await _history(factory)
+            assert [(item["id"], item["content"]) for item in history if item["role"] == "err"] == [(error.id, error.content)]
+        assert len(notifications) == 1
+        assert notifications[0].event["type"] == "proactive_reply_error"
+        assert notifications[0].event["message_id"] == error.id
+        assert notifications[0].event["content"] == error.content
+
+        events = [event async for event in SessionReplyQueueManager().wait_for_stream(work_id)]
+        assert events[-1]["type"] == "error"
+        assert events[-1]["message"] == error.content
+
+        await executor_lifecycle_module.fail_session_reply_work(work_id, WORKER_ID, "worker failure", user_error=None)
+        repeated = await _snapshot(factory, work_id)
+        assert [message.id for message in repeated["messages"]] == [message.id for message in recovered["messages"]]
+        assert [item.id for item in repeated["notifications"]] == [item.id for item in recovered["notifications"]]
+        assert [item.id for item in repeated["outbox"]] == [item.id for item in recovered["outbox"]]
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,7 @@ logger = get_logger(__name__)
 class MessagePlatformHandler(ABC):
     platform_type: MessagePlatformType
     sources: frozenset[str]
+    supports_response_retraction: bool = False
 
     async def _dispatch_inbound_message(
         self,

@@ -62,7 +62,7 @@ export function useProfilesView() {
     audit_report_email: '',
     agent_work_max_concurrency: 4
   })
-  const customErrorMessageInvalid = computed(() => systemSettings.show_error_details && !systemSettings.custom_error_message.trim())
+  const customErrorMessageInvalid = computed(() => !systemSettings.show_error_details && !systemSettings.custom_error_message.trim())
 
   const form = reactive({
     id: null,

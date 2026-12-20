@@ -26,7 +26,10 @@ from app.core.exceptions import (
     LLMContextLengthException,
     LLMException,
     LLMModelCapabilityException,
+    LLMOutputLimitException,
     LLMRequestRejectedException,
+    LLMResponseIncompleteException,
+    LLMResponseRefusedException,
 )
 from app.core.i18n import t
 from app.core.log import channel_log_extra
@@ -49,6 +52,7 @@ from app.core.utils.dispatcher.helpers import (
     resolve_chat_params,
 )
 from app.core.utils.dispatcher.markdown_instruction import materialize_user_environment_prompts, refresh_latest_user_max_output_tokens_instruction
+from app.core.utils.dispatcher.response_outcome import build_response_error, save_unfinished_response
 from app.core.utils.dispatcher.tool_call_correction import build_virtual_tool_feedback_messages
 from app.core.utils.http_proxy import get_channel_http_proxy
 from app.core.utils.llm_request_params import build_session_cache_key
@@ -441,15 +445,6 @@ async def generate_interactive_turn(
             response_provider_metadata = getattr(response, "provider_metadata", None)
             ai_refusal = getattr(ai_msg, "refusal", None)
             ai_provider_metadata = getattr(ai_msg, "provider_metadata", None)
-            end_session_signal = (execution_phase == GOAL_EXECUTION_PHASE_RUNNING and is_end_session_signal(ai_msg)) or (execution_phase == GOAL_EXECUTION_PHASE_FINALIZING and not (is_subagent_work and state.checkpoint_state.subagent_context_exhausted) and not state.files_to_user and is_skip_reply_signal(ai_msg))
-            tool_calls_forbidden = execution_phase == GOAL_EXECUTION_PHASE_FINALIZING and bool(ai_msg.tool_calls) and not end_session_signal
-            if tool_calls_forbidden or end_session_signal:
-                stream_state.buffered_content_chunks.clear()
-                stream_state.buffered_reasoning_chunks.clear()
-            elif stream_state.defer_output_until_response and state.show_tool_calls:
-                await _flush_buffered_stream_reasoning(stream_state)
-                if state.expose_tool_call_content:
-                    await _flush_buffered_stream_content(stream_state)
             provider_token_metrics = extract_provider_token_metrics(getattr(response, "usage", None))
             provider_request_usage_metadata = build_provider_request_usage_metadata(provider_request_id, provider_token_metrics)
             state.checkpoint_state.session_total_input_tokens, state.checkpoint_state.session_total_cached_tokens = accumulate_session_cache_metrics(
@@ -469,6 +464,33 @@ async def generate_interactive_turn(
                 await state.request_metadata_callback({**state.latest_llm_request_metadata, **provider_request_usage_metadata, **build_reply_usage_snapshot(state.chat_channel_obj, response)})
             if metadata_changed and state.stream_event_callback is not None:
                 await state.stream_event_callback(dict(state.latest_llm_request_metadata))
+            response_error = build_response_error(response, max_output_tokens=state.chat_params["max_tokens"], model_id=model_id)
+            if isinstance(response_error, LLMResponseRefusedException):
+                stream_state.buffered_content_chunks.clear()
+            if response_error is not None:
+                await save_unfinished_response(
+                    state.db,
+                    session_id=state.session_id,
+                    uid=state.uid,
+                    profile_id=state.profile.id,
+                    response=response,
+                    final_message_dedupe_key=state.final_message_dedupe_key,
+                    turn=state.current_turn,
+                    response_id=response_id,
+                    created_at=attempt_started_at,
+                    stream_event_callback=state.stream_event_callback,
+                    retract_content=upstream_streaming,
+                )
+                raise response_error
+            end_session_signal = (execution_phase == GOAL_EXECUTION_PHASE_RUNNING and is_end_session_signal(ai_msg)) or (execution_phase == GOAL_EXECUTION_PHASE_FINALIZING and not (is_subagent_work and state.checkpoint_state.subagent_context_exhausted) and not state.files_to_user and is_skip_reply_signal(ai_msg))
+            tool_calls_forbidden = execution_phase == GOAL_EXECUTION_PHASE_FINALIZING and bool(ai_msg.tool_calls) and not end_session_signal
+            if tool_calls_forbidden or end_session_signal:
+                stream_state.buffered_content_chunks.clear()
+                stream_state.buffered_reasoning_chunks.clear()
+            elif stream_state.defer_output_until_response and state.show_tool_calls:
+                await _flush_buffered_stream_reasoning(stream_state)
+                if state.expose_tool_call_content:
+                    await _flush_buffered_stream_content(stream_state)
             if tool_calls_forbidden:
                 if tool_call_correction_attempts >= FINAL_REPLY_TOOL_CORRECTION_MAX_ATTEMPTS:
                     raise LLMModelCapabilityException(message=ERR_LLM_FINAL_REPLY_TOOL_CORRECTION_FAILED)
@@ -500,8 +522,7 @@ async def generate_interactive_turn(
                 )
             has_content = bool(ai_msg.content.strip()) if isinstance(ai_msg.content, str) else bool(ai_msg.content)
             has_refusal = bool(ai_refusal.strip()) if isinstance(ai_refusal, str) else False
-            legal_empty_finish_reasons = {"length", "content_filter", "refusal", "incomplete"}
-            if not ai_msg.tool_calls and not has_content and not has_refusal and not ai_msg.generated_images and response_finish_reason not in legal_empty_finish_reasons:
+            if not ai_msg.tool_calls and not has_content and not has_refusal and not ai_msg.generated_images:
                 raise LLMException(message=ERR_LLM_EMPTY_RESPONSE)
             hidden_tool_round = bool(ai_msg.tool_calls) and not state.show_tool_calls
             if not state.show_tool_calls:
@@ -544,7 +565,7 @@ async def generate_interactive_turn(
             )
         except ApiKeyException:
             raise
-        except LLMModelCapabilityException:
+        except (LLMModelCapabilityException, LLMOutputLimitException, LLMResponseRefusedException, LLMResponseIncompleteException):
             raise
         except LLMException as exc:
             if isinstance(exc, LLMRequestRejectedException) and not exc.allow_channel_fallback:

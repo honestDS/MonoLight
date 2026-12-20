@@ -665,6 +665,7 @@ export const createHarness = async (t, options = {}) => {
       processStreamError: terminalHistory.processStreamError,
       processStreamToolStart: terminalHistory.processStreamToolStart,
       applyResumedTurnEnd: streamResume.applyResumedTurnEnd,
+      applyResponseRetraction: streamResume.applyResponseRetraction,
       ...toolOutputVisibility,
       ...toolResultState
     },

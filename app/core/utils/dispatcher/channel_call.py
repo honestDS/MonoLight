@@ -14,12 +14,16 @@ from app.core.exceptions import (
     ApiKeyException,
     LLMContextLengthException,
     LLMException,
+    LLMOutputLimitException,
     LLMRequestRejectedException,
+    LLMResponseIncompleteException,
+    LLMResponseRefusedException,
 )
 from app.core.i18n import t
 from app.core.log import channel_log_extra, get_logger
 from app.core.provider_usage import ProviderUsageSource, build_reply_usage_snapshot, record_provider_response_usage
 from app.core.utils.dispatcher.helpers import resolve_chat_params
+from app.core.utils.dispatcher.response_outcome import build_response_error
 from app.core.utils.http_proxy import get_channel_http_proxy
 from app.core.utils.model_request_headers import get_model_custom_headers
 from app.core.utils.request_token_baseline import (
@@ -66,6 +70,7 @@ async def generate_chat_with_fallback(
     require_content_or_tools: bool = True,
     require_content: bool = False,
     request_metadata_callback: RequestMetadataCallback | None = None,
+    response_error_callback: Callable[[InternalResponse], Awaitable[Any]] | None = None,
     context_length_recovery_callback: ContextLengthRecoveryCallback | None = None,
 ) -> tuple[InternalResponse, ModelChannel, dict[str, Any], ChannelRule, dict[str, Any]]:
     excluded_priorities: set[int] = set()
@@ -145,12 +150,19 @@ async def generate_chat_with_fallback(
                     uid=uid,
                     session_id=session_id,
                 )
+            error = build_response_error(response, max_output_tokens=chat_params["max_tokens"], model_id=model_entry["model_id"])
+            if error is not None and response_error_callback is not None:
+                await response_error_callback(response)
+            if error is not None:
+                raise error
             if require_content and not (ai_msg.content or "").strip():
                 raise LLMException(message=ERR_LLM_EMPTY_RESPONSE)
             if require_content_or_tools and not ai_msg.tool_calls and not ai_msg.generated_images and not (ai_msg.content or "").strip():
                 raise LLMException(message=ERR_LLM_EMPTY_RESPONSE)
             return response, chat_channel_obj, model_entry, channel_rule, chat_params
         except ApiKeyException:
+            raise
+        except (LLMOutputLimitException, LLMResponseRefusedException, LLMResponseIncompleteException):
             raise
         except LLMException as exc:
             if isinstance(exc, LLMRequestRejectedException) and not exc.allow_channel_fallback:

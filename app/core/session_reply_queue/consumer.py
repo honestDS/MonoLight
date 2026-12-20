@@ -26,7 +26,15 @@ from app.core.crud.session.reply_stream_event import session_reply_stream_event_
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.subagent import subagent_crud
 from app.core.crud.system.setting import system_setting_crud
-from app.core.exceptions import BaseBusinessException, LLMContextLengthException, LLMRequestRejectedException, ParameterException
+from app.core.exceptions import (
+    BaseBusinessException,
+    LLMContextLengthException,
+    LLMOutputLimitException,
+    LLMRequestRejectedException,
+    LLMResponseIncompleteException,
+    LLMResponseRefusedException,
+    ParameterException,
+)
 from app.core.i18n import t
 from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.log import agent_log_context, get_logger
@@ -357,7 +365,7 @@ class SessionReplyConsumer:
                 raise
             except Exception as exc:
                 error = format_exception_message(exc)
-                logger.bind(work_id=work_id, worker_id=worker_id).error("Session reply work failed", exc_info=True)
+                logger.bind(work_id=work_id, worker_id=worker_id).error("Session reply work failed: {}", error)
                 async with AsyncSessionLocal() as db:
                     work = await session_reply_work_item_crud.get(db, work_id)
                     stream_started = await session_reply_stream_event_crud.has_events(
@@ -367,31 +375,27 @@ class SessionReplyConsumer:
                 has_active_audit_execution = work is not None and (work.work_type == SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION or work_has_active_audit_execution(work))
                 if has_active_audit_execution:
                     await mark_work_audit_execution_unknown(work_id, worker_id, error)
+                user_error = None
                 if isinstance(exc, LLMContextLengthException) and work is not None and work.work_type == SessionReplyWorkType.AGENT_WORK and work.source_type == SessionReplySourceType.SCHEDULED_TASK_RUN:
+                    user_error = t(ERR_CONTEXT_SUMMARY_COMPRESSION_FAILED)
+                if user_error is None and isinstance(exc, BaseBusinessException) and (not has_active_audit_execution or isinstance(exc, (LLMRequestRejectedException, LLMOutputLimitException, LLMResponseRefusedException, LLMResponseIncompleteException))):
+                    user_error = exc.render_message()
+                if user_error is not None or has_active_audit_execution or attempt_count >= max_attempts or stream_started:
                     await fail_session_reply_work(
                         work_id,
                         worker_id,
                         error,
-                        user_error=t(ERR_CONTEXT_SUMMARY_COMPRESSION_FAILED),
+                        user_error=user_error,
                     )
-                elif isinstance(exc, BaseBusinessException) and (not has_active_audit_execution or isinstance(exc, LLMRequestRejectedException)):
-                    await fail_session_reply_work(
-                        work_id,
-                        worker_id,
-                        error,
-                        user_error=exc.render_message(),
+                    return
+                async with AsyncSessionLocal() as db:
+                    await session_reply_work_item_crud.release_for_retry(
+                        db,
+                        work_id=work_id,
+                        worker_id=worker_id,
+                        error=error,
+                        delay_seconds=retry_delay_seconds(attempt_count),
                     )
-                elif has_active_audit_execution or attempt_count >= max_attempts or stream_started:
-                    await fail_session_reply_work(work_id, worker_id, error)
-                else:
-                    async with AsyncSessionLocal() as db:
-                        await session_reply_work_item_crud.release_for_retry(
-                            db,
-                            work_id=work_id,
-                            worker_id=worker_id,
-                            error=error,
-                            delay_seconds=retry_delay_seconds(attempt_count),
-                        )
             finally:
                 reset_current_locale(locale_token)
 

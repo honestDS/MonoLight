@@ -146,7 +146,7 @@
               :disabled="settingsSubmitting"
             />
           </el-form-item>
-          <el-form-item :label="$t('profiles.custom_error_message')" :required="systemSettings.show_error_details" :error="customErrorMessageInvalid ? $t('profiles.custom_error_message_required') : ''">
+          <el-form-item :label="$t('profiles.custom_error_message')" :required="!systemSettings.show_error_details" :error="customErrorMessageInvalid ? $t('profiles.custom_error_message_required') : ''">
             <el-input
               v-model="systemSettings.custom_error_message"
               type="textarea"
@@ -156,7 +156,7 @@
               show-word-limit
               :placeholder="$t('profiles.custom_error_message_placeholder')"
               :aria-label="$t('profiles.custom_error_message')"
-              :aria-required="systemSettings.show_error_details"
+              :aria-required="!systemSettings.show_error_details"
               :aria-invalid="customErrorMessageInvalid"
               aria-describedby="global-custom-error-message-hint"
               class="full-width-input"

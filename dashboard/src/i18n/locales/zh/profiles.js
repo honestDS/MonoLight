@@ -234,7 +234,7 @@ export default {
   show_error_details: '展示错误原文',
   show_error_details_hint: '默认开启。关闭后，错误提示仅显示自定义内容；日志和工具输出保持原样。',
   custom_error_message: '自定义错误提示',
-  custom_error_message_hint: '仅在开启“展示错误原文”时必填，最多 500 字。填写内容直接展示，不随语言切换。可拖动输入框右下角调整高度。',
+  custom_error_message_hint: '仅在关闭“展示错误原文”时必填，最多 500 字。填写内容直接展示，不随语言切换。可拖动输入框右下角调整高度。',
   custom_error_message_required: '请填写自定义错误提示',
   custom_error_message_placeholder: '请输入展示给用户的错误提示',
   global_log_settings: '日志设置',

@@ -237,7 +237,7 @@ export default {
   show_error_details: 'Show Original Errors',
   show_error_details_hint: 'On by default. When off, error messages show only the custom text. Logs and tool output are unchanged.',
   custom_error_message: 'Custom Error Message',
-  custom_error_message_hint: 'Required only when “Show Original Errors” is on. Maximum 500 characters. Your text is displayed exactly as entered and is not translated when the language setting changes. Drag the bottom-right corner to increase the height.',
+  custom_error_message_hint: 'Required only when “Show Original Errors” is off. Maximum 500 characters. Your text is displayed exactly as entered and is not translated when the language setting changes. Drag the bottom-right corner to increase the height.',
   custom_error_message_required: 'Enter a custom error message',
   custom_error_message_placeholder: 'Enter the error message shown to users',
   global_log_safety_notice: 'With log redaction off, new logs may contain sensitive information. Deleted web history logs and log files cannot be recovered.',

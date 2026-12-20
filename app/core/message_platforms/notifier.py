@@ -110,7 +110,7 @@ async def _send_session_event_for_session(uid: str, session_id: str, event: dict
                 language = await _get_message_platform_language(uid, session_id, source)
                 normalized_event = combine_proactive_reply_tool_output(normalized_event, language=language)
     policy = get_outbound_text_policy_registry().get(source)
-    if policy is not None:
+    if policy is not None and normalized_event.get("type") != "response_retracted":
         normalized_event = await process_outbound_text_event(uid, session_id, source, normalized_event, policy)
     if not is_web_source and normalized_event.get("type") == "proactive_reply" and not _has_deliverable_reply_payload(normalized_event):
         return
@@ -158,18 +158,34 @@ async def send_session_event(uid: str, session_id: str, event: dict[str, Any]) -
 
 
 async def send_session_stream_event(uid: str, session_id: str, event: dict[str, Any]) -> None:
-    if event.get("type") != "tool_start":
+    if event.get("type") not in {"tool_start", "response_retracted"}:
         return
 
     async with AsyncSessionLocal() as db:
         session = await session_crud.get_by_session_id(db, session_id)
     source = session.source if session and session.source else "http"
-    if session is None or is_web_session_source(source) or not session.show_tool_calls:
+    if session is None or is_web_session_source(source):
         return
 
     work_id = event.get("work_id")
     event_sequence_no = event.get("event_sequence_no")
     if work_id is None or event_sequence_no is None:
+        return
+
+    response_id = event.get("response_id")
+    if event.get("type") == "response_retracted" and (not isinstance(response_id, str) or not response_id.strip()):
+        return
+
+    if event.get("type") == "response_retracted":
+        await _send_session_event_for_session(
+            uid,
+            session_id,
+            {**event, "event_id": f"stream_response_retracted:{work_id}:{event_sequence_no}"},
+            session,
+        )
+        return
+
+    if not session.show_tool_calls:
         return
 
     tool_names = event.get("tool_names")

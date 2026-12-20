@@ -320,7 +320,9 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
                     )
                 )
 
-        refusal = "".join(refusal_parts) or None
+        refusal = "".join(refusal_parts)
+        if not refusal.strip():
+            refusal = None
         reasoning_content = cls._reasoning_content_from_output(output)
         content = "".join(text_parts) or refusal
         has_encrypted_reasoning = any(isinstance(item, dict) and item.get("type") == "reasoning" and isinstance(item.get("encrypted_content"), str) and bool(item["encrypted_content"]) for item in output)
@@ -430,20 +432,26 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         incomplete_details = response.get("incomplete_details")
         error = response.get("error")
 
+        output = response.get("output")
+        has_tool_calls = isinstance(output, list) and any(isinstance(item, dict) and item.get("type") == "function_call" for item in output)
+        has_refusal = cls._responses_output_has_refusal(output)
+        if message is not None:
+            has_tool_calls = bool(message.tool_calls)
+            has_refusal = isinstance(message.refusal, str) and bool(message.refusal.strip())
+
+        raw_reason = status
+        if status == "incomplete":
+            raw_reason = incomplete_details
+        if status == "incomplete" and isinstance(incomplete_details, dict):
+            raw_reason = incomplete_details.get("reason")
+        if status == "incomplete" and not raw_reason:
+            raw_reason = "incomplete"
         if status == "completed":
-            if message is not None:
-                has_tool_calls = bool(message.tool_calls)
-                has_refusal = bool(message.refusal)
-            else:
-                output = response.get("output")
-                has_tool_calls = isinstance(output, list) and any(isinstance(item, dict) and item.get("type") == "function_call" for item in output)
-                has_refusal = cls._responses_output_has_refusal(output)
-            raw_reason = "tool_calls" if has_tool_calls else "refusal" if has_refusal else "stop"
-        elif status == "incomplete":
-            raw_reason = incomplete_details.get("reason") if isinstance(incomplete_details, dict) else incomplete_details
-            raw_reason = raw_reason or "incomplete"
-        else:
-            raw_reason = status
+            raw_reason = "stop"
+        if status == "completed" and has_refusal:
+            raw_reason = "refusal"
+        if status == "completed" and has_tool_calls:
+            raw_reason = "tool_calls"
 
         finish_reason, normalized_details = cls._normalize_finish_reason(raw_reason)
         details = dict(normalized_details or {})
@@ -462,8 +470,9 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         for item in output:
             if not isinstance(item, dict) or item.get("type") != "message":
                 continue
-            if any(isinstance(part, dict) and part.get("type") == "refusal" and part.get("refusal") for part in item.get("content") or []):
-                return True
+            for part in item.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "refusal" and isinstance(part.get("refusal"), str) and part["refusal"].strip():
+                    return True
         return False
 
     @classmethod
@@ -638,6 +647,39 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         return normalized
 
     @classmethod
+    def _terminal_message_snapshot(cls, output: Any) -> InternalMessage | None:
+        if not isinstance(output, list):
+            return None
+        text_parts: list[str] = []
+        refusal_parts: list[str] = []
+        for item in output:
+            if not isinstance(item, dict) or item.get("type") != "message":
+                continue
+            content = item.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                text = part.get("text")
+                refusal = part.get("refusal")
+                if part.get("type") == "output_text" and isinstance(text, str) and text:
+                    text_parts.append(text)
+                if part.get("type") == "refusal" and isinstance(refusal, str):
+                    refusal_parts.append(refusal)
+
+        refusal = "".join(refusal_parts)
+        if not refusal.strip():
+            refusal = None
+        if not text_parts and not refusal:
+            return None
+        return InternalMessage(
+            role=MessageRole.ASSISTANT,
+            content="".join(text_parts) or None,
+            refusal=refusal,
+        )
+
+    @classmethod
     def _normalize_stream_event(
         cls,
         event: Any,
@@ -696,7 +738,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
         if event_type == "response.output_text.delta":
             delta = event.get("delta")
-            if not isinstance(delta, str):
+            if not isinstance(delta, str) or not delta:
                 return None, False
             text_delta_indexes.add(cls._content_part_index(event))
             return {"choices": [{"delta": {"content": delta}}]}, True
@@ -715,7 +757,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
         if event_type == "response.refusal.delta":
             delta = event.get("delta")
-            if not isinstance(delta, str):
+            if not isinstance(delta, str) or not delta:
                 return None, False
             refusal_delta_indexes.add(cls._content_part_index(event))
             return {"choices": [{"delta": {"refusal": delta}}]}, True
@@ -820,7 +862,8 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
             if response.get("status") == "failed" or response.get("error"):
                 cls._raise_response_error(response)
             finish_reason, finish_details = cls._responses_finish(response)
-            delta: dict[str, Any] = {}
+            delta = {}
+            snapshot = cls._terminal_message_snapshot(response.get("output"))
             generated_images = [image for image in cls._responses_generated_images(response.get("output")) if image.id not in image_output_ids]
             image_output_ids.update(image.id for image in generated_images)
             if not reasoning_delta_indexes and not reasoning_fallback_indexes:
@@ -837,7 +880,9 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
             }
             if generated_images:
                 terminal_payload["generated_images"] = [image.model_dump() for image in generated_images]
-            return terminal_payload, bool(delta or generated_images)
+            if snapshot:
+                terminal_payload["message_snapshot"] = snapshot.model_dump(mode="json", include={"role", "content", "refusal"}, exclude_none=True)
+            return terminal_payload, bool(delta or generated_images or snapshot)
 
         return None, False
 

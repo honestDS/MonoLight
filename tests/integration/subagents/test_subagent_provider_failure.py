@@ -3,17 +3,22 @@ from copy import deepcopy
 from typing import Any
 
 import pytest
+from loguru import logger
 from sqlalchemy import select
 
 from app.core.constants import (
     AGENT_WORK_TOOL_NAME,
     END_SESSION_TOOL_NAME,
     ERR_LLM_API_RESPONSE_ERROR_WITH_STATUS,
+    ERR_LLM_OUTPUT_LIMIT_REACHED,
+    ERR_LLM_RESPONSE_INCOMPLETE,
+    ERR_LLM_RESPONSE_REFUSED,
     GOAL_EXECUTION_PHASE_FINALIZING,
 )
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.dispatchers import interactive_generation as interactive_generation_module
 from app.core.exceptions import BaseBusinessException, LLMContextLengthException
+from app.core.i18n import t
 from app.core.session_reply_queue.child_delivery import (
     SUBAGENT_RESULT_NOTIFICATION_KIND,
     build_subagent_notification_key,
@@ -386,6 +391,148 @@ async def test_subagent_provider_failure_is_delivered_as_failed_work(
                 assert checkpoint.get("subagent_context_exhausted") is True
             else:
                 assert checkpoint.get("subagent_context_exhausted") is not True
+
+        await _set_session_stream(runtime, False)
+        await _resume_parent(runtime, parent_work_id, expected_error)
+        assert await _context_snapshot(runtime) == context_before
+
+
+@pytest.mark.parametrize("protocol", ["OPENAI", "OPENAI_RESPONSES"], ids=["openai", "openai-responses"])
+@pytest.mark.parametrize("phase", ["execution", "context_final"], ids=["execution", "context-final"])
+@pytest.mark.parametrize(
+    "error_key,openai_finish_reason,responses_reason",
+    [
+        (ERR_LLM_OUTPUT_LIMIT_REACHED, "length", "max_output_tokens"),
+        (ERR_LLM_RESPONSE_REFUSED, "content_filter", "content_filter"),
+        (ERR_LLM_RESPONSE_INCOMPLETE, "incomplete", "unrecognized_reason"),
+    ],
+    ids=["length", "content-filter", "incomplete"],
+)
+@pytest.mark.parametrize("upstream_stream", [False, True], ids=["non-stream", "stream"])
+@pytest.mark.asyncio
+async def test_subagent_incomplete_provider_responses_are_delivered_as_failed_work(
+    image_chat_runtime,
+    monkeypatch: pytest.MonkeyPatch,
+    protocol: str,
+    phase: str,
+    error_key: str,
+    openai_finish_reason: str,
+    responses_reason: str,
+    upstream_stream: bool,
+) -> None:
+    async with image_chat_runtime(protocol, goal_mode=False) as runtime:
+        await _configure_runtime(runtime)
+        parent_work_id, child_work_id, context_before = await _start_parent(runtime)
+        fallback_model_id = await _add_fallback_rule(runtime, protocol)
+        await _set_session_stream(runtime, upstream_stream)
+
+        transformer_cls = OpenAIChatCompletionsTransformer if protocol == "OPENAI" else OpenAIResponsesTransformer
+        expected_error = t(error_key)
+        usage = {"prompt_tokens": 12, "completion_tokens": 0, "total_tokens": 12}
+        raw_response = {
+            "id": "chatcmpl-subagent-provider-incomplete",
+            "object": "chat.completion",
+            "model": runtime.chat_model_id,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": None},
+                    "finish_reason": openai_finish_reason,
+                }
+            ],
+            "usage": usage,
+        }
+        terminal_event = {
+            "id": "chatcmpl-subagent-provider-incomplete",
+            "object": "chat.completion.chunk",
+            "model": runtime.chat_model_id,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": openai_finish_reason}],
+            "usage": usage,
+        }
+        if protocol == "OPENAI_RESPONSES":
+            usage = {"input_tokens": 12, "output_tokens": 0, "total_tokens": 12}
+            raw_response = {
+                "id": "resp-subagent-provider-incomplete",
+                "object": "response",
+                "status": "incomplete",
+                "output": [],
+                "incomplete_details": {"reason": responses_reason},
+                "usage": usage,
+            }
+            terminal_event = {"type": "response.incomplete", "response": raw_response}
+
+        child_payload_start = len(runtime.provider_payloads)
+
+        async def fake_post_json(transformer, **kwargs):
+            runtime.provider_payloads.append(kwargs["payload"])
+            return raw_response
+
+        async def fake_stream_sse_json(transformer, **kwargs):
+            runtime.provider_payloads.append(kwargs["payload"])
+            normalized, _has_payload = kwargs["normalize_event"](terminal_event)
+            if normalized is not None:
+                yield normalized
+
+        context_trigger = await _context_final_trigger(runtime)
+
+        def child_context_estimate(*_args, **_kwargs) -> int:
+            if phase == "context_final":
+                return context_trigger
+            return 0
+
+        error_records: list[dict[str, Any]] = []
+
+        def collect_consumer_error(message) -> None:
+            error_records.append(message.record)
+
+        def is_child_consumer_error(record) -> bool:
+            extra = record["extra"]
+            return extra.get("name") == "app.core.session_reply_queue.consumer" and extra.get("uid") == runtime.uid and extra.get("work_id") == child_work_id
+
+        transformer_method = "_stream_sse_json"
+        fake_request = fake_stream_sse_json
+        if not upstream_stream:
+            transformer_method = "_post_json"
+            fake_request = fake_post_json
+
+        sink_id = logger.add(collect_consumer_error, level="ERROR", filter=is_child_consumer_error)
+        try:
+            with monkeypatch.context() as child_patch:
+                child_patch.setattr(interactive_generation_module, "estimate_request_context_tokens", child_context_estimate)
+                child_patch.setattr(transformer_cls, transformer_method, fake_request)
+                child_done = await runtime.run_next(independent_only=True)
+        finally:
+            logger.remove(sink_id)
+
+        assert child_done is not None
+        assert child_done.id == child_work_id
+        assert child_done.status == SessionReplyWorkStatus.FAILED
+        child_payloads = runtime.provider_payloads[child_payload_start:]
+        assert len(child_payloads) == 1
+        assert child_payloads[0]["model"] == runtime.chat_model_id
+        assert fallback_model_id not in json.dumps(child_payloads, ensure_ascii=False)
+
+        await _assert_failed_child_delivery(runtime, parent_work_id, child_work_id, expected_error)
+        assert await _context_snapshot(runtime) == context_before
+
+        assert child_done.subagent_id is not None
+        subagent_response = await runtime.client.get(
+            f"/api/v1/chat/sessions/subagents/{child_done.subagent_id}",
+            params={"session_id": runtime.session_id, "work_id": child_work_id},
+        )
+        assert subagent_response.status_code == 200
+        subagent_data = subagent_response.json()["data"]
+        assert subagent_data["status"] == "failed"
+        assert subagent_data["reason"] == expected_error
+
+        expected_subagent_name = "provider failure child"
+        assert len(error_records) == 1
+        error_record = error_records[0]
+        assert expected_error in error_record["message"]
+        assert error_record["extra"]["agent_role"] == "subagent"
+        assert error_record["extra"]["subagent_name"] == expected_subagent_name
+        assert error_record["extra"]["work_id"] == child_work_id
+        assert error_record["extra"]["uid"] == runtime.uid
 
         await _set_session_stream(runtime, False)
         await _resume_parent(runtime, parent_work_id, expected_error)

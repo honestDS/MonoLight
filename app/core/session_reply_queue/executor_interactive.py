@@ -199,6 +199,11 @@ async def _publish_interactive_work_stream_event(
     persisted_event = await _persist_interactive_work_stream_event(stream_state, event)
 
     response_id = event.get("response_id")
+    if event.get("type") == "response_retracted":
+        stream_state.turn_end_content_by_response_id.pop(response_id, None)
+        await send_session_stream_event(stream_state.uid, stream_state.session_id, persisted_event)
+        return
+
     content = event.get("content")
     if event.get("type") == "turn_end" and isinstance(response_id, str) and response_id.strip() and isinstance(content, str) and content.strip():
         stream_state.turn_end_content_by_response_id[response_id] = content.strip()
@@ -785,6 +790,8 @@ async def _dispatch_interactive_work(
                 await _publish_interactive_work_stream_event(stream_state, buffered_event)
             buffered_generation_events.clear()
         response_id = event.get("response_id")
+        if event_type == "response_retracted" and isinstance(response_id, str) and response_id.strip():
+            buffered_generation_events[:] = [buffered_event for buffered_event in buffered_generation_events if not (buffered_event.get("type") == "content" and buffered_event.get("response_id") == response_id)]
         if event_type in {"done", "external_wait", "execution_yield"}:
             response = event.get("response")
             buffered_generation_events.clear()

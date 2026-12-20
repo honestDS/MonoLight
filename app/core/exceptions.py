@@ -7,6 +7,9 @@ from app.core.constants import (
     ERR_INTERNAL_SERVER_ERROR,
     ERR_KB_NOT_FOUND,
     ERR_LLM_CONTEXT_LENGTH_CONFIG_MISMATCH,
+    ERR_LLM_OUTPUT_LIMIT_REACHED,
+    ERR_LLM_RESPONSE_INCOMPLETE,
+    ERR_LLM_RESPONSE_REFUSED,
     ERR_LLM_UNEXPECTED_ERROR,
     ERR_PROFILE_EMBEDDING_CALL_FAILED,
     ERR_PROFILE_RERANK_CALL_FAILED,
@@ -166,6 +169,27 @@ def find_llm_request_rejection(exc: BaseException) -> LLMRequestRejectedExceptio
 
 class LLMModelCapabilityException(LLMException):
     """The selected model repeatedly violated a required output contract."""
+
+
+class LLMOutputLimitException(LLMException):
+    """模型输出达到上限，直接结束生成且不重试渠道。"""
+
+    def __init__(self, message: str = ERR_LLM_OUTPUT_LIMIT_REACHED, **kwargs):
+        super().__init__(message=message, **kwargs)
+
+
+class LLMResponseRefusedException(LLMException):
+    """模型供应商拒绝生成响应。"""
+
+    def __init__(self, message: str = ERR_LLM_RESPONSE_REFUSED, **kwargs):
+        super().__init__(message=message, **kwargs)
+
+
+class LLMResponseIncompleteException(LLMException):
+    """模型供应商返回未完成的响应。"""
+
+    def __init__(self, message: str = ERR_LLM_RESPONSE_INCOMPLETE, **kwargs):
+        super().__init__(message=message, **kwargs)
 
 
 class LLMContextLengthException(LLMException):

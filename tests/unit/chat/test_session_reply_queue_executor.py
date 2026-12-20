@@ -794,7 +794,7 @@ async def test_fail_executor_sends_event_before_marking_terminal(monkeypatch):
         return work
 
     async def save_error_message(*args, **kwargs):
-        return SimpleNamespace(id=9)
+        return InternalMessage(id=9, role=MessageRole.ERR, content="persisted user error")
 
     async def mark_terminal(db, **kwargs):
         terminal_calls.append(kwargs)
@@ -820,6 +820,7 @@ async def test_fail_executor_sends_event_before_marking_terminal(monkeypatch):
 
     assert sent_events[0][2]["type"] == "proactive_reply_error"
     assert sent_events[0][2]["message_id"] == 9
+    assert sent_events[0][2]["content"] == "persisted user error"
     assert call_order.index("event") < call_order.index("terminal")
     assert terminal_calls[0]["status"] == SessionReplyWorkStatus.FAILED
     assert terminal_calls[0]["error"] == "internal error"
