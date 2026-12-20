@@ -46,6 +46,7 @@ from app.models.session_event import SessionEvent
 from app.models.session_reply_work_item import SessionReplySourceType, SessionReplyWorkCategory, SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
 from app.models.subagent import Subagent, SubagentBoardPost, SubagentToolCall, SubagentWork
 from app.models.terminal_session import TerminalSession
+from tests.integration.subagents.terminal_watch_test_support import _run_shell_until_read_wait
 
 
 async def _child_for_parent(db, parent_work_id: int) -> SessionReplyWorkItem:
@@ -380,8 +381,7 @@ async def test_subagent_shell_workflow_executes_recovers_and_reports_to_parent(i
             name=SHELL_TOOL_NAME,
             arguments={"command": command, "execution_mode": execution_mode},
         )
-        runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, tool_calls=[child_shell_call]))
-        child_initial = await runtime.run_next(independent_only=True)
+        child_initial = await _run_shell_until_read_wait(runtime, child_shell_call, child_work_id)
         assert child_initial is not None
         assert child_initial.id == child_work_id
         assert child_initial.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK
@@ -633,8 +633,7 @@ async def test_subagent_shell_cancel_cleans_only_current_round_resources(
                 name=SHELL_TOOL_NAME,
                 arguments={"command": command, "execution_mode": execution_mode},
             )
-            runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, tool_calls=[shell_call]))
-            child_waiting = await runtime.run_next(independent_only=True)
+            child_waiting = await _run_shell_until_read_wait(runtime, shell_call, child_work_id)
             assert child_waiting is not None
             assert child_waiting.id == child_work_id
             assert child_waiting.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK
@@ -836,8 +835,7 @@ async def test_subagent_shell_cancel_fails_when_interactive_identity_is_missing(
             name=SHELL_TOOL_NAME,
             arguments={"command": command, "execution_mode": "interactive"},
         )
-        runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, tool_calls=[shell_call]))
-        child_waiting = await runtime.run_next(independent_only=True)
+        child_waiting = await _run_shell_until_read_wait(runtime, shell_call, child_work_id)
         assert child_waiting is not None
         assert child_waiting.id == child_work_id
         assert child_waiting.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK
@@ -983,8 +981,7 @@ async def _start_interactive_child_round(
         name=SHELL_TOOL_NAME,
         arguments={"command": command, "execution_mode": "interactive"},
     )
-    runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, tool_calls=[shell_call]))
-    child_waiting = await runtime.run_next(independent_only=True)
+    child_waiting = await _run_shell_until_read_wait(runtime, shell_call, child_work_id)
     assert child_waiting is not None
     assert child_waiting.id == child_work_id
     assert child_waiting.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK
@@ -2102,8 +2099,7 @@ async def test_subagent_borrowed_parent_terminal_keeps_creator_and_ignores_late_
             name=SHELL_TOOL_NAME,
             arguments={"command": child_command, "execution_mode": "interactive"},
         )
-        runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, tool_calls=[child_shell_call]))
-        child_waiting = await runtime.run_next(independent_only=True)
+        child_waiting = await _run_shell_until_read_wait(runtime, child_shell_call, child_work_id)
         assert child_waiting is not None
         assert child_waiting.id == child_work_id
         assert child_waiting.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK

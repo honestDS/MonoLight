@@ -18,11 +18,16 @@ from app.core.crud.session.terminal_watch import get_terminal_watch_deliveries, 
 from app.core.crud.task.background import background_task_crud
 from app.core.log import get_logger
 from app.core.prompts import TERMINAL_AUTO_WATCH_RESUME_INSTRUCTION_PROMPT
+from app.core.terminal.read_progress import (
+    get_terminal_read_progress,
+    record_terminal_output,
+    store_terminal_read_progress,
+)
 from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.core.utils.time import to_timestamp
 from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
 from app.models.message import InternalMessage, Message, MessageRole, MessageType
-from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
+from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
 
 __all__ = ["route_terminal_auto_watch_reply", "prepare_terminal_auto_watch_resume"]
 
@@ -296,14 +301,97 @@ async def route_terminal_auto_watch_reply(db: AsyncSession, task: BackgroundTask
     return True
 
 
-def _result_payload(task: BackgroundTask, *, original_tool_result_message_id: int | None = None) -> dict[str, Any]:
+def _output_waiters(task: BackgroundTask) -> dict[str, Any]:
+    extra = task.extra if isinstance(task.extra, dict) else {}
+    waiters = extra.get("output_waiters")
+    return waiters if isinstance(waiters, dict) else {}
+
+
+def _apply_output_waiter_result(
+    task_result: Any,
+    extra: dict[str, Any],
+    waiter: Any,
+    work: SessionReplyWorkItem | None,
+) -> Any:
+    if not isinstance(task_result, dict) or not isinstance(waiter, dict) or work is None:
+        return task_result
+    if waiter.get("identity") != work.dedupe_key:
+        return task_result
+    results = extra.get("output_waiter_results")
+    if not isinstance(results, dict):
+        return task_result
+    result = results.get(str(work.id))
+    if not isinstance(result, dict) or result.get("identity") != work.dedupe_key:
+        return task_result
+    after_offset = waiter.get("after_offset")
+    result_after_offset = result.get("after_offset")
+    if not isinstance(after_offset, int) or isinstance(after_offset, bool) or after_offset < 0:
+        return task_result
+    if not isinstance(result_after_offset, int) or isinstance(result_after_offset, bool) or result_after_offset != after_offset:
+        return task_result
+
+    updated = dict(task_result)
+    for key in ("after_offset", "output", "start_offset", "next_offset", "latest_offset", "oldest_available_offset", "output_truncated", "error", "output_read_error"):
+        if key in result:
+            updated[key] = result[key]
+    return updated
+
+
+def _slice_terminal_output(
+    task_result: Any,
+    waiter: Any,
+    work: SessionReplyWorkItem | None,
+) -> Any:
+    if not isinstance(task_result, dict) or not isinstance(waiter, dict) or work is None:
+        return task_result
+    if waiter.get("identity") != work.dedupe_key:
+        return task_result
+    output = task_result.get("output")
+    start = task_result.get("start_offset")
+    end = task_result.get("next_offset")
+    after_offset = waiter.get("after_offset")
+    if not isinstance(output, str):
+        return task_result
+    for offset in (start, end, after_offset):
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            return task_result
+    if end < start:
+        return task_result
+    work_start = min(end, max(start, after_offset))
+    if after_offset >= end:
+        output = ""
+    if start < after_offset < end:
+        output = output.encode("utf-8")[work_start - start :].decode("utf-8", errors="replace")
+    return {
+        **task_result,
+        "output": output,
+        "start_offset": work_start,
+        "after_offset": after_offset,
+        "output_truncated": task_result.get("output_truncated") is True or work_start > after_offset,
+    }
+
+
+def _result_payload(
+    task: BackgroundTask,
+    *,
+    work: SessionReplyWorkItem | None = None,
+    original_tool_result_message_id: int | None = None,
+) -> dict[str, Any]:
     extra = task.extra if isinstance(task.extra, dict) else {}
     result: Any = task.result
     if result is None:
         result = {"status": _status_value(task.status), "tool_name": task.tool_name, "error": task.error}
     task_result = result.get("content") if isinstance(result, dict) and result.get("content") is not None else result
+    result_fields: dict[str, Any] = {}
     if isinstance(task_result, dict):
-        task_result = {key: value for key, value in task_result.items() if key != "watch_states"}
+        result_fields = task_result
+        task_result = {}
+    for key, value in result_fields.items():
+        if key not in ("watch_states", "watch_results", "matched_watch_task_ids", "completed_watch_task_ids"):
+            task_result[key] = value
+    waiter = _output_waiters(task).get(str(work.id)) if work is not None else None
+    task_result = _apply_output_waiter_result(task_result, extra, waiter, work)
+    task_result = _slice_terminal_output(task_result, waiter, work)
     payload = {
         "type": "background_tool_result",
         "ui_only": True,
@@ -325,9 +413,63 @@ def _result_payload(task: BackgroundTask, *, original_tool_result_message_id: in
     return payload
 
 
+async def _result_payload_for_work(
+    db: AsyncSession,
+    task: BackgroundTask,
+    *,
+    work: SessionReplyWorkItem,
+    original_tool_result_message_id: int | None = None,
+) -> dict[str, Any]:
+    payload = _result_payload(task, work=work, original_tool_result_message_id=original_tool_result_message_id)
+    if not _output_waiters(task):
+        return payload
+
+    request_context: list[dict[str, Any]] = []
+    for message_id in work.input_message_ids or []:
+        if not _positive_int(message_id):
+            continue
+        message = await message_crud.get(db, message_id)
+        if message is None or message.uid != work.uid or message.session_id != work.session_id or message.profile_id != work.profile_id or message.role != MessageRole.USER or message.type != MessageType.TEXT:
+            continue
+        parsed = parse_db_messages_to_internal([message])
+        if not parsed or parsed[0].role != MessageRole.USER:
+            continue
+        serialized = parsed[0].model_dump(mode="json", exclude_none=True)
+        request_message: dict[str, Any] = {}
+        for key in ("id", "role", "content", "attachments"):
+            if key in serialized:
+                request_message[key] = serialized[key]
+        request_context.append(request_message)
+    payload["request_context"] = request_context
+    payload["purpose"] = None
+    return payload
+
+
+def _marker_key(task: BackgroundTask, work: SessionReplyWorkItem) -> str:
+    key = f"background-task:{task.id}:result"
+    return f"{key}:{work.id}" if _output_waiters(task) else key
+
+
 def _result_text(payload: dict[str, Any]) -> str:
     task_result = payload.get("task")
     return task_result if isinstance(task_result, str) else json.dumps(task_result, ensure_ascii=False)
+
+
+def _sync_terminal_read_progress(
+    state: dict[str, Any],
+    work: SessionReplyWorkItem,
+    payload: dict[str, Any],
+) -> None:
+    task = payload.get("task")
+    terminal_session_id = task.get("terminal_session_id") if isinstance(task, dict) else None
+    if not isinstance(task, dict) or not isinstance(terminal_session_id, str) or not terminal_session_id.strip():
+        return
+    input_message_ids = work.input_message_ids
+    if not isinstance(input_message_ids, list):
+        return
+    progress = get_terminal_read_progress(state, input_message_ids, terminal_session_id)
+    record_terminal_output(progress, task)
+    store_terminal_read_progress(state, input_message_ids, terminal_session_id, progress)
 
 
 async def _persist_result_marker(
@@ -337,7 +479,7 @@ async def _persist_result_marker(
     task: BackgroundTask,
     payload: dict[str, Any],
 ) -> Message:
-    dedupe_key = f"background-task:{task.id}:result"
+    dedupe_key = _marker_key(task, work)
     marker = await message_crud.get_by_dedupe_key(db, dedupe_key)
     if marker is None:
         message_work_id = await session_reply_work_item_crud.get_message_work_id(db, work)
@@ -429,10 +571,11 @@ async def prepare_terminal_auto_watch_resume(
             if slot is None or slot.get("terminal_watch") is not True or subscription.tool_call_id != slot.get("tool_call_id") or not _positive_int(original_message_id):
                 continue
 
-            payload = _result_payload(subscription, original_tool_result_message_id=original_message_id)
-            existing_marker = await message_crud.get_by_dedupe_key(db, f"background-task:{subscription.id}:result")
+            payload = await _result_payload_for_work(db, subscription, work=work, original_tool_result_message_id=original_message_id)
+            existing_marker = await message_crud.get_by_dedupe_key(db, _marker_key(subscription, work))
             marker = await _persist_result_marker(db, work=work, task=subscription, payload=payload)
             payloads.append(payload)
+            _sync_terminal_read_progress(state, work, payload)
             marker_ids.append(marker.id)
             subscription_marker_ids.append(marker.id)
             subscription_original_message_ids.add(original_message_id)
@@ -444,9 +587,10 @@ async def prepare_terminal_auto_watch_resume(
                 subscription_entries.append((slot, subscription, payload, marker))
 
         if not delivered_subscription_for_task:
-            payload = _result_payload(task)
+            payload = await _result_payload_for_work(db, task, work=work)
             marker = await _persist_result_marker(db, work=work, task=task, payload=payload)
             payloads.append(payload)
+            _sync_terminal_read_progress(state, work, payload)
             marker_ids.append(marker.id)
         if _positive_int(task.id):
             delivered_auto_task_ids.add(task.id)
@@ -564,10 +708,9 @@ async def prepare_terminal_auto_watch_resume(
             old_upper = checkpoint.get("context_summary_fixed_upper_message_id")
             upper_bounds = [*marker_ids, old_upper] if _positive_int(old_upper) else marker_ids
             checkpoint["context_summary_fixed_upper_message_id"] = max(upper_bounds)
-        if work.input_message_ids:
+        state.pop("external_resume_pending", None)
+        if work.input_message_ids or (work.work_type == SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION and _positive_int(state.get("decision_message_id"))):
             state["external_resume_pending"] = True
-        else:
-            state.pop("external_resume_pending", None)
         state.pop("terminal_auto_resume", None)
         updated = await session_reply_work_item_crud.update_claimed(
             db,

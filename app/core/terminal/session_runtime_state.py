@@ -39,6 +39,41 @@ __all__ = [
 ]
 
 
+def _build_output_waiter_results(
+    waiters: Any,
+    *,
+    output_bytes: bytes,
+    start_offset: int,
+    next_offset: int,
+    latest_offset: int,
+    oldest_available_offset: int,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(waiters, dict):
+        return {}
+
+    results: dict[str, dict[str, Any]] = {}
+    for work_id, waiter in waiters.items():
+        if not isinstance(work_id, str) or not work_id.isdecimal() or not isinstance(waiter, dict):
+            continue
+        identity = waiter.get("identity")
+        after_offset = waiter.get("after_offset")
+        if not isinstance(identity, str) or not identity.strip() or not isinstance(after_offset, int) or isinstance(after_offset, bool) or after_offset < 0:
+            continue
+        if not start_offset < after_offset < next_offset:
+            continue
+        results[work_id] = {
+            "identity": identity,
+            "after_offset": after_offset,
+            "output": output_bytes[after_offset - start_offset :].decode("utf-8", errors="replace"),
+            "start_offset": after_offset,
+            "next_offset": next_offset,
+            "latest_offset": latest_offset,
+            "oldest_available_offset": oldest_available_offset,
+            "output_truncated": next_offset < latest_offset,
+        }
+    return results
+
+
 class TerminalSessionRuntimeState:
     async def _update_runtime_snapshot(
         self,
@@ -72,6 +107,8 @@ class TerminalSessionRuntimeState:
                     exit_code=exit_code,
                     failure_reason=failure_reason,
                 )
+            if updated and status is TerminalSessionStatus.LOST:
+                await self._persist_runtime_loss(db, failure_reason=failure_reason)
             await db.commit()
         if not updated:
             self._lease_lost_confirmed = True
@@ -107,6 +144,41 @@ class TerminalSessionRuntimeState:
                         },
                     )
 
+    async def _persist_runtime_loss(self, db, *, failure_reason: str | None) -> None:
+        from app.core.background_tasks.terminal_watch_coordinator import (
+            persist_terminal_completion,
+            persist_terminal_loss,
+        )
+
+        if self._driver is None:
+            await persist_terminal_loss(
+                db,
+                terminal_session_id=self.terminal_session_id,
+                worker_id=self.worker_id,
+            )
+            return
+
+        terminal_session = await terminal_session_crud.lock_session(
+            db,
+            self.terminal_session_id,
+            worker_id=self.worker_id,
+        )
+        if terminal_session is None:
+            return
+        content = await self._build_terminal_completion_content(
+            db,
+            terminal_session,
+            status=TerminalSessionStatus.LOST,
+            exit_code=None,
+            failure_reason=failure_reason,
+        )
+        await persist_terminal_completion(
+            db,
+            terminal_session=terminal_session,
+            content=content,
+            command_results={},
+        )
+
     async def _finalize_after_run(self, *, process_closed: bool = True) -> None:
         if self._status not in TERMINAL_SESSION_FINAL_STATUSES and not self._lease_lost_confirmed:
             try:
@@ -126,6 +198,9 @@ class TerminalSessionRuntimeState:
 
         if self._lease_lost_confirmed:
             return
+
+        if self._status is TerminalSessionStatus.FAILED and not process_closed:
+            await self._persist_completion_and_cleanup(process_closed=False)
 
         if not process_closed or self._status is TerminalSessionStatus.LOST:
             command_failure_reason = self._failure_reason or self._stop_reason or t(ERR_TERMINAL_WORKER_STOPPED)
@@ -149,9 +224,164 @@ class TerminalSessionRuntimeState:
                     await db.rollback()
             return
 
-        await self._persist_completion_and_cleanup()
+        await self._persist_completion_and_cleanup(process_closed=True)
 
-    async def _persist_completion_and_cleanup(self) -> None:
+    async def _build_terminal_completion_content(
+        self,
+        db,
+        terminal_session,
+        *,
+        status: TerminalSessionStatus,
+        exit_code: int | None,
+        failure_reason: str | None,
+    ) -> dict[str, Any]:
+        watches = await background_task_crud.list_terminal_watches(
+            db,
+            uid=terminal_session.uid,
+            session_id=terminal_session.session_id,
+            terminal_session_id=self.terminal_session_id,
+        )
+        active_statuses = {
+            BackgroundTaskStatus.PENDING,
+            BackgroundTaskStatus.RUNNING,
+        }
+        active_auto_watch = None
+        for watch in reversed(watches):
+            if watch.status not in active_statuses:
+                continue
+            if not isinstance(watch.extra, dict):
+                continue
+            if watch.extra.get("auto_terminal_watch") is not True:
+                continue
+            active_auto_watch = watch
+            break
+        auto_arguments = {}
+        if active_auto_watch is not None and isinstance(active_auto_watch.arguments, dict):
+            auto_arguments = active_auto_watch.arguments
+        after_offset = auto_arguments.get("after_offset", 0)
+        if not isinstance(after_offset, int) or isinstance(after_offset, bool) or after_offset < 0:
+            after_offset = 0
+
+        output_bytes = b""
+        start_offset = after_offset
+        next_offset = after_offset
+        output_oldest_offset = terminal_session.oldest_output_offset
+        output_next_offset = terminal_session.next_output_offset
+        latest_offset = max(after_offset, output_next_offset)
+        oldest_available_offset = output_oldest_offset
+        driver = self._driver
+        if driver is not None:
+            resource_snapshot = driver.resource_snapshot()
+            output_buffer = resource_snapshot.output_buffer
+            output_oldest_offset = output_buffer.oldest_offset
+            output_next_offset = output_buffer.next_offset
+            oldest_available_offset = output_oldest_offset
+            latest_offset = max(after_offset, output_next_offset)
+        if driver is not None and after_offset <= output_next_offset:
+            read_start = max(
+                after_offset,
+                output_oldest_offset,
+                latest_offset - TERMINAL_WATCH_MAX_OUTPUT_BYTES,
+            )
+            output_read = driver.read_output(read_start, TERMINAL_WATCH_MAX_OUTPUT_BYTES)
+            output_bytes = output_read.data
+            start_offset = output_read.start_offset
+            next_offset = output_read.next_offset
+            latest_offset = max(latest_offset, output_read.latest_offset)
+        output = output_bytes.decode("utf-8", errors="replace")
+        session_status = status.value
+        event = "terminal_error"
+        if status is TerminalSessionStatus.EXITED:
+            event = "process_exit"
+        content: dict[str, Any] = {
+            "terminal_session_id": self.terminal_session_id,
+            "event": event,
+            "after_offset": after_offset,
+            "session_status": session_status,
+            "exit_code": exit_code,
+            "failure_reason": failure_reason,
+            "output": output,
+            "start_offset": start_offset,
+            "next_offset": next_offset,
+            "latest_offset": latest_offset,
+            "oldest_available_offset": oldest_available_offset,
+            "output_truncated": start_offset > after_offset or next_offset < latest_offset,
+            "eof": True,
+            "condition": "process_exit",
+            "matched": status is TerminalSessionStatus.EXITED,
+        }
+        if status is TerminalSessionStatus.LOST:
+            content["command_outcome"] = "unknown"
+
+        active_subscriptions = []
+        for watch in watches:
+            if watch.status not in active_statuses or not isinstance(watch.extra, dict) or watch.extra.get("terminal_watch_subscription") is not True or not isinstance(watch.id, int) or isinstance(watch.id, bool):
+                continue
+            active_subscriptions.append(watch)
+        watch_results: dict[str, dict[str, Any]] = {}
+        for subscription in active_subscriptions:
+            subscription_arguments = {}
+            if isinstance(subscription.arguments, dict):
+                subscription_arguments = subscription.arguments
+            subscription_after_offset = subscription_arguments.get("after_offset", 0)
+            if not isinstance(subscription_after_offset, int) or isinstance(subscription_after_offset, bool) or subscription_after_offset < 0:
+                subscription_after_offset = 0
+            subscription_condition = subscription_arguments.get("condition")
+            subscription_max_bytes = subscription_arguments.get("max_bytes", TERMINAL_WATCH_MAX_OUTPUT_BYTES)
+            subscription_output_bytes = b""
+            subscription_start_offset = subscription_after_offset
+            subscription_next_offset = subscription_after_offset
+            subscription_latest_offset = max(subscription_after_offset, output_next_offset)
+            subscription_oldest_available_offset = oldest_available_offset
+            if driver is not None and subscription_after_offset <= output_next_offset:
+                subscription_read_start = max(
+                    subscription_after_offset,
+                    output_oldest_offset,
+                    output_next_offset - subscription_max_bytes,
+                )
+                subscription_read = driver.read_output(subscription_read_start, subscription_max_bytes)
+                subscription_output_bytes = subscription_read.data
+                subscription_start_offset = subscription_read.start_offset
+                subscription_next_offset = subscription_read.next_offset
+                subscription_latest_offset = max(subscription_after_offset, subscription_read.latest_offset)
+                subscription_oldest_available_offset = subscription_read.oldest_available_offset
+            subscription_output = subscription_output_bytes.decode("utf-8", errors="replace")
+            subscription_matched = (subscription_condition == "process_exit" and status is TerminalSessionStatus.EXITED) or (subscription_condition == "output_contains" and isinstance(subscription_arguments.get("text"), str) and subscription_arguments["text"] in subscription_output)
+            child_content = dict(content)
+            child_content.update(
+                {
+                    "after_offset": subscription_after_offset,
+                    "condition": subscription_condition,
+                    "matched": subscription_matched,
+                    "output": subscription_output,
+                    "start_offset": subscription_start_offset,
+                    "next_offset": subscription_next_offset,
+                    "latest_offset": subscription_latest_offset,
+                    "oldest_available_offset": subscription_oldest_available_offset,
+                    "output_truncated": subscription_start_offset > subscription_after_offset or subscription_next_offset < subscription_latest_offset,
+                }
+            )
+            watch_results[str(subscription.id)] = child_content
+        content["watch_results"] = watch_results
+
+        output_length_changed = len(output.encode("utf-8")) != len(output_bytes)
+        if output_length_changed:
+            content["_terminal_output_bytes"] = output_bytes.hex()
+        output_waiter_results: dict[str, dict[str, Any]] = {}
+        if active_auto_watch is not None and output_length_changed:
+            output_waiter_results = _build_output_waiter_results(
+                active_auto_watch.extra.get("output_waiters"),
+                output_bytes=output_bytes,
+                start_offset=start_offset,
+                next_offset=next_offset,
+                latest_offset=latest_offset,
+                oldest_available_offset=oldest_available_offset,
+            )
+        if output_waiter_results:
+            content["_output_waiter_results"] = output_waiter_results
+        return content
+
+    async def _persist_completion_and_cleanup(self, *, process_closed: bool = True) -> None:
         if self._lease_lost_confirmed or self._status not in TERMINAL_SESSION_FINAL_STATUSES:
             return
 
@@ -167,111 +397,19 @@ class TerminalSessionRuntimeState:
             if terminal_session is None:
                 return
 
-            commands = await terminal_control_command_crud.list_by_session(
-                db,
-                self.terminal_session_id,
-            )
-            watches = await background_task_crud.list_terminal_watches(
-                db,
-                uid=terminal_session.uid,
-                session_id=terminal_session.session_id,
-                terminal_session_id=self.terminal_session_id,
-            )
-            active_statuses = {
-                BackgroundTaskStatus.PENDING,
-                BackgroundTaskStatus.RUNNING,
-            }
-            active_auto_watch = next(
-                (watch for watch in reversed(watches) if watch.status in active_statuses and isinstance(watch.extra, dict) and watch.extra.get("auto_terminal_watch") is True),
-                None,
-            )
-            auto_arguments = active_auto_watch.arguments if active_auto_watch is not None and isinstance(active_auto_watch.arguments, dict) else {}
-            after_offset = auto_arguments.get("after_offset", 0)
-            if not isinstance(after_offset, int) or isinstance(after_offset, bool) or after_offset < 0:
-                after_offset = 0
-
-            output_bytes = b""
-            start_offset = after_offset
-            next_offset = after_offset
-            latest_offset = max(after_offset, terminal_session.next_output_offset)
-            driver = self._driver
-            if driver is not None:
-                resource_snapshot = driver.resource_snapshot()
-                output_buffer = resource_snapshot.output_buffer
-                latest_offset = max(after_offset, output_buffer.next_offset)
-                if after_offset <= output_buffer.next_offset:
-                    read_start = max(
-                        after_offset,
-                        output_buffer.oldest_offset,
-                        latest_offset - TERMINAL_WATCH_MAX_OUTPUT_BYTES,
-                    )
-                    output_read = driver.read_output(read_start, TERMINAL_WATCH_MAX_OUTPUT_BYTES)
-                    output_bytes = output_read.data
-                    start_offset = output_read.start_offset
-                    next_offset = output_read.next_offset
-                    latest_offset = max(latest_offset, output_read.latest_offset)
-            output = output_bytes.decode("utf-8", errors="replace")
-            session_status = self._status.value
-            event = "process_exit" if self._status is TerminalSessionStatus.EXITED else "terminal_error"
-            content: dict[str, Any] = {
-                "terminal_session_id": self.terminal_session_id,
-                "event": event,
-                "after_offset": after_offset,
-                "session_status": session_status,
-                "exit_code": self._exit_code,
-                "failure_reason": self._failure_reason,
-                "output": output,
-                "start_offset": start_offset,
-                "next_offset": next_offset,
-                "latest_offset": latest_offset,
-                "output_truncated": start_offset > after_offset or next_offset < latest_offset,
-                "eof": True,
-                "condition": "process_exit",
-                "matched": self._status is TerminalSessionStatus.EXITED,
-            }
-
-            watch_results: dict[str, dict[str, Any]] = {}
-            active_subscriptions = [watch for watch in watches if watch.status in active_statuses and isinstance(watch.extra, dict) and watch.extra.get("terminal_watch_subscription") is True and isinstance(watch.id, int) and not isinstance(watch.id, bool)]
-            for subscription in active_subscriptions:
-                subscription_arguments = subscription.arguments if isinstance(subscription.arguments, dict) else {}
-                subscription_after_offset = subscription_arguments.get("after_offset", 0)
-                if not isinstance(subscription_after_offset, int) or isinstance(subscription_after_offset, bool) or subscription_after_offset < 0:
-                    subscription_after_offset = 0
-                subscription_condition = subscription_arguments.get("condition")
-                subscription_max_bytes = subscription_arguments.get("max_bytes", TERMINAL_WATCH_MAX_OUTPUT_BYTES)
-                subscription_output_bytes = b""
-                subscription_start_offset = subscription_after_offset
-                subscription_next_offset = subscription_after_offset
-                if subscription_after_offset < start_offset:
-                    subscription_start_offset = start_offset
-                    subscription_output_bytes = output_bytes
-                elif subscription_after_offset < next_offset:
-                    subscription_start_offset = subscription_after_offset
-                    output_start_index = subscription_after_offset - start_offset
-                    subscription_output_bytes = output_bytes[output_start_index:]
-                if len(subscription_output_bytes) > subscription_max_bytes:
-                    available_end_offset = subscription_start_offset + len(subscription_output_bytes)
-                    subscription_output_bytes = subscription_output_bytes[-subscription_max_bytes:]
-                    subscription_start_offset = available_end_offset - len(subscription_output_bytes)
-                subscription_next_offset = subscription_start_offset + len(subscription_output_bytes)
-                subscription_latest_offset = max(latest_offset, subscription_after_offset)
-                subscription_output = subscription_output_bytes.decode("utf-8", errors="replace")
-                subscription_matched = (subscription_condition == "process_exit" and self._status is TerminalSessionStatus.EXITED) or (subscription_condition == "output_contains" and isinstance(subscription_arguments.get("text"), str) and subscription_arguments["text"] in subscription_output)
-                child_content = dict(content)
-                child_content.update(
-                    {
-                        "after_offset": subscription_after_offset,
-                        "condition": subscription_condition,
-                        "matched": subscription_matched,
-                        "output": subscription_output,
-                        "start_offset": subscription_start_offset,
-                        "next_offset": subscription_next_offset,
-                        "latest_offset": subscription_latest_offset,
-                        "output_truncated": subscription_start_offset > subscription_after_offset or subscription_next_offset < subscription_latest_offset,
-                    }
+            commands = []
+            if process_closed:
+                commands = await terminal_control_command_crud.list_by_session(
+                    db,
+                    self.terminal_session_id,
                 )
-                watch_results[str(subscription.id)] = child_content
-            content["watch_results"] = watch_results
+            content = await self._build_terminal_completion_content(
+                db,
+                terminal_session,
+                status=self._status,
+                exit_code=self._exit_code,
+                failure_reason=self._failure_reason,
+            )
 
             snapshot_data = TerminalSessionManager._build_terminal_snapshot(terminal_session).model_dump(mode="json")
 
@@ -327,14 +465,15 @@ class TerminalSessionRuntimeState:
                 content=content,
                 command_results=command_results,
             )
-            await cleanup_terminal_session(
-                db,
-                terminal_session=terminal_session,
-                worker_id=self.worker_id,
-                process_closed=True,
-                cancel_watch=False,
-                failure_reason=self._failure_reason or self._stop_reason or t(ERR_TERMINAL_PTY_CLOSED),
-            )
+            if process_closed:
+                await cleanup_terminal_session(
+                    db,
+                    terminal_session=terminal_session,
+                    worker_id=self.worker_id,
+                    process_closed=True,
+                    cancel_watch=False,
+                    failure_reason=self._failure_reason or self._stop_reason or t(ERR_TERMINAL_PTY_CLOSED),
+                )
             await db.commit()
 
     def _get_output_buffer(self) -> TerminalOutputBufferState:

@@ -16,6 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
 import app.core.audit.service as audit_service_module
+import app.core.background_tasks.terminal_watch_coordinator as terminal_watch_coordinator_module
+import app.core.background_tasks.terminal_watch_reply as terminal_watch_reply_module
+import app.core.confirmation.events as confirmation_events_module
 import app.core.confirmation.service as confirmation_service_module
 import app.core.dispatchers.background as background_module
 import app.core.dispatchers.dispatcher as dispatcher_module
@@ -23,6 +26,7 @@ import app.core.dispatchers.interactive_tools as interactive_tools_module
 import app.core.session_reply_queue.consumer as session_reply_consumer_module
 import app.core.session_reply_queue.executor_audit as executor_audit_module
 import app.core.session_reply_queue.executor_lifecycle as executor_lifecycle_module
+import app.core.session_reply_queue.executor_replies as executor_replies_module
 import app.core.terminal.session_runtime_commands as terminal_session_runtime_commands_module
 import app.core.terminal.session_runtime_core as terminal_session_runtime_core_module
 import app.core.terminal.session_runtime_state as terminal_session_runtime_state_module
@@ -30,25 +34,34 @@ import app.core.terminal.worker_coordinator as terminal_worker_coordinator_modul
 from app.core.audit.integrity import build_tool_round_integrity_snapshot
 from app.core.confirmation.persistence import persist_pending_confirmation_bundle
 from app.core.constants import (
+    ERR_TERMINAL_COMMAND_REQUEST_CONFLICT,
     ERR_TERMINAL_COMMAND_TIMEOUT,
     ERR_TOOL_EXECUTION_TIMEOUT,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
+    SHELL_TOOL_NAME,
     TOOL_WORKFLOW_FOREGROUND,
     TOOL_WORKFLOW_SCHEDULED_TASK,
 )
 from app.core.context import ContextManager
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
+from app.core.i18n import t
 from app.core.session_reply_queue import executor_confirmed as executor_confirmed_module
+from app.core.session_reply_queue.executor_common import _result_message_dedupe_key
 from app.core.session_reply_queue.manager import session_reply_queue_manager
+from app.core.terminal.audit_lifecycle import finalize_terminal_session_audit
 from app.core.terminal.manager import TerminalWorkerCoordinator, terminal_session_manager
-from app.core.terminal.schemas import ALL_TERMINAL_ACTIONS
+from app.core.terminal.schemas import ALL_TERMINAL_ACTIONS, TerminalSessionStatus
 from app.core.tools.file_tool import FILE_TOOL_SCHEMA
 from app.core.tools.file_tool import executor as file_tool_executor_module
 from app.core.utils.dispatcher.process_single_tool import get_tool_execution_status, process_single_tool
+from app.core.utils.dispatcher.save_assistant_message import save_assistant_message
+from app.core.utils.dispatcher.save_message import save_message
+from app.core.utils.dispatcher.save_tool_response import save_tool_response
 from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.core.utils.reply_activity import create_reply_phase_notifier
 from app.core.utils.time import get_local_time
 from app.models.audit import (
+    AuditDecision,
     AuditExecutionRecord,
     AuditExecutionStatus,
     AuditRecord,
@@ -57,11 +70,12 @@ from app.models.audit import (
     AuditToolDetail,
     AuditToolResultVersion,
 )
+from app.models.background_task import BackgroundTask
 from app.models.message import InternalMessage, InternalResponse, InternalToolCall, Message, MessageRole, MessageType
 from app.models.profile import Profile, ProfileConfig
 from app.models.session import ChatSession
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
-from app.models.terminal_session import TerminalControlCommand, TerminalControlCommandStatus
+from app.models.terminal_session import TerminalControlCommand, TerminalControlCommandStatus, TerminalSession
 from tests.unit.response_test_support import audit_confirmation_payload, pending_audit_tool_result
 
 
@@ -539,14 +553,22 @@ async def test_file_tool_timeout_persists_execution_unknown_audit_state(
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform not in {"win32", "linux"}, reason="real PTY integration requires Windows or Linux")
+@pytest.mark.parametrize(
+    ("input_arguments", "data_expected"),
+    [
+        pytest.param({"data": "audited input\n"}, "audited input\n", id="raw"),
+        pytest.param({"lines": ["审计输入", "", r"literal\ntext"]}, "审计输入\n\nliteral\\ntext\n", id="lines"),
+    ],
+)
 async def test_terminal_write_timeout_recovers_unknown_audit_and_late_command_result(
     tool_timeout_session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    input_arguments: dict[str, str | list[str]],
+    data_expected: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     terminal_session_id = "0123456789abcdef0123456789abcdef"
-    data = "audited input\n"
     script_path = tmp_path / "wait_for_terminal_input.py"
     await asyncio.to_thread(
         script_path.write_text,
@@ -558,7 +580,7 @@ async def test_terminal_write_timeout_recovers_unknown_audit_and_late_command_re
     source_tool_call = InternalToolCall(
         id="original-terminal-call",
         name="terminal_tool",
-        arguments={"operation": "write", "terminal_session_id": terminal_session_id, "data": data},
+        arguments={"operation": "write", "terminal_session_id": terminal_session_id, **input_arguments},
     )
     audit_record_id = await _seed_pending_confirmation(
         tool_timeout_session_factory,
@@ -707,7 +729,7 @@ async def test_terminal_write_timeout_recovers_unknown_audit_and_late_command_re
     assert write_command.request_id == request_id
     assert write_command.action.value == "write"
     assert write_command.status == TerminalControlCommandStatus.PENDING
-    assert write_command.payload["data"] == data
+    assert write_command.payload["data"] == data_expected
 
     async with tool_timeout_session_factory() as db:
         await db.execute(update(SessionReplyWorkItem).where(SessionReplyWorkItem.id == claimed.id).values(lock_until=0))
@@ -760,7 +782,7 @@ async def test_terminal_write_timeout_recovers_unknown_audit_and_late_command_re
                 write_command.id,
                 timeout_seconds=15,
             )
-        assert late_write_result["bytes_written"] == len(data.encode("utf-8"))
+        assert late_write_result["bytes_written"] == len(data_expected.encode("utf-8"))
         assert isinstance(late_write_result["output_offset_before_write"], int)
         assert late_write_result["output_offset_before_write"] >= 0
 
@@ -795,7 +817,7 @@ async def test_terminal_write_timeout_recovers_unknown_audit_and_late_command_re
         assert write_request["request_id"] == request_id
         assert write_request["command_status"] == TerminalControlCommandStatus.SUCCEEDED.value
         assert write_request["error"] is None
-        assert write_request["result"]["bytes_written"] == len(data.encode("utf-8"))
+        assert write_request["result"]["bytes_written"] == len(data_expected.encode("utf-8"))
         assert write_request["result"]["output_offset_before_write"] == late_write_result["output_offset_before_write"]
 
         async with tool_timeout_session_factory() as db:
@@ -803,9 +825,96 @@ async def test_terminal_write_timeout_recovers_unknown_audit_and_late_command_re
         assert len(commands) == 1
         assert commands[0].id == write_command.id
         assert commands[0].status == TerminalControlCommandStatus.SUCCEEDED
+        completed_command = commands[0]
+        assert completed_command.payload == write_command.payload
 
         final_audit_state = await _read_audit_state(tool_timeout_session_factory, audit_record_id)
         assert assert_unknown_audit_state(final_audit_state, request_id) == audit_identity
+
+        async with tool_timeout_session_factory() as db:
+            profile = await db.get(Profile, 1)
+            assert profile is not None
+            retry_result = await process_single_tool(
+                InternalToolCall(
+                    id="terminal-retry-after-timeout",
+                    name="terminal_tool",
+                    arguments={"operation": "write", "terminal_session_id": terminal_session_id, "request_id": request_id, **input_arguments},
+                ),
+                db,
+                profile,
+                cfg,
+                [],
+                "timeout-owner",
+                "timeout-session",
+                0,
+                "timeout-owner",
+                context_window_k=16,
+            )
+        assert retry_result.tool_execution_status == "succeeded"
+        retry_payload = json.loads(retry_result.content or "{}")
+        assert retry_payload["request_id"] == request_id
+        assert retry_payload["duplicate"] is True
+        assert retry_payload["bytes_written"] == late_write_result["bytes_written"]
+
+        async with tool_timeout_session_factory() as db:
+            commands_after_retry = list((await db.execute(select(TerminalControlCommand).where(TerminalControlCommand.terminal_session_id == terminal_session_id))).scalars().all())
+        assert len(commands_after_retry) == 1
+        assert commands_after_retry[0].id == write_command.id
+        assert commands_after_retry[0].payload == write_command.payload
+
+        conflict_input_arguments: dict[str, str | list[str]] = {"lines": ["different input", "", r"literal\ntext"]}
+        if "data" in input_arguments:
+            conflict_input_arguments = {"data": "different input\n"}
+
+        async with tool_timeout_session_factory() as db:
+            profile = await db.get(Profile, 1)
+            assert profile is not None
+            conflict_result = await process_single_tool(
+                InternalToolCall(
+                    id="terminal-conflict-after-timeout",
+                    name="terminal_tool",
+                    arguments={"operation": "write", "terminal_session_id": terminal_session_id, "request_id": request_id, **conflict_input_arguments},
+                ),
+                db,
+                profile,
+                cfg,
+                [],
+                "timeout-owner",
+                "timeout-session",
+                0,
+                "timeout-owner",
+                context_window_k=16,
+            )
+        assert conflict_result.tool_execution_status == "failed"
+        conflict_payload = json.loads(conflict_result.content or "{}")
+        assert conflict_payload["status"] == "failed"
+        assert conflict_payload["error"] == t(
+            ERR_TERMINAL_COMMAND_REQUEST_CONFLICT,
+            terminal_session_id=terminal_session_id,
+            action="write",
+            request_id=request_id,
+        )
+
+        async with tool_timeout_session_factory() as db:
+            commands_after_conflict = list((await db.execute(select(TerminalControlCommand).where(TerminalControlCommand.terminal_session_id == terminal_session_id))).scalars().all())
+            detail = (await db.execute(select(AuditToolDetail).where(AuditToolDetail.audit_record_id == audit_record_id))).scalars().one()
+        assert len(commands_after_conflict) == 1
+        assert commands_after_conflict[0].id == write_command.id
+        assert commands_after_conflict[0].status == TerminalControlCommandStatus.SUCCEEDED
+        assert commands_after_conflict[0].payload == write_command.payload
+        assert commands_after_conflict[0].payload["data"] == data_expected
+        assert commands_after_conflict[0].payload_hash == write_command.payload_hash
+        assert commands_after_conflict[0].result == completed_command.result
+        assert detail.original_tool_call_id == source_tool_call.id
+        assert json.loads(detail.arguments_summary) == source_tool_call.arguments
+
+        after_audit_state = await _read_audit_state(tool_timeout_session_factory, audit_record_id)
+        assert assert_unknown_audit_state(after_audit_state, request_id) == audit_identity
+        assert after_audit_state[0].model_dump(mode="json") == final_audit_state[0].model_dump(mode="json")
+        assert [item.model_dump(mode="json") for item in after_audit_state[1]] == [item.model_dump(mode="json") for item in final_audit_state[1]]
+        assert after_audit_state[2].model_dump(mode="json") == final_audit_state[2].model_dump(mode="json")
+        assert [item.model_dump(mode="json") for item in after_audit_state[3]] == [item.model_dump(mode="json") for item in final_audit_state[3]]
+        assert [item.model_dump(mode="json") for item in after_audit_state[4]] == [item.model_dump(mode="json") for item in final_audit_state[4]]
     finally:
         await asyncio.wait_for(coordinator.stop(), 10)
 
@@ -1042,3 +1151,396 @@ async def test_interactive_unconfirmed_file_tool_timeout_persists_execution_unkn
     assert len(executions) == 1
     assert executions[0].attempt_no == 1
     assert executions[0].status == AuditExecutionStatus.EXECUTION_UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_approved_interactive_shell_exit_resumes_from_decision_without_reexecuting_tool(
+    tool_timeout_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    original_request = "start the interactive terminal"
+    later_purpose = "later-purpose"
+    tool_call = InternalToolCall(
+        id="approved-interactive-shell-call",
+        name=SHELL_TOOL_NAME,
+        arguments={"command": "echo terminal-confirmed-result", "execution_mode": "interactive"},
+    )
+    audit_record_id = await _seed_pending_confirmation(
+        tool_timeout_session_factory,
+        tmp_path=tmp_path,
+        operation="write",
+        exhausted_budget=False,
+        tool_call=tool_call,
+        initial_user_message=original_request,
+    )
+
+    async with tool_timeout_session_factory() as db:
+        profile = await db.get(Profile, 1)
+        assert profile is not None
+        cfg = ProfileConfig.model_validate(profile.configs)
+        cfg.tool.enabled_tools = [SHELL_TOOL_NAME]
+        cfg.tool.tool_timeout = 10
+        cfg.security.audit_channel_id = 1
+        cfg.security.audit_model_id = "audit-model"
+        cfg.security.audit_threshold = 0
+        profile.configs = cfg.model_dump(mode="json")
+        db.add(profile)
+        await db.commit()
+
+    monkeypatch.setattr(executor_lifecycle_module, "AsyncSessionLocal", tool_timeout_session_factory)
+
+    async def _noop_send_session_event(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(executor_lifecycle_module, "send_session_event", _noop_send_session_event)
+    monkeypatch.setattr(confirmation_events_module, "send_session_event", _noop_send_session_event)
+
+    decision_message_id: int | None = None
+    confirmed_work_id: int | None = None
+    terminal_session_id: str | None = None
+    later_message_id: int | None = None
+    terminal_output = "terminal-confirmed-result\n"
+    model_replies: list[tuple[int | None, str]] = []
+
+    async def _controlled_model_reply(
+        db,
+        *,
+        work: SessionReplyWorkItem,
+        worker_id: str,
+        message: str,
+        initial_message: InternalMessage,
+        execution_resume_state: dict | None,
+        **_kwargs,
+    ):
+        nonlocal later_message_id
+        assert work.id == confirmed_work_id
+        assert db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY) == (work.id, worker_id)
+        assert message == "approve"
+        assert initial_message.id == decision_message_id
+        assert initial_message.type == MessageType.AUDIT_DECISION
+        assert initial_message.content == "approve"
+        assert len(model_replies) < 2
+        content = "Approved interactive command started"
+        if len(model_replies) == 0:
+            assert execution_resume_state is None
+            later_message = await save_assistant_message(
+                db,
+                work.session_id,
+                work.uid,
+                work.profile_id,
+                InternalMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=later_purpose,
+                    tool_calls=[
+                        InternalToolCall(
+                            id=tool_call.id,
+                            name=SHELL_TOOL_NAME,
+                            arguments={"command": "echo later-purpose", "execution_mode": "interactive"},
+                        )
+                    ],
+                ),
+            )
+            assert later_message.id is not None
+            later_message_id = later_message.id
+            await save_tool_response(
+                db,
+                work.session_id,
+                work.uid,
+                work.profile_id,
+                InternalMessage(
+                    role=MessageRole.TOOL,
+                    tool_call_id=tool_call.id,
+                    content=json.dumps({"status": "failed", "tool_name": SHELL_TOOL_NAME, "error": "rejected by precheck"}),
+                    tool_execution_status="failed",
+                ),
+                [],
+                [],
+            )
+        if len(model_replies) == 1:
+            assert execution_resume_state is not None
+            assert not work.input_message_ids
+            assert work.execution_state["decision_message_id"] == decision_message_id
+            pending_resume_message_ids = execution_resume_state.get("pending_resume_message_ids")
+            assert isinstance(pending_resume_message_ids, list) and len(pending_resume_message_ids) == 1
+            receipt = await db.get(Message, pending_resume_message_ids[-1])
+            assert receipt is not None
+            assert receipt.type == MessageType.BACKGROUND_TASK_RESULT
+            receipt_payload = json.loads(receipt.content or "{}")
+            assert receipt_payload["task"]["terminal_session_id"] == terminal_session_id
+            assert receipt_payload["task"]["output"] == terminal_output
+            assert receipt_payload["task"]["eof"] is True
+            assert receipt_payload["purpose"] is None
+            assert [item["content"] for item in receipt_payload["request_context"]] == [original_request]
+            assert later_purpose not in (receipt.content or "")
+            decision = await db.get(Message, decision_message_id)
+            assert decision is not None
+            assert decision.role == MessageRole.USER
+            assert decision.type == MessageType.AUDIT_DECISION
+            assert decision.content == "approve"
+            content = "Terminal completion received"
+
+        saved_message = await save_message(
+            db,
+            work.session_id,
+            work.uid,
+            MessageRole.ASSISTANT,
+            MessageType.TEXT,
+            InternalMessage(role=MessageRole.ASSISTANT, content=content),
+            work.profile_id,
+            dedupe_key=_result_message_dedupe_key(work),
+            commit=False,
+        )
+        model_replies.append((saved_message.id, content))
+        return {"content": content, "history": [], "files": []}
+
+    monkeypatch.setattr(executor_confirmed_module, "_dispatch_interactive_work", _controlled_model_reply)
+    monkeypatch.setattr(executor_replies_module, "_dispatch_interactive_work", _controlled_model_reply)
+
+    async with tool_timeout_session_factory() as db:
+        profile = await db.get(Profile, 1)
+        assert profile is not None
+        approval_message, submitted_work, submission_status, _events = await session_reply_queue_manager.submit_user_message(
+            db,
+            uid="timeout-owner",
+            session_id="timeout-session",
+            profile=profile,
+            message="approve",
+            attachments=None,
+            source="http",
+        )
+    assert submission_status == "approved"
+    assert submitted_work.work_type == SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION
+    assert submitted_work.id is not None
+    assert approval_message.id is not None
+    decision_message_id = approval_message.id
+    confirmed_work_id = submitted_work.id
+
+    worker_id = "approved-interactive-shell-worker"
+    async with tool_timeout_session_factory() as db:
+        claimed = await session_reply_work_item_crud.claim_next(db, worker_id=worker_id, lease_seconds=300)
+    assert claimed is not None
+    assert claimed.id == confirmed_work_id
+    assert claimed.status == SessionReplyWorkStatus.RUNNING
+    await executor_lifecycle_module.execute_session_reply_work(claimed.id, worker_id)
+
+    async with tool_timeout_session_factory() as db:
+        work_after_confirmation = await session_reply_work_item_crud.get(db, confirmed_work_id)
+        terminal_sessions = list(
+            (
+                await db.execute(
+                    select(TerminalSession).where(
+                        TerminalSession.uid == "timeout-owner",
+                        TerminalSession.session_id == "timeout-session",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert work_after_confirmation is not None
+    assert work_after_confirmation.status == SessionReplyWorkStatus.SUCCEEDED
+    assert not work_after_confirmation.input_message_ids
+    assert work_after_confirmation.execution_state["decision_message_id"] == decision_message_id
+    assert later_message_id is not None
+    assert later_message_id in work_after_confirmation.execution_state["tool_call_message_ids"]
+    assert len(terminal_sessions) == 1
+    terminal_session = terminal_sessions[0]
+    terminal_session_id = terminal_session.terminal_session_id
+    assert terminal_session.creator_work_id == confirmed_work_id
+    assert terminal_session.creator_work_identity == work_after_confirmation.dedupe_key
+    assert terminal_session.audit_record_id == audit_record_id
+    assert terminal_session.original_tool_call_id == tool_call.id
+    assert terminal_session.command == tool_call.arguments["command"]
+    assert terminal_session.status == TerminalSessionStatus.STARTING
+    assert terminal_session.process_identity is None
+    assert len(model_replies) == 1
+
+    record, executions, _card, tool_messages, _versions = await _read_audit_state(
+        tool_timeout_session_factory,
+        audit_record_id,
+    )
+    assert record is not None
+    assert record.status == AuditRecordStatus.EXECUTING
+    assert record.decision == AuditDecision.APPROVE
+    assert record.decision_message_id == decision_message_id
+    assert record.decision_raw_message == "approve"
+    assert len(executions) == 1
+    assert executions[0].attempt_no == 1
+    assert executions[0].status == AuditExecutionStatus.RUNNING
+    assert executions[0].id == terminal_session.audit_execution_record_id
+    assert len(tool_messages) == 1
+    approved_tool_result = json.loads(InternalMessage.model_validate_json(tool_messages[0].content or "{}").content or "{}")
+    assert approved_tool_result["confirmation_decision"] == "approve"
+    assert approved_tool_result["terminal_session_id"] == terminal_session_id
+
+    output_size = len(terminal_output.encode("utf-8"))
+    async with tool_timeout_session_factory() as db:
+        terminal_session = await db.get(TerminalSession, terminal_session_id)
+        assert terminal_session is not None
+        terminal_session.status = TerminalSessionStatus.EXITED
+        terminal_session.exit_code = 0
+        terminal_session.oldest_output_offset = 0
+        terminal_session.next_output_offset = output_size
+        terminal_session.oldest_output_sequence = 1
+        terminal_session.next_output_sequence = 2
+        db.add(terminal_session)
+        finalized_audit_record_id = await finalize_terminal_session_audit(
+            db,
+            terminal_session,
+            status=TerminalSessionStatus.EXITED,
+            exit_code=0,
+            failure_reason=None,
+        )
+        assert finalized_audit_record_id == audit_record_id
+        await confirmation_service_module.update_confirmation_message_status(
+            db,
+            audit_record_id=audit_record_id,
+            commit=False,
+        )
+        completed_watch = await terminal_watch_coordinator_module.persist_terminal_completion(
+            db,
+            terminal_session=terminal_session,
+            content={
+                "terminal_session_id": terminal_session_id,
+                "event": "process_exit",
+                "after_offset": 0,
+                "next_offset": output_size,
+                "latest_offset": output_size,
+                "session_status": TerminalSessionStatus.EXITED.value,
+                "exit_code": 0,
+                "failure_reason": None,
+                "output": terminal_output,
+                "start_offset": 0,
+                "output_truncated": False,
+                "eof": True,
+                "condition": "process_exit",
+                "matched": True,
+            },
+            command_results={},
+        )
+        assert completed_watch is not None
+        assert completed_watch.id is not None
+        completed_watch_id = completed_watch.id
+        assert record.source_assistant_message_id is not None
+        source_message = await db.get(Message, record.source_assistant_message_id)
+        assert source_message is not None
+        assert source_message.id != later_message_id
+        source_internal = InternalMessage.model_validate_json(source_message.content or "{}")
+        assert source_internal.content is None
+        assert completed_watch.extra["purpose"] == source_internal.content
+        original_message = (
+            (
+                await db.execute(
+                    select(Message).where(
+                        Message.uid == "timeout-owner",
+                        Message.session_id == "timeout-session",
+                        Message.role == MessageRole.USER,
+                        Message.type == MessageType.TEXT,
+                    )
+                )
+            )
+            .scalars()
+            .one()
+        )
+        assert original_message.content == original_request
+        assert original_message.id != decision_message_id
+        assert [(item["id"], item["role"], item["content"]) for item in completed_watch.extra["request_context"]] == [(original_message.id, MessageRole.USER.value, original_request)]
+        frozen_context = completed_watch.extra["frozen_context_messages"]
+        assert frozen_context
+        assert later_purpose not in json.dumps(frozen_context, ensure_ascii=False)
+        await db.commit()
+
+    resume_worker_id = "approved-interactive-shell-resume-worker"
+    async with tool_timeout_session_factory() as db:
+        completed_watch = await db.get(BackgroundTask, completed_watch_id)
+        assert completed_watch is not None
+        assert await terminal_watch_reply_module.route_terminal_auto_watch_reply(db, completed_watch)
+        reopened_work = await session_reply_work_item_crud.get(db, confirmed_work_id)
+        assert reopened_work is not None
+        await db.refresh(reopened_work)
+        assert reopened_work.status == SessionReplyWorkStatus.READY_FOR_LLM
+
+    async with tool_timeout_session_factory() as db:
+        resumed_work = await session_reply_work_item_crud.claim_next(
+            db,
+            worker_id=resume_worker_id,
+            lease_seconds=300,
+        )
+    assert resumed_work is not None
+    assert resumed_work.id == confirmed_work_id
+    assert resumed_work.status == SessionReplyWorkStatus.RUNNING
+    assert not resumed_work.input_message_ids
+    await executor_lifecycle_module.execute_session_reply_work(resumed_work.id, resume_worker_id)
+
+    assert len(model_replies) == 2
+    async with tool_timeout_session_factory() as db:
+        final_work = await session_reply_work_item_crud.get(db, confirmed_work_id)
+        terminal_sessions_after_resume = list(
+            (
+                await db.execute(
+                    select(TerminalSession).where(
+                        TerminalSession.uid == "timeout-owner",
+                        TerminalSession.session_id == "timeout-session",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        receipt_messages = list(
+            (
+                await db.execute(
+                    select(Message).where(
+                        Message.uid == "timeout-owner",
+                        Message.session_id == "timeout-session",
+                        Message.type == MessageType.BACKGROUND_TASK_RESULT,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        detail = (await db.execute(select(AuditToolDetail).where(AuditToolDetail.audit_record_id == audit_record_id))).scalars().one()
+        all_records = list((await db.execute(select(AuditRecord))).scalars().all())
+        all_executions = list((await db.execute(select(AuditExecutionRecord))).scalars().all())
+        final_message = None
+        if final_work and final_work.result_message_id:
+            final_message = await db.get(Message, final_work.result_message_id)
+    assert final_work is not None
+    assert final_work.status == SessionReplyWorkStatus.SUCCEEDED
+    assert not final_work.input_message_ids
+    assert final_work.execution_state["decision_message_id"] == decision_message_id
+    assert final_message is not None
+    assert final_message.id == model_replies[1][0]
+    assert final_message.content == model_replies[1][1]
+    assert model_replies[0][0] != model_replies[1][0]
+    assert [item.id for item in all_records] == [audit_record_id]
+    assert [item.id for item in all_executions] == [executions[0].id]
+    assert len(terminal_sessions_after_resume) == 1
+    assert terminal_sessions_after_resume[0].terminal_session_id == terminal_session_id
+    assert len(receipt_messages) == 1
+    receipt_payload = json.loads(receipt_messages[0].content or "{}")
+    assert receipt_payload["task"]["output"] == terminal_output
+    record, executions, card, tool_messages, versions = await _read_audit_state(
+        tool_timeout_session_factory,
+        audit_record_id,
+    )
+    assert record is not None
+    assert record.status == AuditRecordStatus.SUCCEEDED
+    assert record.decision == AuditDecision.APPROVE
+    assert record.decision_message_id == decision_message_id
+    assert record.decision_raw_message == "approve"
+    assert len(executions) == 1
+    assert executions[0].attempt_no == 1
+    assert executions[0].status == AuditExecutionStatus.SUCCEEDED
+    assert json.loads(card.content or "{}")["status"] == AuditRecordStatus.SUCCEEDED.value
+    assert len(tool_messages) == 1
+    assert len(versions) >= 2
+    approved_result_version = InternalMessage.model_validate_json(versions[-1].content)
+    approved_result_payload = json.loads(approved_result_version.content or "{}")
+    assert approved_result_version.tool_call_id == tool_call.id
+    assert approved_result_payload["confirmation_decision"] == "approve"
+    assert detail.original_tool_call_id == tool_call.id
+    assert json.loads(detail.arguments_summary) == tool_call.arguments

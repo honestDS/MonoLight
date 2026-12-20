@@ -442,6 +442,8 @@ app/core/session_reply_queue/
 ```text
 app/core/terminal/
 ├── __init__.py             # 终端能力导出
+├── input.py                # 终端原样输入与按行输入的校验、转换
+├── read_progress.py        # 任务级终端输出已读范围与读取进度规则
 ├── schemas.py              # 终端协议数据结构
 ├── manager.py              # 终端管理兼容导出与组合入口
 ├── manager_common.py       # 管理常量与变更请求契约

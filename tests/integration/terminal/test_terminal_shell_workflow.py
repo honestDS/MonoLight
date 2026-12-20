@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import secrets
 import shlex
 import subprocess
@@ -22,6 +23,7 @@ from app.core.constants import (
     ERR_TERMINAL_COMMAND_REQUEST_CONFLICT,
     ERR_TERMINAL_COMMAND_TIMEOUT,
 )
+from app.core.crud.task.background import background_task_crud
 from app.core.crud.terminal.session import terminal_control_command_crud
 from app.core.dispatchers.context import DispatchContext
 from app.core.exceptions import ParameterException, ResourceNotFoundException
@@ -426,6 +428,285 @@ async def test_terminal_shell_workflow_uses_real_interactive_executors(tmp_path,
                     terminal_session_id=handoff.terminal_session_id,
                     force=True,
                 )
+    finally:
+        await asyncio.wait_for(coordinator.stop(), timeout=STEP_TIMEOUT)
+
+
+@pytest.mark.asyncio
+async def test_terminal_shell_write_preserves_real_pty_line_input_contract(tmp_path, isolated_terminal_database):
+    uid = TEST_UID
+    session_id = TEST_SESSION_ID
+    script_path = (tmp_path / "terminal_line_input.py").resolve()
+    ready_path = (tmp_path / "input_ready").resolve()
+    script_content = (
+        "\n".join(
+            [
+                "import json",
+                "import os",
+                "import sys",
+                "import threading",
+                "",
+                'sys.stdin.reconfigure(encoding="utf-8")',
+                'sys.stdout.reconfigure(encoding="utf-8")',
+                "timer = threading.Timer(30, os._exit, args=(0,))",
+                "timer.daemon = True",
+                "timer.start()",
+                f"with open({str(ready_path)!r}, 'w', encoding='utf-8') as ready_file:",
+                '    ready_file.write("ready")',
+                "index = 0",
+                "while True:",
+                "    raw_line = sys.stdin.readline()",
+                '    if raw_line == "":',
+                "        break",
+                "    index += 1",
+                '    line = raw_line.rstrip("\\r\\n")',
+                '    print(f"ACK {index} {json.dumps(line, ensure_ascii=False)}", flush=True)',
+            ]
+        )
+        + "\n"
+    )
+    await asyncio.to_thread(script_path.write_text, script_content, encoding="utf-8")
+    command = _interactive_python_command(script_path)
+    coordinator = TerminalWorkerCoordinator()
+    line_items = ["中文", "", r"literal\ntext"]
+    normalized_lines = "".join(f"{line}\n" for line in line_items)
+
+    try:
+        async with AsyncSessionLocal() as db:
+            shell_executor = _configure_executor(
+                ShellExecutor(project_root=os.getcwd(), uid=uid),
+                db,
+                uid=uid,
+                session_id=session_id,
+                tool_call_id="pty-line-input-shell-call",
+            )
+            handoff = ShellInteractiveHandoffResult.model_validate(
+                json.loads(
+                    await asyncio.wait_for(
+                        shell_executor.execute(command=command, execution_mode="interactive"),
+                        timeout=STEP_TIMEOUT,
+                    )
+                )
+            )
+
+        assert handoff.status is TerminalSessionStatus.STARTING
+
+        async def _active_auto_watch():
+            async with AsyncSessionLocal() as db:
+                return await background_task_crud.get_active_terminal_watch(
+                    db,
+                    uid,
+                    session_id,
+                    handoff.terminal_session_id,
+                    automatic_only=True,
+                )
+
+        assert await _active_auto_watch() is None
+
+        coordinator.start(inbox=isolated_terminal_database)
+        await _wait_until(
+            lambda: _get_snapshot(handoff.terminal_session_id, uid, session_id),
+            lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING,
+        )
+        try:
+            await _wait_until(
+                lambda: asyncio.to_thread(ready_path.exists),
+                lambda ready: ready,
+                timeout=STEP_TIMEOUT,
+            )
+        except AssertionError as ready_error:
+            try:
+                async with AsyncSessionLocal() as db:
+                    diagnostic_executor = _configure_executor(
+                        TerminalToolExecutor(project_root=os.getcwd(), uid=uid),
+                        db,
+                        uid=uid,
+                        session_id=session_id,
+                        tool_call_id="pty-line-input-ready-diagnostic-read",
+                    )
+                    read_payload = await diagnostic_executor.execute(
+                        "read",
+                        terminal_session_id=handoff.terminal_session_id,
+                        offset=0,
+                        max_bytes=16_384,
+                    )
+            except Exception as read_error:
+                read_payload = f"<terminal read raised {type(read_error).__name__}: {read_error}>"
+            raise AssertionError(f"script ready file did not appear; terminal read payload: {read_payload}\nscript_content:\n{script_content}") from ready_error
+        async with AsyncSessionLocal() as db:
+            terminal_session = await db.get(TerminalSession, handoff.terminal_session_id)
+        assert terminal_session is not None
+        process_identity = terminal_session.process_identity
+        assert process_identity is not None
+        root_pid = process_identity["root_pid"]
+        root_create_time = process_identity["root_create_time"]
+        assert isinstance(root_pid, int)
+        assert isinstance(root_create_time, (int, float))
+        root_process = psutil.Process(root_pid)
+        assert root_process.is_running()
+
+        async with AsyncSessionLocal() as db:
+            write_executor = _configure_executor(
+                TerminalToolExecutor(project_root=os.getcwd(), uid=uid),
+                db,
+                uid=uid,
+                session_id=session_id,
+                tool_call_id="pty-line-input-write-call",
+            )
+            write_result = TerminalWriteResult.model_validate(
+                json.loads(
+                    await write_executor.execute(
+                        "write",
+                        terminal_session_id=handoff.terminal_session_id,
+                        lines=line_items,
+                    )
+                )
+            )
+        assert write_result.action is TerminalAction.WRITE
+        assert write_result.duplicate is False
+        assert write_result.bytes_written == len(normalized_lines.encode("utf-8"))
+        assert write_result.session_status is TerminalSessionStatus.RUNNING
+        async with AsyncSessionLocal() as db:
+            persisted_lines = await terminal_control_command_crud.get_by_session_request(
+                db,
+                handoff.terminal_session_id,
+                write_result.request_id,
+            )
+        assert persisted_lines is not None
+        assert persisted_lines.payload["data"] == normalized_lines
+
+        read_attempt = 0
+
+        async def _read_terminal_output(offset: int) -> TerminalReadResult:
+            nonlocal read_attempt
+            read_attempt += 1
+            async with AsyncSessionLocal() as db:
+                read_executor = _configure_executor(
+                    TerminalToolExecutor(project_root=os.getcwd(), uid=uid),
+                    db,
+                    uid=uid,
+                    session_id=session_id,
+                    tool_call_id=f"pty-line-input-read-{read_attempt}",
+                )
+                return _parse_read_result(
+                    await read_executor.execute(
+                        "read",
+                        terminal_session_id=handoff.terminal_session_id,
+                        offset=offset,
+                        max_bytes=16_384,
+                    )
+                )
+
+        def _ack_lines(output: str) -> list[str]:
+            plain_output = re.sub(
+                r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])",
+                "",
+                output,
+            )
+            return [line for line in plain_output.splitlines() if line.startswith("ACK ")]
+
+        expected_ack_lines = [f"ACK {index} {json.dumps(line, ensure_ascii=False)}" for index, line in enumerate(line_items, start=1)]
+        first_read = await _wait_until(
+            lambda: _read_terminal_output(write_result.read_offset),
+            lambda result: _ack_lines(result.output) == expected_ack_lines,
+            timeout=STEP_TIMEOUT,
+        )
+        assert _ack_lines(first_read.output) == expected_ack_lines
+
+        async with AsyncSessionLocal() as db:
+            duplicate_executor = _configure_executor(
+                TerminalToolExecutor(project_root=os.getcwd(), uid=uid),
+                db,
+                uid=uid,
+                session_id=session_id,
+                tool_call_id="pty-line-input-write-call",
+            )
+            duplicate_result = TerminalWriteResult.model_validate(
+                json.loads(
+                    await duplicate_executor.execute(
+                        "write",
+                        terminal_session_id=handoff.terminal_session_id,
+                        lines=line_items,
+                    )
+                )
+            )
+        assert duplicate_result.request_id == write_result.request_id
+        assert duplicate_result.duplicate is True
+        assert duplicate_result.bytes_written == write_result.bytes_written
+
+        duplicate_read = await _read_terminal_output(write_result.read_offset)
+        assert _ack_lines(duplicate_read.output) == expected_ack_lines
+        assert await _active_auto_watch() is None
+
+        data_line = r"literal\ntext"
+        data_input = data_line + "\n"
+        async with AsyncSessionLocal() as db:
+            data_executor = _configure_executor(
+                TerminalToolExecutor(project_root=os.getcwd(), uid=uid),
+                db,
+                uid=uid,
+                session_id=session_id,
+                tool_call_id="pty-literal-backslash-n-write-call",
+            )
+            data_result = TerminalWriteResult.model_validate(
+                json.loads(
+                    await data_executor.execute(
+                        "write",
+                        terminal_session_id=handoff.terminal_session_id,
+                        data=data_input,
+                    )
+                )
+            )
+        assert data_result.action is TerminalAction.WRITE
+        assert data_result.duplicate is False
+        assert data_result.bytes_written == len(data_input.encode("utf-8"))
+        async with AsyncSessionLocal() as db:
+            persisted_data = await terminal_control_command_crud.get_by_session_request(
+                db,
+                handoff.terminal_session_id,
+                data_result.request_id,
+            )
+        assert persisted_data is not None
+        assert persisted_data.payload["data"] == data_input
+
+        data_read = await _wait_until(
+            lambda: _read_terminal_output(data_result.read_offset),
+            lambda result: f"ACK 4 {json.dumps(data_line, ensure_ascii=False)}" in _ack_lines(result.output),
+            timeout=STEP_TIMEOUT,
+        )
+        assert _ack_lines(data_read.output) == [f"ACK 4 {json.dumps(data_line, ensure_ascii=False)}"]
+        assert await _active_auto_watch() is None
+
+        async with AsyncSessionLocal() as db:
+            close_executor = _configure_executor(
+                TerminalToolExecutor(project_root=os.getcwd(), uid=uid),
+                db,
+                uid=uid,
+                session_id=session_id,
+                tool_call_id="pty-line-input-close-call",
+            )
+            close_result = json.loads(
+                await close_executor.execute(
+                    "close",
+                    terminal_session_id=handoff.terminal_session_id,
+                    force=True,
+                )
+            )
+        assert close_result["action"] == TerminalAction.CLOSE.value
+        assert close_result["session_status"] == TerminalSessionStatus.EXITED.value
+        assert close_result["resources_released"] is True
+
+        async def _root_process_released() -> bool:
+            try:
+                process = psutil.Process(root_pid)
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                return True
+            try:
+                return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE or process.create_time() != root_create_time
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                return True
+
+        assert await _wait_until(_root_process_released, lambda released: released, timeout=STEP_TIMEOUT)
     finally:
         await asyncio.wait_for(coordinator.stop(), timeout=STEP_TIMEOUT)
 

@@ -9,7 +9,7 @@ import app.core.terminal.watcher as watcher_module
 import app.core.tools.terminal as terminal_tool_module
 from app.core.background_tasks import runner as runner_module
 from app.core.background_tasks.terminal_watch_reply import prepare_terminal_auto_watch_resume, route_terminal_auto_watch_reply
-from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY, SHELL_TOOL_NAME
+from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY, TERMINAL_TOOL_NAME
 from app.core.crud.session.external_work import external_work_crud
 from app.core.crud.session.reply_stream_event import session_reply_stream_event_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
@@ -38,6 +38,7 @@ from tests.integration.terminal.terminal_auto_watch_support import (
     _complete_auto_watch,
     _create_claimed_auto_watch,
     _create_claimed_reply_work,
+    _empty_terminal_read_receipt,
     _submit_terminal_watch_subscription,
     _terminal_watch_tasks,
     terminal_auto_watch_database,
@@ -340,17 +341,15 @@ async def test_terminal_close_reply_delivery_cancels_origin_or_preserves_watch_f
     stop_worker_id = "terminal-close-stop-worker"
     tool_call = InternalToolCall(
         id="terminal-close-origin-shell-call",
-        name=SHELL_TOOL_NAME,
+        name=TERMINAL_TOOL_NAME,
         arguments={
-            "command": "echo terminal-close-origin",
-            "execution_mode": "interactive",
+            "operation": "read",
+            "terminal_session_id": TERMINAL_SESSION_ID,
+            "offset": 0,
+            "read_output": True,
         },
     )
-    receipt_payload = {
-        "status": "succeeded",
-        "terminal_session_id": TERMINAL_SESSION_ID,
-        "session_status": TerminalSessionStatus.RUNNING.value,
-    }
+    receipt_payload = _empty_terminal_read_receipt(TERMINAL_SESSION_ID)
 
     async with terminal_auto_watch_database() as db:
         origin_work, auto_task = await _create_claimed_auto_watch(db, worker_id=origin_worker_id)
@@ -614,13 +613,23 @@ async def test_terminal_close_replies_clear_only_the_closed_terminal_watch_slot(
     terminal_calls = [
         InternalToolCall(
             id="terminal-close-two-first-shell-call",
-            name=SHELL_TOOL_NAME,
-            arguments={"command": "echo terminal-close-two-first", "execution_mode": "interactive"},
+            name=TERMINAL_TOOL_NAME,
+            arguments={
+                "operation": "read",
+                "terminal_session_id": TERMINAL_SESSION_ID,
+                "offset": 0,
+                "read_output": True,
+            },
         ),
         InternalToolCall(
             id="terminal-close-two-second-shell-call",
-            name=SHELL_TOOL_NAME,
-            arguments={"command": "echo terminal-close-two-second", "execution_mode": "interactive"},
+            name=TERMINAL_TOOL_NAME,
+            arguments={
+                "operation": "read",
+                "terminal_session_id": SECOND_TERMINAL_SESSION_ID,
+                "offset": 0,
+                "read_output": True,
+            },
         ),
     ]
     terminal_ids = [TERMINAL_SESSION_ID, SECOND_TERMINAL_SESSION_ID]
@@ -635,6 +644,7 @@ async def test_terminal_close_replies_clear_only_the_closed_terminal_watch_slot(
         "next_offset": 0,
         "latest_offset": 0,
         "output": "",
+        "output_truncated": False,
     }
 
     async with terminal_auto_watch_database() as db:
@@ -665,14 +675,7 @@ async def test_terminal_close_replies_clear_only_the_closed_terminal_watch_slot(
                 InternalMessage(
                     role=MessageRole.TOOL,
                     tool_call_id=tool_call.id,
-                    content=json.dumps(
-                        {
-                            "status": "succeeded",
-                            "terminal_session_id": terminal_session_id,
-                            "session_status": TerminalSessionStatus.RUNNING.value,
-                        },
-                        ensure_ascii=False,
-                    ),
+                    content=json.dumps(_empty_terminal_read_receipt(terminal_session_id), ensure_ascii=False),
                 ),
                 [],
                 [],

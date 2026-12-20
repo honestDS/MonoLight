@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -7,6 +8,7 @@ from sqlmodel import select
 
 import app.core.audit.service as audit_service_module
 import app.core.confirmation.service as confirmation_service_module
+from app.core.audit.integrity import build_tool_call_integrity_snapshot, serialize_tool_arguments
 from app.core.audit.persistence import persist_prepared_audit_round
 from app.core.constants import AUDIT_TERMINAL_CONTEXT_MAX_CHARS, AUDIT_TERMINAL_HISTORY_LIMIT
 from app.core.crud.audit.audit import audit_crud
@@ -303,11 +305,35 @@ async def test_get_audit_context_bounds_recent_terminal_history(audit_database) 
     assert len(context["command"]) + sum(len(item.get(field, "")) for item in history for field in ("data", "output") if isinstance(item.get(field), str)) <= AUDIT_TERMINAL_CONTEXT_MAX_CHARS
 
 
+@pytest.mark.parametrize(
+    ("input_arguments", "expected_data"),
+    [
+        (
+            {"data": "echo should wait for confirmation\n"},
+            "echo should wait for confirmation\n",
+        ),
+        (
+            {"lines": ["echo should wait for confirmation"]},
+            "echo should wait for confirmation\n",
+        ),
+        (
+            {"lines": ["", "中文", r"literal\ntext"]},
+            "\n中文\nliteral\\ntext\n",
+        ),
+        (
+            {"lines": ["x" * 20_000]},
+            "x" * 20_000 + "\n",
+        ),
+    ],
+    ids=["data", "lines", "lines-empty-and-unicode", "lines-long"],
+)
 @pytest.mark.asyncio
 async def test_terminal_write_scoring_and_summary_share_read_only_context(
     audit_database,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    input_arguments: dict[str, Any],
+    expected_data: str,
 ) -> None:
     await _seed_audit_channel(audit_database)
     monkeypatch.setattr(ModelChannel, "get_decrypted_api_key", lambda _channel: "test-key")
@@ -316,11 +342,24 @@ async def test_terminal_write_scoring_and_summary_share_read_only_context(
         audit_database,
         controls=[_terminal_control("existing-write", payload={"data": "echo prior\n"})],
     )
-    original_data = "echo should wait for confirmation\n"
+    original_arguments = {
+        "terminal_session_id": TERMINAL_SESSION_ID,
+        "operation": "write",
+        **input_arguments,
+    }
     tool_call = InternalToolCall(
         id="pending-terminal-write",
         name="terminal_tool",
-        arguments={"terminal_session_id": TERMINAL_SESSION_ID, "operation": "write", "data": original_data},
+        arguments=deepcopy(original_arguments),
+    )
+    integrity_snapshot = build_tool_call_integrity_snapshot(
+        tool_call_id=tool_call.id,
+        turn_index=0,
+        tool_name=tool_call.name,
+        arguments=original_arguments,
+        uid=UID,
+        session_id=SESSION_ID,
+        working_directory=tmp_path,
     )
     generate_calls: list[dict[str, Any]] = []
 
@@ -355,9 +394,13 @@ async def test_terminal_write_scoring_and_summary_share_read_only_context(
     terminal_context = scoring_call["terminal_context"]
     assert terminal_context == summary_call["terminal_context"]
     assert [item["data"] for item in terminal_context["history"]] == ["echo prior\n"]
-    assert scoring_call["arguments"]["data"] == original_data
-    assert summary_call["arguments"]["data"] == original_data
-    assert tool_call.arguments["data"] == original_data
+    expected_arguments = {"terminal_session_id": TERMINAL_SESSION_ID, "operation": "write", "data": expected_data}
+    for payload, call in ((scoring_payload, scoring_call), (summary_payload, summary_call)):
+        assert call["arguments"] == expected_arguments
+        assert "terminal_input" not in call
+        assert "lines" not in call
+        assert json.dumps(payload, ensure_ascii=False).count(json.dumps(expected_data, ensure_ascii=False)) == 1
+    assert tool_call.arguments == original_arguments
 
     async with audit_database() as db:
         record = await audit_crud.get_record(db, result.audit_record_id)
@@ -369,6 +412,8 @@ async def test_terminal_write_scoring_and_summary_share_read_only_context(
     assert len(details) == 1
     assert details[0].conclusion is AuditToolConclusion.PENDING
     assert details[0].score == 5
+    assert details[0].arguments_summary == serialize_tool_arguments(original_arguments)[:1000]
+    assert details[0].arguments_hash == integrity_snapshot.arguments_sha256
     assert len(controls) == 1
     assert terminal_session is not None and terminal_session.status is TerminalSessionStatus.RUNNING
 

@@ -1,5 +1,9 @@
 import asyncio
+import errno
 import json
+import os
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -664,3 +668,187 @@ def test_compact_truncation_notice_is_shorter_than_full_notice(monkeypatch):
     )
 
     assert result.content == TOOL_RESULT_COMPACT_TRUNCATION_NOTICE
+
+
+def _spill_tool_result(content, spill_dir, *, uid="user-1", tool_call_id="call-1"):
+    message = InternalMessage(role=MessageRole.TOOL, content=content, tool_call_id=tool_call_id)
+    stats = truncate_tool_result_module.truncate_tool_messages_for_budget(
+        [message],
+        context_window_k=1,
+        budget_tokens=500,
+        uid=uid,
+        session_id="session-1",
+        spill_dir=spill_dir,
+    )
+
+    assert stats.truncated_count == 1
+    assert stats.removed_chars > 0
+    assert message.content != content
+    result = json.loads(message.content)
+    path = Path(result["full_result_path"])
+    assert path.read_bytes() == content.encode("utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        json.dumps({"output": "中文\r\n下一行\n字面量\\n" * 500}, ensure_ascii=False, indent=2).replace("\n", "\r\n"),
+        "中文\r\n下一行\n字面量\\n" * 500,
+    ],
+    ids=["json", "text"],
+)
+def test_tool_result_spill_reuses_identical_utf8_file(tmp_path, content):
+    path = _spill_tool_result(content, tmp_path)
+    old_time_ns = 1_600_000_000_000_000_000
+    os.utime(path, ns=(old_time_ns, old_time_ns))
+    old_mtime_ns = path.stat().st_mtime_ns
+
+    repeated_path = _spill_tool_result(content, tmp_path, tool_call_id="call-2")
+
+    assert repeated_path == path
+    assert repeated_path.stat().st_mtime_ns > old_mtime_ns
+    assert list(tmp_path.glob("tool_result_*.txt")) == [path]
+
+
+def test_tool_result_spill_reuses_file_removed_during_touch(monkeypatch, tmp_path):
+    content = "复用时被清理的完整结果\r\n" * 1000
+    path = _spill_tool_result(content, tmp_path)
+    original_utime = os.utime
+    cleanup = {"done": False}
+
+    def remove_before_touch(target, *args, **kwargs):
+        if Path(target) == path and not cleanup["done"]:
+            cleanup["done"] = True
+            path.unlink()
+        return original_utime(target, *args, **kwargs)
+
+    monkeypatch.setattr(truncate_tool_result_module.os, "utime", remove_before_touch)
+
+    repeated_path = _spill_tool_result(content, tmp_path, tool_call_id="call-2")
+
+    assert cleanup["done"] is True
+    assert repeated_path == path
+    assert repeated_path.read_bytes() == content.encode("utf-8")
+    assert list(tmp_path.glob("tool_result_*.txt")) == [path]
+
+
+def test_tool_result_spill_separates_changed_content_and_recreates_missing_file(tmp_path):
+    content = "原始结果\r\n" * 1000
+    changed_content = content + "新增内容"
+    path = _spill_tool_result(content, tmp_path)
+    changed_path = _spill_tool_result(changed_content, tmp_path)
+
+    assert changed_path != path
+    assert path.read_bytes() == content.encode("utf-8")
+    path.unlink()
+
+    recreated_path = _spill_tool_result(content, tmp_path)
+
+    assert recreated_path == path
+    assert changed_path.read_bytes() == changed_content.encode("utf-8")
+    assert set(tmp_path.glob("tool_result_*.txt")) == {path, changed_path}
+
+
+def test_tool_result_spill_isolates_user_directories(tmp_path):
+    content = "用户结果\n" * 1000
+    first_dir = tmp_path / "user-1"
+    second_dir = tmp_path / "user-2"
+    first_path = _spill_tool_result(content, first_dir, uid="user-1")
+    second_path = _spill_tool_result(content, second_dir, uid="user-2")
+
+    assert first_path != second_path
+    assert first_path.parent == first_dir.resolve()
+    assert second_path.parent == second_dir.resolve()
+    assert list(first_dir.iterdir()) == [first_path]
+    assert list(second_dir.iterdir()) == [second_path]
+
+
+@pytest.mark.parametrize(
+    "executor_type",
+    [ThreadPoolExecutor, ProcessPoolExecutor],
+    ids=["threads", "processes"],
+)
+def test_tool_result_spill_reuses_file_for_concurrent_calls(tmp_path, executor_type):
+    content = "并发结果\r\n字面量\\n\n" * 1000
+    with executor_type(max_workers=4) as executor:
+        paths = list(executor.map(_spill_tool_result, [content] * 8, [tmp_path] * 8))
+
+    assert len(set(paths)) == 1
+    assert paths[0].read_bytes() == content.encode("utf-8")
+    assert list(tmp_path.iterdir()) == [paths[0]]
+
+
+def test_public_spill_succeeds_when_hard_links_are_unsupported(monkeypatch, tmp_path):
+    content = "不支持硬链接时仍能转存\r\n" * 1000
+
+    def fail_link(_source, _target):
+        raise OSError(errno.ENOTSUP, "hard links are not supported")
+
+    monkeypatch.setattr(truncate_tool_result_module.os, "link", fail_link)
+
+    path = _spill_tool_result(content, tmp_path)
+
+    assert path.read_bytes() == content.encode("utf-8")
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_public_spill_restores_overwritten_result_file(tmp_path):
+    content = "原始结果被覆盖后应恢复\r\n" * 1000
+    path = _spill_tool_result(content, tmp_path)
+    path.write_bytes(b"overwritten result")
+
+    repeated_path = _spill_tool_result(content, tmp_path, tool_call_id="call-2")
+
+    assert repeated_path == path
+    assert repeated_path.read_bytes() == content.encode("utf-8")
+
+
+def test_public_spill_propagates_replace_permission_error_and_cleans_temp_file(monkeypatch, tmp_path):
+    content = "发布权限错误结果\r\n" * 1000
+    error = PermissionError("publication denied")
+
+    def fail_replace(_source, _target):
+        raise error
+
+    monkeypatch.setattr(truncate_tool_result_module.os, "replace", fail_replace)
+
+    with pytest.raises(PermissionError) as exc_info:
+        _spill_tool_result(content, tmp_path)
+
+    assert exc_info.value is error
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_public_spill_keeps_real_locks_in_project_temp_and_isolates_result_paths(monkeypatch, tmp_path):
+    project_temp = tmp_path / "project-temp"
+    result_dir = tmp_path / "workspace" / "tool_results"
+    other_dir = tmp_path / "other-workspace" / "tool_results"
+    content = "完整的中文转存结果\r\n下一行\n" * 1000
+    lock_paths = []
+    real_file_lock = truncate_tool_result_module.FileLock
+
+    def record_lock(lock_path):
+        lock_paths.append(Path(lock_path))
+        return real_file_lock(lock_path)
+
+    monkeypatch.setattr(truncate_tool_result_module, "TEMP_DIR", project_temp)
+    monkeypatch.setattr(truncate_tool_result_module, "FileLock", record_lock)
+
+    path = _spill_tool_result(content, result_dir)
+    repeated_path = _spill_tool_result(content, result_dir, tool_call_id="call-2")
+
+    assert repeated_path == path
+    assert path.read_bytes() == content.encode("utf-8")
+    assert len(lock_paths) == 2
+    assert lock_paths[0] == lock_paths[1]
+    assert lock_paths[0].parent == project_temp.resolve()
+    assert list(result_dir.iterdir()) == [path]
+
+    other_path = _spill_tool_result(content, other_dir, uid="user-2")
+
+    assert other_path != path
+    assert len(lock_paths) == 3
+    assert lock_paths[2] != lock_paths[0]
+    assert lock_paths[2].parent == project_temp.resolve()
+    assert list(other_dir.iterdir()) == [other_path]

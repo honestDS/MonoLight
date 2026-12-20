@@ -13,10 +13,13 @@ import app.core.tools.terminal as terminal_module
 from app.core.constants import (
     ERR_TERMINAL_COMMAND_TIMEOUT,
     ERR_TERMINAL_TOOL_OPERATION_INVALID,
+    ERR_TERMINAL_WRITE_INPUT_INVALID,
     ERR_TOOL_MISSING_REQUIRED_ARGUMENTS,
+    TERMINAL_WRITE_MAX_CHARS,
 )
 from app.core.dispatchers.context import DispatchContext
 from app.core.exceptions import ParameterException
+from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.terminal import (
     ALL_TERMINAL_ACTIONS,
     TerminalAction,
@@ -27,8 +30,10 @@ from app.core.terminal import (
     TerminalReadResult,
     TerminalSessionSnapshot,
     TerminalSessionStatus,
+    TerminalWriteRequest,
     TerminalWriteResult,
 )
+from app.core.terminal.input import normalize_terminal_write_input
 from app.core.terminal.pty_base import PtyResourceSnapshot
 from app.core.terminal.session_runtime_commands import TerminalSessionRuntimeCommands
 from app.core.terminal.watch_schema import TerminalWatchRequest
@@ -395,6 +400,7 @@ async def test_watch_terminal_read_on_timeout_isolated_from_default(
         "output": expected_output,
         "start_offset": 0,
         "next_offset": expected_next_offset,
+        "oldest_available_offset": 0,
         "latest_offset": 14,
         "output_truncated": False,
         "eof": False,
@@ -438,6 +444,14 @@ def test_terminal_tool_schemas_match_protocol_defaults_and_bounds():
                 },
                 "terminal_session_id": {},
                 "data": {"minLength": 1, "maxLength": 65_536},
+                "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "string",
+                        "pattern": r"^(?![\s\S]*[\r\n])[\s\S]*$",
+                    },
+                },
                 "request_id": {
                     "type": "string",
                     "minLength": 16,
@@ -494,13 +508,27 @@ def test_terminal_tool_schemas_match_protocol_defaults_and_bounds():
 
 
 @pytest.mark.asyncio
-async def test_terminal_executors_use_protocol_results_and_stable_request_ids(monkeypatch):
+@pytest.mark.parametrize(
+    ("write_arguments", "expected_write_data"),
+    [
+        pytest.param({"data": "输入\n"}, "输入\n", id="data"),
+        pytest.param({"lines": ["输入"]}, "输入\n", id="lines"),
+    ],
+)
+async def test_terminal_executors_use_protocol_results_and_stable_request_ids(
+    monkeypatch,
+    write_arguments,
+    expected_write_data,
+):
     control_requests = []
     read_requests = []
     command_results = {}
     command_kinds = {}
     wait_timeouts = []
-    write_result_payload = _write_command_result(bytes_written=5, output_offset_before_write=8)
+    write_result_payload = _write_command_result(
+        bytes_written=len(expected_write_data.encode("utf-8")),
+        output_offset_before_write=8,
+    )
     snapshot = _snapshot(next_offset=14)
 
     async def get_snapshot(*args, **kwargs):
@@ -616,7 +644,7 @@ async def test_terminal_executors_use_protocol_results_and_stable_request_ids(mo
         await write_executor.execute(
             operation="write",
             terminal_session_id=TERMINAL_SESSION_ID,
-            data="input",
+            **write_arguments,
         )
     )
     write_result = TerminalWriteResult.model_validate(write_payload)
@@ -624,12 +652,12 @@ async def test_terminal_executors_use_protocol_results_and_stable_request_ids(mo
         await write_executor.execute(
             operation="write",
             terminal_session_id=TERMINAL_SESSION_ID,
-            data="input",
+            **write_arguments,
         )
     )
     repeated_write_result = TerminalWriteResult.model_validate(repeated_write_payload)
     assert write_result.action is TerminalAction.WRITE
-    assert write_result.bytes_written == 5
+    assert write_result.bytes_written == len(expected_write_data.encode("utf-8"))
     assert write_result.read_offset == 8
     expected_write_fields = {
         "terminal_session_id",
@@ -641,7 +669,7 @@ async def test_terminal_executors_use_protocol_results_and_stable_request_ids(mo
         "read_offset",
     }
     assert set(write_payload) == expected_write_fields
-    assert write_payload["bytes_written"] == 5
+    assert write_payload["bytes_written"] == len(expected_write_data.encode("utf-8"))
     assert write_payload["read_offset"] == 8
     assert set(repeated_write_payload) == expected_write_fields
     assert write_result.duplicate is False
@@ -690,6 +718,9 @@ async def test_terminal_executors_use_protocol_results_and_stable_request_ids(mo
     assert len(set(all_action_request_ids.values())) == len(all_action_request_ids)
     write_requests = [request for request in control_requests if request.action is TerminalAction.WRITE]
     assert len(write_requests) == 2
+    assert all(isinstance(request, TerminalWriteRequest) for request in write_requests)
+    assert [request.data for request in write_requests] == [expected_write_data, expected_write_data]
+    assert [len(request.data.encode("utf-8")) for request in write_requests] == [len(expected_write_data.encode("utf-8"))] * 2
     assert write_requests[0].request_id == write_requests[1].request_id
     assert write_requests[0].request_id == _executor()._derive_request_id(TerminalAction.WRITE)
     assert len(read_requests) == 1
@@ -752,14 +783,10 @@ async def test_terminal_read_returns_write_request_status_without_enqueuing(monk
             raise AssertionError("terminal_read query must not read output")
         return read_result
 
-    async def unexpected_auto_watch(*args, **kwargs):
-        raise AssertionError("terminal_read must not register an automatic watch")
-
     monkeypatch.setattr(terminal_module.terminal_session_manager, "get_snapshot", get_snapshot)
     monkeypatch.setattr(terminal_module.terminal_session_manager, "get_write_status", get_write_status)
     monkeypatch.setattr(terminal_module.terminal_session_manager, "enqueue_control", unexpected_enqueue)
     monkeypatch.setattr(terminal_module.terminal_session_manager, "enqueue_read", unexpected_enqueue)
-    monkeypatch.setattr(terminal_module, "ensure_terminal_auto_watch", unexpected_auto_watch)
 
     executor = _executor()
     monkeypatch.setattr(executor, "_read_once", read_once)
@@ -971,8 +998,8 @@ async def test_terminal_write_confirmation_failure_or_timeout_is_not_retried(
         (
             "write",
             {},
-            ERR_TOOL_MISSING_REQUIRED_ARGUMENTS,
-            {"fields": "data"},
+            ERR_TERMINAL_WRITE_INPUT_INVALID,
+            {},
         ),
         (
             "resize",
@@ -987,7 +1014,7 @@ async def test_terminal_write_confirmation_failure_or_timeout_is_not_retried(
             {"operation": "invalid_op"},
         ),
     ],
-    ids=["missing-write-data", "missing-resize-dimensions", "invalid-operation"],
+    ids=["missing-write-input", "missing-resize-dimensions", "invalid-operation"],
 )
 async def test_terminal_tool_executor_rejects_invalid_parameters(operation, arguments, expected_key, expected_kwargs):
     executor = _executor()
@@ -1001,3 +1028,95 @@ async def test_terminal_tool_executor_rejects_invalid_parameters(operation, argu
 
     assert raised.value.message_spec.key == expected_key
     assert raised.value.kwargs == expected_kwargs
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        pytest.param({"lines": ["第一行", "第二行"]}, "第一行\n第二行\n", id="chinese-multiline"),
+        pytest.param({"lines": [""]}, "\n", id="empty-line-sends-enter"),
+        pytest.param({"lines": ["literal\\ntext"]}, "literal\\ntext\n", id="lines-literal-backslash-n"),
+        pytest.param({"data": "\x00\x01\x1b\x7f"}, "\x00\x01\x1b\x7f", id="data-control-characters"),
+        pytest.param({"data": "left\tright"}, "left\tright", id="data-tab"),
+        pytest.param({"data": "first\nsecond"}, "first\nsecond", id="data-actual-lf"),
+        pytest.param({"data": "first\\nsecond"}, "first\\nsecond", id="data-literal-backslash-n"),
+        pytest.param({"lines": ["x" * 65_535]}, "x" * 65_535 + "\n", id="lines-limit-includes-appended-lf"),
+    ],
+)
+def test_normalize_terminal_write_input_preserves_valid_input(arguments, expected):
+    assert normalize_terminal_write_input(arguments) == expected
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param({"data": "raw", "lines": ["line"]}, id="both"),
+        pytest.param({"data": None, "lines": ["line"]}, id="null-data-and-valid-lines"),
+        pytest.param({"data": "raw", "lines": None}, id="null-lines-and-valid-data"),
+        pytest.param({"data": ""}, id="empty-data"),
+        pytest.param({"data": None}, id="null-data"),
+        pytest.param({"data": 1}, id="non-string-data"),
+        pytest.param({"lines": []}, id="empty-lines"),
+        pytest.param({"lines": "line"}, id="non-list-lines"),
+        pytest.param({"lines": ("line",)}, id="tuple-lines"),
+        pytest.param({"lines": ["line", 1]}, id="mixed-line-elements"),
+        pytest.param({"lines": ["first\r\nsecond"]}, id="line-with-crlf"),
+        pytest.param({"lines": ["first\rsecond"]}, id="line-with-cr"),
+        pytest.param({"lines": ["first\nsecond"]}, id="line-with-lf"),
+        pytest.param({"lines": ["x" * 65_536]}, id="normalized-lines-over-limit"),
+        pytest.param({"data": "x" * 65_537}, id="data-over-limit"),
+    ],
+)
+def test_normalize_terminal_write_input_rejects_invalid_input(arguments):
+    with pytest.raises(ParameterException) as raised:
+        normalize_terminal_write_input(arguments)
+
+    assert raised.value.message_spec.key == ERR_TERMINAL_WRITE_INPUT_INVALID
+    assert raised.value.kwargs == {}
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected_fragments"),
+    [
+        pytest.param(
+            "zh",
+            (
+                "lines 必须是非空字符串数组",
+                "data 必须是非空字符串",
+                r"字面量 \n",
+                f"转换后内容最多 {TERMINAL_WRITE_MAX_CHARS} 个字符",
+            ),
+            id="zh",
+        ),
+        pytest.param(
+            "en",
+            (
+                "`lines` must be a non-empty array of strings",
+                'Use non-empty `data="text"` for raw input',
+                r"literal `\n`",
+                f"no longer than {TERMINAL_WRITE_MAX_CHARS:,} characters",
+            ),
+            id="en",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param({"data": "x" * (TERMINAL_WRITE_MAX_CHARS + 1)}, id="data-over-limit"),
+        pytest.param({"lines": ["x" * TERMINAL_WRITE_MAX_CHARS]}, id="normalized-lines-over-limit"),
+    ],
+)
+def test_normalize_terminal_write_input_localizes_over_limit_error(locale, expected_fragments, arguments):
+    token = set_current_locale(locale)
+    try:
+        with pytest.raises(ParameterException) as raised:
+            normalize_terminal_write_input(arguments)
+
+        message = str(raised.value)
+        assert raised.value.message_spec.key == ERR_TERMINAL_WRITE_INPUT_INVALID
+        assert all(fragment in message for fragment in expected_fragments)
+        assert "{" not in message and "}" not in message
+    finally:
+        reset_current_locale(token)

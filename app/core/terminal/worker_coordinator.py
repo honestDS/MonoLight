@@ -331,6 +331,8 @@ class TerminalWorkerCoordinator:
             self._runtime_tasks.pop(terminal_session_id, None)
 
     async def _recover_session(self, terminal_session: TerminalSession) -> None:
+        from app.core.background_tasks.terminal_watch_coordinator import persist_terminal_loss
+
         cleanup_result = await cleanup_terminal_process_identity(terminal_session.process_identity)
         if cleanup_result.errors:
             logger.error(
@@ -370,6 +372,11 @@ class TerminalWorkerCoordinator:
                 failure_reason,
                 worker_id=self._worker_id,
                 commit=False,
+            )
+            await persist_terminal_loss(
+                db,
+                terminal_session_id=terminal_session.terminal_session_id,
+                worker_id=self._worker_id,
             )
             await terminal_session_crud.release_claim(
                 db,

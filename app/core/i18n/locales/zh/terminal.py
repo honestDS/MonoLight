@@ -1,3 +1,5 @@
+from app.core.constants import TERMINAL_WRITE_MAX_CHARS
+
 MESSAGES = {
     "ERR_TERMINAL_TOOL_OPERATION_INVALID": "终端工具操作无效：{operation}",
     "ERR_TERMINAL_STATUS_TARGET_INVALID": "终端会话目标状态无效：{target}",
@@ -24,6 +26,9 @@ MESSAGES = {
     "ERR_TERMINAL_COMMAND_FAILED": "终端命令执行失败：{error}",
     "ERR_TERMINAL_COMMAND_TIMEOUT": "等待终端命令 {command_id} 结果超时：{timeout} 秒",
     "ERR_TERMINAL_COMMAND_RESULT_ERROR_EXCLUSIVE": "终端控制命令必须且只能提供 result 或 error 之一",
+    "ERR_TERMINAL_WRITE_INPUT_INVALID": (
+        f'write 必须且只能提供 lines 或 data。lines 必须是非空字符串数组，每项一行且不得含真实回车或换行（请拆成多个元素）；例如 lines=["第一行","第二行"]，空行用 [""] 表示仅回车。原样输入用 data="内容"，data 必须是非空字符串，不会自动补回车或将字面量 \\n 转成换行；转换后内容最多 {TERMINAL_WRITE_MAX_CHARS} 个字符。'
+    ),
     "ERR_TERMINAL_MUTATING_REQUEST_REQUIRED": "必须提供终端写入、调整大小或关闭请求",
     "ERR_TERMINAL_PTY_CONFIG_INVALID": "PTY 配置无效：{field}",
     "ERR_TERMINAL_PTY_PLATFORM_UNSUPPORTED": "不支持的 PTY 平台：{platform}",

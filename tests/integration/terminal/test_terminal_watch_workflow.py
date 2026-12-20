@@ -7,7 +7,7 @@ import pytest_asyncio
 
 import app.core.terminal.watcher as watcher_module
 import app.core.tools.terminal_watch as terminal_watch_module
-from app.core.background_tasks.terminal_watch_coordinator import create_terminal_watch_subscription
+from app.core.background_tasks.terminal_watch_coordinator import create_terminal_auto_watch, create_terminal_watch_subscription
 from app.core.constants import TERMINAL_WATCH_TOOL_NAME
 from app.core.crud.task.background import background_task_crud
 from app.core.dispatchers.context import DispatchContext
@@ -511,6 +511,291 @@ async def test_coordinator_watch_extends_deadline_for_continuous_output_until_pr
     assert result["matched_watch_task_ids"] == []
     assert result["watch_results"] == {}
     assert len(snapshot_calls) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "final_status", "expected_event"),
+    [
+        pytest.param("first_output", None, "output", id="settles-from-first-output"),
+        pytest.param("exited", TerminalSessionStatus.EXITED, "process_exit", id="exits-before-settle"),
+        pytest.param("failed", TerminalSessionStatus.FAILED, "terminal_error", id="fails-before-settle"),
+        pytest.param("reconfigured", None, "output", id="active-process-exit-switches-to-output"),
+    ],
+)
+async def test_automatic_output_window_uses_first_output_and_current_offset(
+    terminal_watch_database,
+    monkeypatch,
+    scenario: str,
+    final_status: TerminalSessionStatus | None,
+    expected_event: str,
+) -> None:
+    factory = terminal_watch_database
+    driver = _BufferDriver()
+    clock = _controlled_clock(monkeypatch)
+    observation_started = clock["now"]
+
+    if scenario == "reconfigured":
+        await _append_output(factory, driver, "old")
+    initial_condition = {
+        "reconfigured": "process_exit",
+        "first_output": "output",
+        "exited": "output",
+        "failed": "output",
+    }[scenario]
+    expected_start_offset = driver.buffer.state().next_offset
+    async with factory() as db:
+        task = await create_terminal_auto_watch(
+            db,
+            uid=UID,
+            session_id=SESSION_ID,
+            profile_id=PROFILE_ID,
+            terminal_session_id=TERMINAL_SESSION_ID,
+            after_offset=0,
+            condition=initial_condition,
+        )
+    assert task is not None and task.id is not None
+    assert "settle_seconds" not in task.arguments
+    request = TerminalWatchRequest.model_validate(task.arguments)
+    assert request.settle_seconds == 2
+
+    expected_output = "N"
+    expected_next_offset = expected_start_offset + len(expected_output)
+    expected_status = TerminalSessionStatus.RUNNING
+    expected_time = observation_started + timedelta(seconds=6)
+
+    async def _finish_with_output() -> None:
+        assert final_status is not None
+        terminal_output = "E" if final_status is TerminalSessionStatus.EXITED else "F"
+        await _append_output(factory, driver, terminal_output)
+        driver.eof = True
+        await _sync_session(
+            factory,
+            driver,
+            status=final_status,
+            exit_code=0 if final_status is TerminalSessionStatus.EXITED else None,
+            failure_reason=None if final_status is TerminalSessionStatus.EXITED else "terminal failed",
+        )
+
+    async def _switch_to_output() -> None:
+        boundary = driver.buffer.state().next_offset
+        async with factory() as db:
+            updated_task = await create_terminal_auto_watch(
+                db,
+                uid=UID,
+                session_id=SESSION_ID,
+                profile_id=PROFILE_ID,
+                terminal_session_id=TERMINAL_SESSION_ID,
+                after_offset=boundary,
+                condition="output",
+            )
+        assert updated_task is not None
+
+    script = [
+        (0, None),
+        (2.5, _switch_to_output),
+        (0.5, None),
+        (0.75, None),
+        (0.25, _append_action(factory, driver, "N")),
+        (2, None),
+    ]
+
+    if scenario == "first_output":
+        script = [
+            (0, None),
+            (1, None),
+            (1, _append_action(factory, driver, "a")),
+            (0.5, _append_action(factory, driver, "b")),
+            (0.5, _append_action(factory, driver, "c")),
+            (1, _append_action(factory, driver, "d")),
+        ]
+        expected_output = "abcd"
+        expected_start_offset = 0
+        expected_next_offset = 4
+        expected_status = TerminalSessionStatus.RUNNING
+        expected_time = observation_started + timedelta(seconds=4)
+
+    if scenario in {"exited", "failed"}:
+        assert final_status is not None
+        script = [
+            (0, _append_action(factory, driver, "A")),
+            (1, _finish_with_output),
+        ]
+        expected_output = "A" + ("E" if final_status is TerminalSessionStatus.EXITED else "F")
+        expected_start_offset = 0
+        expected_next_offset = 2
+        expected_status = final_status
+        expected_time = observation_started + timedelta(seconds=1)
+
+    _install_snapshot_script(monkeypatch, clock, script)
+    monkeypatch.setattr(watcher_module, "_read", _read_adapter(driver))
+    result = await asyncio.wait_for(
+        watcher_module.watch_terminal(
+            task_id=task.id,
+            uid=UID,
+            session_id=SESSION_ID,
+            request=request,
+            deadline=observation_started + timedelta(seconds=8),
+            read_on_timeout=True,
+            idle_timeout=3,
+            subscription_profile_id=PROFILE_ID,
+            subscription_states=task.extra.get("watch_states"),
+        ),
+        timeout=2,
+    )
+
+    assert result["event"] == expected_event
+    assert result["condition"] == "output"
+    assert result["observed_at"] == expected_time.isoformat()
+    assert clock["now"] == expected_time
+    assert result["session_status"] == expected_status.value
+    assert result["output"] == expected_output
+    assert result["after_offset"] == expected_start_offset
+    assert result["start_offset"] == expected_start_offset
+    assert result["next_offset"] == expected_next_offset
+    assert result["latest_offset"] == expected_next_offset
+    assert result["output_truncated"] is False
+    assert result["eof"] is (final_status is not None)
+    assert result["exit_code"] == (0 if final_status is TerminalSessionStatus.EXITED else None)
+    assert result["failure_reason"] == ("terminal failed" if final_status is TerminalSessionStatus.FAILED else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "initial_offset", "join_offset", "idle_timeout"),
+    [
+        pytest.param("short_idle", 0, None, 1, id="settle-outlasts-idle-timeout"),
+        pytest.param("later_join", 0, 3, 3, id="later-offset-keeps-original-start"),
+        pytest.param("earlier_join", 3, 0, 3, id="earlier-offset-keeps-first-output-time"),
+        pytest.param("large_output", 0, None, 1, id="large-output-starts-at-cursor"),
+    ],
+)
+async def test_automatic_output_window_preserves_deadline_and_read_cursor(
+    terminal_watch_database,
+    monkeypatch,
+    scenario: str,
+    initial_offset: int,
+    join_offset: int | None,
+    idle_timeout: float,
+) -> None:
+    factory = terminal_watch_database
+    driver = _BufferDriver()
+    clock = _controlled_clock(monkeypatch)
+    monkeypatch.setattr(watcher_module, "TERMINAL_WATCH_POLL_INTERVAL_SECONDS", 0)
+    observation_started = clock["now"]
+
+    if scenario == "earlier_join":
+        await _append_output(factory, driver, "old")
+
+    async with factory() as db:
+        task = await create_terminal_auto_watch(
+            db,
+            uid=UID,
+            session_id=SESSION_ID,
+            profile_id=PROFILE_ID,
+            terminal_session_id=TERMINAL_SESSION_ID,
+            after_offset=initial_offset,
+            condition="output",
+        )
+    assert task is not None and task.id is not None
+    request = TerminalWatchRequest.model_validate(task.arguments)
+
+    async def _join_output_watch() -> None:
+        assert join_offset is not None
+        async with factory() as db:
+            joined = await create_terminal_auto_watch(
+                db,
+                uid=UID,
+                session_id=SESSION_ID,
+                profile_id=PROFILE_ID,
+                terminal_session_id=TERMINAL_SESSION_ID,
+                after_offset=join_offset,
+                condition="output",
+            )
+        assert joined is not None
+        assert joined.id == task.id
+
+    expected_output = "abc"
+    expected_latest = 3
+    script = [
+        (0, _append_action(factory, driver, "abc")),
+        (1, None),
+        (1, None),
+    ]
+
+    if scenario == "earlier_join":
+        expected_output = "oldabc"
+        expected_latest = 6
+
+    if scenario in {"later_join", "earlier_join"}:
+        script = [
+            (0, _append_action(factory, driver, "abc")),
+            (1, _join_output_watch),
+            (0.5, None),
+            (0.5, None),
+        ]
+
+    if scenario == "large_output":
+        driver.buffer = BoundedPtyOutputBuffer(65536)
+        async with factory() as db:
+            terminal_session = await db.get(TerminalSession, TERMINAL_SESSION_ID)
+            assert terminal_session is not None
+            terminal_session.output_capacity_bytes = 65536
+            await db.commit()
+        payload = "a" * 10000 + "b" * 10000
+        expected_output = payload[:16384]
+        expected_latest = 20000
+        script = [
+            (0, _append_action(factory, driver, payload)),
+            (1, None),
+            (1, None),
+        ]
+
+    _install_snapshot_script(monkeypatch, clock, script)
+    read = _read_adapter(driver)
+    monkeypatch.setattr(watcher_module, "_read", read)
+    result = await asyncio.wait_for(
+        watcher_module.watch_terminal(
+            task_id=task.id,
+            uid=UID,
+            session_id=SESSION_ID,
+            request=request,
+            deadline=observation_started + timedelta(seconds=idle_timeout),
+            read_on_timeout=True,
+            idle_timeout=idle_timeout,
+            subscription_profile_id=PROFILE_ID,
+            subscription_states={},
+        ),
+        timeout=2,
+    )
+
+    assert result["event"] == "output"
+    assert result["condition"] == "output"
+    assert result["observed_at"] == (observation_started + timedelta(seconds=2)).isoformat()
+    assert clock["now"] - observation_started == timedelta(seconds=2)
+    assert result["session_status"] == TerminalSessionStatus.RUNNING.value
+    assert result["eof"] is False
+    assert result["output"] == expected_output
+    assert result["after_offset"] == 0
+    assert result["start_offset"] == 0
+    assert result["next_offset"] == len(expected_output)
+    assert result["latest_offset"] == expected_latest
+    assert result["output_truncated"] is (len(expected_output) < expected_latest)
+
+    async with factory() as db:
+        stored_task = await background_task_crud.get(db, task.id)
+        terminal_session = await db.get(TerminalSession, TERMINAL_SESSION_ID)
+        assert stored_task is not None and stored_task.arguments["after_offset"] == 0
+        assert terminal_session is not None
+        assert terminal_session.oldest_output_offset == 0
+        assert terminal_session.next_output_offset == expected_latest
+
+    if scenario == "large_output":
+        remainder = await read(offset=result["next_offset"], max_bytes=request.max_bytes)
+        assert remainder.start_offset == 16384
+        assert remainder.next_offset == 20000
+        assert remainder.latest_offset == 20000
+        assert remainder.output == payload[16384:]
 
 
 @pytest.mark.asyncio

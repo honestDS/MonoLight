@@ -22,7 +22,6 @@ from app.core.constants import (
     CONTEXT_WINDOW_TOKENS_PER_K,
     ERR_BACKGROUND_TASK_UNSUPPORTED,
     ERR_TERMINAL_PTY_DIMENSIONS_INVALID,
-    ERR_TERMINAL_PTY_INPUT_INVALID,
     ERR_TERMINAL_TOOL_OPERATION_INVALID,
     ERR_TOOL_ARGUMENT_SCHEMA_INVALID,
     ERR_TOOL_EXECUTION_TIMEOUT,
@@ -41,6 +40,7 @@ from app.core.constants import (
 )
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim
 from app.core.dispatchers.context import DispatchMode, build_dispatch_context
+from app.core.exceptions import ParameterException
 from app.core.i18n import t
 from app.core.log import (
     LogManager,
@@ -48,6 +48,7 @@ from app.core.log import (
 )
 from app.core.paths import get_user_temp_dir
 from app.core.prompts import BACKGROUND_TASK_UNSUPPORTED_PROMPT
+from app.core.terminal.input import normalize_terminal_write_input
 from app.core.terminal.schemas import ShellInteractiveHandoffResult
 from app.core.terminal.watch_schema import TerminalWatchRequest
 from app.core.tools import (
@@ -350,13 +351,17 @@ def _validate_terminal_tool_arguments(args: dict[str, Any]) -> list[str]:
     if operation not in TERMINAL_TOOL_OPERATIONS:
         return [t(ERR_TERMINAL_TOOL_OPERATION_INVALID, operation=operation)]
     if operation == "write":
-        if "data" not in args or not isinstance(args["data"], str) or not args["data"]:
-            return [t(ERR_TERMINAL_PTY_INPUT_INVALID, field="data")]
-    elif operation == "resize":
-        columns = args.get("columns")
-        rows = args.get("rows")
-        if columns is None or not isinstance(columns, int) or isinstance(columns, bool) or columns < 1 or columns > 1000 or rows is None or not isinstance(rows, int) or isinstance(rows, bool) or rows < 1 or rows > 1000:
-            return [t(ERR_TERMINAL_PTY_DIMENSIONS_INVALID)]
+        try:
+            normalize_terminal_write_input(args)
+        except ParameterException as exc:
+            return [exc.render_message()]
+        return []
+    if operation != "resize":
+        return []
+    columns = args.get("columns")
+    rows = args.get("rows")
+    if columns is None or not isinstance(columns, int) or isinstance(columns, bool) or columns < 1 or columns > 1000 or rows is None or not isinstance(rows, int) or isinstance(rows, bool) or rows < 1 or rows > 1000:
+        return [t(ERR_TERMINAL_PTY_DIMENSIONS_INVALID)]
     return []
 
 
@@ -416,31 +421,38 @@ def prevalidate_tool_round(
         unsupported_arguments = sorted(argument_name for argument_name in args if parameters_schema is not None and argument_name not in declared_properties)
         if parameters_schema is None or not is_tool_enabled_for_config(tool_name, cfg):
             errors[tool_call.id] = _build_tool_disabled_result(tool_name)
-        elif parameters_schema is not None and (operation_error := _get_tool_operation_error(tool_name, args, parameters_schema)):
+            continue
+        if parameters_schema is not None and (operation_error := _get_tool_operation_error(tool_name, args, parameters_schema)):
             errors[tool_call.id] = _build_tool_error_result(tool_name, operation_error)
-        elif missing_arguments:
+            continue
+        if missing_arguments:
             errors[tool_call.id] = _build_missing_required_arguments_result(
                 tool_name,
                 missing_arguments,
             )
-        elif unsupported_arguments:
+            continue
+        if unsupported_arguments:
             errors[tool_call.id] = _build_unsupported_arguments_result(
                 tool_name,
                 unsupported_arguments,
             )
-        elif parameters_schema is not None and (schema_errors := _validate_schema_value(args, parameters_schema, "arguments")):
+            continue
+        if tool_name == TERMINAL_TOOL_NAME and (schema_errors := _validate_terminal_tool_arguments(args)):
             errors[tool_call.id] = _build_schema_validation_result(tool_name, schema_errors)
-        elif tool_name == TERMINAL_WATCH_TOOL_NAME and (schema_errors := _validate_terminal_watch_arguments(args)):
+            continue
+        if parameters_schema is not None and (schema_errors := _validate_schema_value(args, parameters_schema, "arguments")):
             errors[tool_call.id] = _build_schema_validation_result(tool_name, schema_errors)
-        elif tool_name == TERMINAL_TOOL_NAME and (schema_errors := _validate_terminal_tool_arguments(args)):
+            continue
+        if tool_name == TERMINAL_WATCH_TOOL_NAME and (schema_errors := _validate_terminal_watch_arguments(args)):
             errors[tool_call.id] = _build_schema_validation_result(tool_name, schema_errors)
-        elif tool_name == MANAGE_MEMORY_AND_KNOWLEDGE_TOOL_NAME:
-            _, validation_error = validate_longterm_memory_arguments(args)
-            if validation_error:
-                errors[tool_call.id] = _build_tool_error_result(tool_name, validation_error)
-            elif (tool_runs_in_background(tool_name, args) or background_requested) and not allow_background_submission:
-                errors[tool_call.id] = _build_background_task_unsupported_result(tool_name)
-        elif (tool_runs_in_background(tool_name, args) or background_requested) and not allow_background_submission:
+            continue
+        memory_validation_error = None
+        if tool_name == MANAGE_MEMORY_AND_KNOWLEDGE_TOOL_NAME:
+            _, memory_validation_error = validate_longterm_memory_arguments(args)
+        if memory_validation_error:
+            errors[tool_call.id] = _build_tool_error_result(tool_name, memory_validation_error)
+            continue
+        if (tool_runs_in_background(tool_name, args) or background_requested) and not allow_background_submission:
             errors[tool_call.id] = _build_background_task_unsupported_result(tool_name)
     return errors
 

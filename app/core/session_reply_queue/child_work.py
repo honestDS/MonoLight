@@ -4,6 +4,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.background_tasks.external_work import cancel_origin_work_background_tasks
 from app.core.confirmation import update_confirmation_message_status
 from app.core.confirmation.events import broadcast_pending_confirmation_cancellation
 from app.core.confirmation.results import cancel_persisted_pending_confirmation_bundle
@@ -28,7 +29,6 @@ from app.core.crud.session.reply_work_item import (
 )
 from app.core.crud.session.subagent import subagent_crud
 from app.core.crud.session.subagent_revision import bump_subagent_board_revisions
-from app.core.crud.task.background import background_task_crud
 from app.core.exceptions import ParameterException
 from app.core.i18n import t
 from app.core.log import agent_log_context, get_logger
@@ -747,7 +747,7 @@ async def cancel_subagent(
             failure_reason=error,
         )
 
-        background_audit_ids = await background_task_crud.cancel_by_origin_work(
+        background_audit_ids = await cancel_origin_work_background_tasks(
             db,
             uid=work.uid,
             session_id=work.session_id,
