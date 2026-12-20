@@ -36,9 +36,11 @@ from app.core.constants import (
     ERR_CHANNEL_MODEL_PENDING_DELETE_ENABLED,
     ERR_CHANNEL_MODEL_PROTOCOL_REQUIRED,
     ERR_CHANNEL_MODEL_PROTOCOL_USAGE_INVALID,
+    MODEL_ID_PATTERN,
 )
 from app.core.crypto import decrypt_api_key, encrypt_api_key
 from app.core.i18n import t
+from app.core.i18n.translator import format_validation_errors
 from app.core.utils.http_proxy import normalize_http_proxy
 from app.core.utils.model_request_headers import (
     normalize_legacy_model_user_agent,
@@ -46,6 +48,11 @@ from app.core.utils.model_request_headers import (
 )
 
 ENCRYPTED_API_KEY_PREFIX = "enc:v1:"
+
+ChannelModelId = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, pattern=MODEL_ID_PATTERN),
+]
 
 ReasoningEffort = Annotated[
     str,
@@ -176,35 +183,20 @@ def is_channel_model_available(item: object) -> bool:
 
 def _get_channel_model_display_id(item: object, index: int) -> str:
     """获取渠道模型条目的接口展示标识。"""
-    if isinstance(item, dict):
-        model_id = item.get("model_id")
-        if isinstance(model_id, str):
-            model_id = model_id.strip()
-            if model_id:
-                return model_id
-    return f"#{index + 1}"
+    fallback_id = f"#{index + 1}"
+    if not isinstance(item, dict):
+        return fallback_id
+    try:
+        return TypeAdapter(ChannelModelId).validate_python(item.get("model_id"))
+    except ValidationError:
+        return fallback_id
 
 
 def _format_channel_model_validation_error(exc: Exception) -> str:
     """将渠道模型校验异常转换为适合接口展示的纯文本。"""
     if not isinstance(exc, ValidationError):
         return str(exc)
-
-    messages = []
-    for error in exc.errors(include_url=False, include_input=False):
-        context = error.get("ctx")
-        underlying_error = context.get("error") if isinstance(context, dict) else None
-        message = str(underlying_error) if underlying_error is not None else str(error.get("msg", ""))
-        if message.startswith("Value error, "):
-            message = message[len("Value error, ") :]
-
-        loc = error.get("loc")
-        if loc:
-            location = ".".join(str(part) for part in loc)
-            message = f"[{location}] {message}"
-        messages.append(message)
-
-    return " | ".join(messages)
+    return format_validation_errors(exc.errors(include_url=False, include_input=False))
 
 
 def _normalize_reasoning_effort_candidates(value: object) -> list[str]:
@@ -228,7 +220,7 @@ def _normalize_reasoning_effort_candidates(value: object) -> list[str]:
 class ChannelModelItem(BaseModel):
     """渠道下单个模型条目的完整配置"""
 
-    model_id: str = PydanticField(..., min_length=1, description="模型唯一标识符")
+    model_id: ChannelModelId = PydanticField(..., min_length=1, description="模型唯一标识符")
     usage: ModelUsage = PydanticField(..., description="模型用途：CHAT/EMBEDDING/RERANK/IMAGE_GENERATION")
     protocol: ModelProtocol | None = PydanticField(None, description="模型调用协议")
     image_understanding: bool = PydanticField(False, description="是否支持图像理解")
@@ -247,7 +239,7 @@ class ChannelModelItem(BaseModel):
         default_factory=list,
         description="思考等级候选列表，CHAT 专属",
     )
-    max_tokens: int | None = PydanticField(None, ge=0, description="单次生成最大 Token 数，CHAT 专属")
+    max_tokens: int = PydanticField(DEFAULT_CHAT_MAX_TOKENS, ge=0, strict=True, description="单次生成最大 Token 数，CHAT 专属")
     embedding_dimensions: int | None = PydanticField(None, gt=0, description="向量输出维度，EMBEDDING 专属")
     size: ImageGenerationSize | None = PydanticField(None, description="生成图片尺寸，IMAGE_GENERATION 专属")
     quality: ImageGenerationQuality | None = PydanticField(None, description="生成图片质量，IMAGE_GENERATION 专属")
@@ -298,22 +290,19 @@ class ChannelModelItem(BaseModel):
             raise ValueError(t(ERR_CHANNEL_MODEL_PROTOCOL_USAGE_INVALID))
         if self.usage != ModelUsage.IMAGE_GENERATION and (self.size is not None or self.quality is not None):
             raise ValueError(t(ERR_CHANNEL_IMAGE_OPTIONS_USAGE_INVALID))
-        if self.usage == ModelUsage.CHAT:
-            if self.context_window_k is None:
-                raise ValueError(t(ERR_CHANNEL_MODEL_CONTEXT_WINDOW_REQUIRED))
-            effective_max_tokens = self.max_tokens if self.max_tokens is not None else DEFAULT_CHAT_MAX_TOKENS
-            max_context_tokens = self.context_window_k * CONTEXT_WINDOW_TOKENS_PER_K
-            input_budget_tokens = max_context_tokens - effective_max_tokens - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS
-            if input_budget_tokens <= 0:
-                raise ValueError(
-                    t(
-                        ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-                        max_tokens=effective_max_tokens,
-                        context_window_k=self.context_window_k,
-                        context_window_tokens=max_context_tokens,
-                        safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
-                    )
+        if self.usage != ModelUsage.CHAT:
+            return self
+        if self.context_window_k is None:
+            raise ValueError(t(ERR_CHANNEL_MODEL_CONTEXT_WINDOW_REQUIRED))
+        max_context_tokens = self.context_window_k * CONTEXT_WINDOW_TOKENS_PER_K
+        max_tokens_limit = max_context_tokens - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS
+        if self.max_tokens >= max_tokens_limit:
+            raise ValueError(
+                t(
+                    ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
+                    max_tokens_limit=max_tokens_limit,
                 )
+            )
         return self
 
 
@@ -589,7 +578,7 @@ class ChannelRule(BaseModel):
     """单条渠道路由规则"""
 
     channel_id: int = PydanticField(..., gt=0, description="渠道 ID")
-    model_id: str = PydanticField(..., min_length=1, description="模型标识符")
+    model_id: ChannelModelId = PydanticField(..., min_length=1, description="模型标识符")
     reasoning_effort: ReasoningEffort | None = PydanticField(None, description="该渠道/模型路由规则使用的思考等级")
     priority: int = PydanticField(..., ge=1, description="优先级分组，越小越优先；同组内失败会降级到下一组")
     weight: int = PydanticField(..., ge=0, description="同优先级组内的轮询配额：一个轮询周期内该渠道被使用的次数")

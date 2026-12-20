@@ -39,7 +39,7 @@ MESSAGES = {
     "ERR_CHANNEL_HTTP_PROXY_INVALID": "渠道 HTTP 代理格式无效，仅支持 http://host:port 或 http://username:password@host:port，用户名密码中的特殊字符需 URL 编码；留空表示直连。",
     "ERR_CHANNEL_MODEL_CUSTOM_HEADERS_INVALID": "模型自定义请求头必须是最多 32 项的有效请求头对象，名称和值必须合法，且不能覆盖保留请求头。",
     "ERR_CHANNEL_MODEL_CONTEXT_WINDOW_REQUIRED": "CHAT 模型必须填写上下文窗口。",
-    "ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW": "最大输出 Token（{max_tokens}）加上固定安全余量（{safety_margin_tokens} Token）后，必须小于上下文窗口 {context_window_k}K（{context_window_tokens} Token），以保留正数输入预算",
+    "ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW": "最大输出 Token 必须小于 {max_tokens_limit}",
     "ERR_MEMORY_CHANNEL_IN_USE": "该渠道仍被长期记忆的嵌入配置、整理配置、迁移或整理作业、旧向量集合清理引用，不能删除。",
     "ERR_MEMORY_MODEL_IDENTITY_IN_USE": "长期记忆的嵌入或整理配置/作业正在使用模型 {model_id}，不能删除或修改其模型标识、用途或协议；嵌入模型的向量维度也不能修改。",
     "ERR_KB_CHANNEL_IN_USE": "知识库仍引用该渠道，不能删除。",

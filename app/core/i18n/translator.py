@@ -2,6 +2,18 @@ import importlib
 import pkgutil
 from typing import Any
 
+from app.core.constants import (
+    ERR_MODEL_ID_FORMAT,
+    ERR_USERNAME_FORMAT,
+    ERR_VALIDATION_FAILED,
+    MSG_VALIDATION_ERROR_SEPARATOR,
+    MSG_VALIDATION_FIELD_ERROR,
+    MSG_VALIDATION_MAX_TOKENS,
+    MSG_VALIDATION_MODEL_ID,
+    MSG_VALIDATION_PASSWORD,
+    MSG_VALIDATION_REQUEST,
+    MSG_VALIDATION_USERNAME,
+)
 from app.core.i18n import locales
 from app.core.i18n.context import get_current_locale, get_current_log_locale
 from app.core.i18n.locale import DEFAULT_LOCALE, normalize_locale
@@ -73,6 +85,51 @@ def t(key: str, locale: str | None = None, default: str | None = None, **params:
             return text
 
     return text
+
+
+def format_validation_errors(errors: list[dict[str, Any]]) -> str:
+    field_labels = {
+        "username": MSG_VALIDATION_USERNAME,
+        "password": MSG_VALIDATION_PASSWORD,
+        "max_tokens": MSG_VALIDATION_MAX_TOKENS,
+        "model_id": MSG_VALIDATION_MODEL_ID,
+    }
+    error_msgs = []
+    for error in errors:
+        loc = error.get("loc") or ()
+        if loc and loc[0] in {"body", "query", "path", "header", "cookie"}:
+            loc = loc[1:]
+
+        err_type = error.get("type") or ""
+        ctx = {}
+        error_ctx = error.get("ctx")
+        if isinstance(error_ctx, dict):
+            ctx = error_ctx
+
+        field_parts = []
+        for part in loc:
+            field_part = str(part)
+            if part in field_labels:
+                field_part = t(field_labels[part])
+            field_parts.append(field_part)
+        field = ".".join(field_parts)
+        if not loc or err_type == "json_invalid":
+            field = t(MSG_VALIDATION_REQUEST)
+
+        reason = error.get("msg") or t(ERR_VALIDATION_FAILED)
+        if err_type != "value_error" or "error" not in ctx:
+            reason = t(err_type, default=reason, **ctx)
+        if err_type == "value_error" and "error" in ctx:
+            error_reason = str(ctx["error"])
+            reason = t(error_reason, default=error_reason)
+        if err_type == "string_pattern_mismatch" and loc and str(loc[-1]) == "username":
+            reason = t(ERR_USERNAME_FORMAT)
+        if err_type == "string_pattern_mismatch" and loc and str(loc[-1]) == "model_id":
+            reason = t(ERR_MODEL_ID_FORMAT)
+
+        error_msgs.append(t(MSG_VALIDATION_FIELD_ERROR, field=field, error=reason))
+
+    return t(MSG_VALIDATION_ERROR_SEPARATOR).join(error_msgs)
 
 
 def message_platform_t(key: str, language: str | None, default: str | None = None, **params: Any) -> str:

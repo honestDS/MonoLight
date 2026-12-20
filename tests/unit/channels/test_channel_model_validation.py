@@ -7,6 +7,9 @@ from app.core.constants import (
     ERR_CHANNEL_MODEL_CUSTOM_HEADERS_INVALID,
     ERR_CHANNEL_MODEL_IDS_ITEM_INVALID,
     ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
+    MSG_VALIDATION_FIELD_ERROR,
+    MSG_VALIDATION_MAX_TOKENS,
+    MSG_VALIDATION_REQUEST,
 )
 from app.core.i18n import t
 from app.core.utils.model_request_headers import (
@@ -33,6 +36,41 @@ from app.models.channel import (
 from app.schemas.response import StandardResponse
 
 HTTP_PROXY_FORMAT_HINT = "仅支持 http://host:port 或 http://username:password@host:port"
+
+
+@pytest.mark.parametrize("model_id", ["gpt-4o", "Provider/Model_2.5:free", "123", " provider/Model-1 "])
+@pytest.mark.parametrize(
+    ("schema", "payload"),
+    [
+        (
+            ChannelModelItem,
+            {"usage": ModelUsage.CHAT, "protocol": ModelProtocol.OPENAI, "context_window_k": 64, "max_tokens": 0},
+        ),
+        (ChannelRule, {"channel_id": 1, "priority": 1, "weight": 1}),
+    ],
+)
+def test_channel_model_id_accepts_valid_values(schema, payload: dict, model_id: str) -> None:
+    result = schema.model_validate({**payload, "model_id": model_id})
+
+    assert result.model_id == model_id.strip()
+
+
+@pytest.mark.parametrize("model_id", ["{", "}", "model name", "模型", "model+tag", "model@tag", "model\nname"])
+@pytest.mark.parametrize(
+    ("schema", "payload"),
+    [
+        (
+            ChannelModelItem,
+            {"usage": ModelUsage.CHAT, "protocol": ModelProtocol.OPENAI, "context_window_k": 64, "max_tokens": 0},
+        ),
+        (ChannelRule, {"channel_id": 1, "priority": 1, "weight": 1}),
+    ],
+)
+def test_channel_model_id_rejects_invalid_values(schema, payload: dict, model_id: str) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        schema.model_validate({**payload, "model_id": model_id})
+
+    assert exc_info.value.errors()[0]["loc"] == ("model_id",)
 
 
 @pytest.mark.parametrize("api_key", ["", " ", "\t\n"])
@@ -109,10 +147,7 @@ def test_chat_model_rejects_non_positive_input_budget(max_tokens: int) -> None:
 
     expected_error = t(
         ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-        max_tokens=max_tokens,
-        context_window_k=1,
-        context_window_tokens=1000,
-        safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
+        max_tokens_limit=1000 - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     )
     assert expected_error in str(exc_info.value)
 
@@ -147,16 +182,20 @@ def test_validate_channel_model_ids_returns_plain_text_context_window_error() ->
 
     expected_error = t(
         ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-        max_tokens=1000,
-        context_window_k=1,
-        context_window_tokens=1000,
-        safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
+        max_tokens_limit=1000 - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     )
+    assert expected_error == "最大输出 Token 必须小于 744"
     assert error_key == ERR_CHANNEL_MODEL_IDS_ITEM_INVALID
     assert kwargs["index"] == 0
     assert kwargs["model_id"] == model_id
-    assert kwargs["error"] == expected_error
-    assert all(str(value) in kwargs["error"] for value in (1000, 1, CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS))
+    formatted_error = t(
+        MSG_VALIDATION_FIELD_ERROR,
+        field=t(MSG_VALIDATION_REQUEST),
+        error=expected_error,
+    )
+    assert kwargs["error"] == formatted_error
+    assert "744" in kwargs["error"]
+    assert "{max_tokens_limit}" not in kwargs["error"]
 
     response = StandardResponse.error(code=422, message=error_key, **kwargs)
 
@@ -170,16 +209,51 @@ def test_validate_channel_model_ids_returns_plain_text_context_window_error() ->
 
 
 @pytest.mark.parametrize(
+    ("max_tokens", "reason_key", "reason_params"),
+    [
+        (-1, "greater_than_equal", {"ge": 0}),
+        (None, "int_type", {}),
+    ],
+)
+def test_validate_channel_model_ids_returns_formatted_max_tokens_error(
+    max_tokens: int | None,
+    reason_key: str,
+    reason_params: dict,
+) -> None:
+    model_id = "gemini-3-flash"
+    error_key, kwargs = validate_channel_model_ids(
+        [
+            {
+                "model_id": model_id,
+                "usage": ModelUsage.CHAT,
+                "protocol": ModelProtocol.OPENAI,
+                "context_window_k": 64,
+                "max_tokens": max_tokens,
+            }
+        ]
+    )
+
+    expected_error = t(
+        MSG_VALIDATION_FIELD_ERROR,
+        field=t(MSG_VALIDATION_MAX_TOKENS),
+        error=t(reason_key, **reason_params),
+    )
+    assert error_key == ERR_CHANNEL_MODEL_IDS_ITEM_INVALID
+    assert kwargs["index"] == 0
+    assert kwargs["model_id"] == model_id
+    assert kwargs["error"] == expected_error
+
+
+@pytest.mark.parametrize(
     "model_settings",
     [
         {"context_window_k": 1, "max_tokens": 743},
         {"context_window_k": 1, "max_tokens": 0},
         {"context_window_k": 1},
-        {"context_window_k": 1, "max_tokens": None},
         {"context_window_k": 64},
     ],
 )
-def test_chat_model_accepts_valid_input_budget_configurations(model_settings: dict[str, int | None]) -> None:
+def test_chat_model_accepts_valid_input_budget_configurations(model_settings: dict[str, int]) -> None:
     model_entry = ChannelModelItem.model_validate(
         {
             "model_id": "model",
@@ -189,7 +263,7 @@ def test_chat_model_accepts_valid_input_budget_configurations(model_settings: di
         }
     )
 
-    assert model_entry.max_tokens == model_settings.get("max_tokens")
+    assert model_entry.max_tokens == model_settings.get("max_tokens", 0)
 
 
 def test_chat_model_accepts_custom_reasoning_effort() -> None:
@@ -625,7 +699,11 @@ def test_normalize_channel_model_ids_returns_plain_text_custom_headers_error() -
 
     assert exc_info.value.index == 0
     assert exc_info.value.model_id == model_id
-    assert exc_info.value.error == f"[custom_headers] {t(ERR_CHANNEL_MODEL_CUSTOM_HEADERS_INVALID)}"
+    assert exc_info.value.error == t(
+        MSG_VALIDATION_FIELD_ERROR,
+        field="custom_headers",
+        error=t(ERR_CHANNEL_MODEL_CUSTOM_HEADERS_INVALID),
+    )
     for forbidden in ("validation error for", "input_value", "input_type", "pydantic.dev", "\n"):
         assert forbidden not in exc_info.value.error
 

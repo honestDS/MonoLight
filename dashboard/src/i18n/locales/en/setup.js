@@ -143,7 +143,7 @@ export default {
   max_length: 'Must be no more than {max} characters',
   context_window_invalid: 'Enter a valid positive integer.',
   max_tokens_invalid: 'Enter zero or a positive integer.',
-  max_tokens_exceeds_context: 'The current context allows up to {max} output tokens. Reduce the output limit or increase the context window.',
+  max_tokens_exceeds_context: 'Maximum output tokens must be less than {max}',
   complete_success: 'Setup completed successfully',
   complete_failed: 'Setup failed. Please try again.',
   invalid_token_response: 'The login token is invalid. Please try again.',

@@ -220,9 +220,9 @@ export function validateSetupMaxTokens(value, contextWindowK) {
     return null
   }
 
-  const maxAllowed = contextWindowK * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS - 1
-  if (value > maxAllowed) {
-    return validationError('max_tokens_exceeds_context', { max: maxAllowed })
+  const maxTokensLimit = contextWindowK * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS
+  if (value >= maxTokensLimit) {
+    return validationError('max_tokens_exceeds_context', { max: maxTokensLimit })
   }
 
   return null

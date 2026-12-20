@@ -22,7 +22,7 @@ MESSAGES = {
     "ERR_CHANNEL_MODEL_PROTOCOL_REQUIRED": "Every model must select a protocol.",
     "ERR_CHANNEL_MODEL_PROTOCOL_USAGE_INVALID": "The protocol must match the model usage.",
     "ERR_CHANNEL_MODEL_CONTEXT_WINDOW_REQUIRED": "Chat models must specify a context window.",
-    "ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW": "Maximum output tokens ({max_tokens}) plus the safety margin ({safety_margin_tokens} tokens) must leave a positive input budget within the {context_window_k}K context window ({context_window_tokens} tokens).",
+    "ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW": "Maximum output tokens must be less than {max_tokens_limit}",
     "ERR_CHANNEL_CHAT_TEST_NO_MODEL_ID": "Please enter Model ID before running the chat test.",
     "ERR_CHANNEL_CHAT_TEST_PROMPT_REQUIRED": "Please enter a prompt before running the chat test.",
     "ERR_CHANNEL_IMAGE_GENERATION_TEST_EMPTY_RESPONSE": "The model did not return a valid image.",

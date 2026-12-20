@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createI18n } from 'vue-i18n'
 
 import { defaultModelEntry } from '../../../src/constants/index.js'
+import zhsetup from '../../../src/i18n/locales/zh/setup.js'
+import ensetup from '../../../src/i18n/locales/en/setup.js'
 import {
   buildSetupRequest,
   createSetupModel,
@@ -297,7 +300,7 @@ test('validates setup max tokens against valid context windows', () => {
   assert.equal(validateSetupMaxTokens(743, 1), null)
   assert.deepEqual(validateSetupMaxTokens(744, 1), {
     key: 'max_tokens_exceeds_context',
-    params: { max: 743 }
+    params: { max: 744 }
   })
 
   for (const value of [-1, 1.5, '', null, '1', Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1]) {
@@ -305,6 +308,26 @@ test('validates setup max tokens against valid context windows', () => {
       key: 'max_tokens_invalid',
       params: {}
     })
+  }
+})
+
+test('renders the exclusive setup max tokens limit in Chinese and English', () => {
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'zh',
+    messages: { zh: { setup: zhsetup }, en: { setup: ensetup } }
+  })
+  const { key, params } = validateSetupMaxTokens(744, 1)
+
+  for (const [locale, expected] of [
+    ['zh', '最大输出 Token 必须小于 744'],
+    ['en', 'Maximum output tokens must be less than 744']
+  ]) {
+    i18n.global.locale.value = locale
+    const rendered = i18n.global.t(`setup.${key}`, params)
+
+    assert.strictEqual(rendered, expected)
+    assert.doesNotMatch(rendered, /\{[^{}]*\}/)
   }
 })
 

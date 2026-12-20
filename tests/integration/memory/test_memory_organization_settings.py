@@ -259,6 +259,8 @@ async def test_organization_model_config_rejects_output_budget_below_required_to
         "context_missing",
         "context_non_positive",
         "model_id_whitespace",
+        "max_tokens_null",
+        "max_tokens_float",
     ],
 )
 async def test_invalid_organization_model_config_is_rejected(
@@ -295,6 +297,11 @@ async def test_invalid_organization_model_config_is_rejected(
         model["context_window_k"] = 0
     elif case == "model_id_whitespace":
         model_id = " chat-model "
+
+    if case == "max_tokens_null":
+        model["max_tokens"] = None
+    if case == "max_tokens_float":
+        model["max_tokens"] = 0.0
 
     if case != "channel_missing":
         channel = await _create_channel(
@@ -374,11 +381,11 @@ async def test_update_organization_settings_writes_store_and_exposes_only_public
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "output_config",
-    [{}, {"max_tokens": None}, {"max_tokens": 0}, {"max_tokens": 0.0}],
+    [{}, {"max_tokens": 0}],
 )
 async def test_organization_settings_accepts_unlimited_output_tokens(
     db_session: AsyncSession,
-    output_config: dict[str, int | float | None],
+    output_config: dict[str, int],
 ) -> None:
     model = _chat_model()
     model.pop("max_tokens")

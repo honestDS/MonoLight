@@ -149,6 +149,7 @@ export const normalizeModelEntry = (entry) => {
   return {
     ...defaults,
     ...entry,
+    max_tokens: entry.max_tokens ?? DEFAULT_CHAT_MAX_TOKENS,
     reasoning_efforts: getModelReasoningEfforts(entry),
     advanced_settings: entry.advanced_settings && typeof entry.advanced_settings === 'object' && !Array.isArray(entry.advanced_settings)
       ? { ...entry.advanced_settings }

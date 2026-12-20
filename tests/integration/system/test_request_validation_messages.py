@@ -210,6 +210,46 @@ VALIDATION_CASES = [
         "secrets": ("validation-private-api-key",),
     },
     {
+        "id": "test-chat-max-tokens-null",
+        "method": "POST",
+        "path": "/api/v1/channels/test-chat",
+        "json": {"prompt": "ping", "max_tokens": None},
+        "expected": {
+            "zh": ("最大输出 Token 数", "必须是整数"),
+            "en": ("Maximum output tokens", "Must be an integer"),
+        },
+    },
+    {
+        "id": "test-chat-max-tokens-negative",
+        "method": "POST",
+        "path": "/api/v1/channels/test-chat",
+        "json": {"prompt": "ping", "max_tokens": -1},
+        "expected": {
+            "zh": ("最大输出 Token 数", "必须大于或等于 0"),
+            "en": ("Maximum output tokens", "Must be greater than or equal to 0"),
+        },
+    },
+    {
+        "id": "test-chat-invalid-model-id",
+        "method": "POST",
+        "path": "/api/v1/channels/test-chat",
+        "json": {"prompt": "ping", "model_id": "{"},
+        "expected": {
+            "zh": ("模型标识", "只能包含英文字母、数字"),
+            "en": ("Model ID", "may contain only English letters, digits"),
+        },
+    },
+    {
+        "id": "test-image-generation-invalid-model-id",
+        "method": "POST",
+        "path": "/api/v1/channels/test-image-generation",
+        "json": {"model_id": "bad@model"},
+        "expected": {
+            "zh": ("模型标识", "只能包含英文字母、数字"),
+            "en": ("Model ID", "may contain only English letters, digits"),
+        },
+    },
+    {
         "id": "memory-page-minimum",
         "method": "GET",
         "path": "/api/v1/memories/list",

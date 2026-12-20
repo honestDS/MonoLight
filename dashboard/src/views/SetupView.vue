@@ -347,6 +347,7 @@
                                       v-model="form.channel.model_ids[0].max_tokens"
                                       controls-position="right"
                                       :min="0"
+                                      :value-on-clear="0"
                                       :precision="0"
                                       :step="1"
                                       step-strictly

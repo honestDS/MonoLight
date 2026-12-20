@@ -90,7 +90,7 @@ export default {
   manual_sampling_hint: '留空使用默认值，仅按服务商要求调整。',
   context_window_invalid: '请输入有效的正整数。',
   max_tokens_invalid: '请输入零或正整数。',
-  max_tokens_exceeds_context: '当前上下文最多允许 {max} 个输出 Token，请调小输出上限或增加上下文容量。',
+  max_tokens_exceeds_context: '最大输出 Token 必须小于 {max}',
   connection_check_hint: '会发送一条测试消息，产生少量接口费用。',
   connect_and_start: '连接并开始聊天',
   connection_testing: '正在确认模型能够回复…',

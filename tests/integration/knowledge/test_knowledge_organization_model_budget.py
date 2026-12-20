@@ -163,13 +163,13 @@ def test_plan_validation_enforces_scope_coverage_versions_and_target_conflicts()
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("context_window_k", "max_tokens"),
-    [(64, -1), (1, 700)],
-    ids=["negative-output-budget", "no-organization-input-budget"],
+    [(64, -1), (1, 700), (64, None)],
+    ids=["negative-output-budget", "no-organization-input-budget", "null-output-budget"],
 )
 async def test_model_config_rejects_unusable_budget_before_execution(
     session_factory: async_sessionmaker[AsyncSession],
     context_window_k: int,
-    max_tokens: int,
+    max_tokens: int | None,
 ):
     async with session_factory() as db:
         knowledge_base = await _create_managed_container(db)
@@ -212,8 +212,8 @@ async def test_model_config_rejects_unusable_budget_before_execution(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("primary_output", [{}, {"max_tokens": None}, {"max_tokens": 0}, {"max_tokens": 8192}])
-async def test_model_candidates_are_resolved_from_current_config_without_persisting_connection_secrets(session_factory, primary_output: dict[str, int | None]):
+@pytest.mark.parametrize("primary_output", [{}, {"max_tokens": 0}, {"max_tokens": 8192}])
+async def test_model_candidates_are_resolved_from_current_config_without_persisting_connection_secrets(session_factory, primary_output: dict[str, int]):
     async with session_factory() as db:
         channel = ModelChannel(
             name="organization-models",
