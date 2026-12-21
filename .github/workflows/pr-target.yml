@@ -1,0 +1,44 @@
+name: PR target
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+    branches-ignore: [dev]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  close-invalid-target:
+    name: Close PRs not targeting dev
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Close PRs targeting non-dev branches
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pull_number = context.issue.number;
+            const { data } = await github.rest.pulls.get({ owner, repo, pull_number });
+
+            if (data.state !== 'open' || data.base.ref === 'dev') {
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pull_number,
+              body: [
+                '仅接受目标为 dev 的 PR。main 和测试分支由维护者手动更新。请将目标分支改为 dev 后重新打开，或向 dev 重新提交。',
+                'Pull requests are accepted only when targeting dev. main and test branches are updated manually by maintainers. Please retarget this PR to dev and reopen it, or submit a new PR to dev.'
+              ].join('\n')
+            });
+
+            await github.rest.pulls.update({ owner, repo, pull_number, state: 'closed' });
