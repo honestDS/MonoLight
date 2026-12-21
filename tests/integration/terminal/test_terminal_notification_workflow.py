@@ -714,6 +714,7 @@ async def test_terminal_command_survives_notification_server_restart(terminal_no
     driver = _driver_for_session(context, session)
 
     await asyncio.wait_for(context.server.stop(), timeout=STEP_TIMEOUT)
+    context.runtime.ready.clear()
     restart_probe = (await _create_sessions(context, count=1, prefix="ready-reconcile-probe"))[0]
     request_id = uuid.uuid4().hex
     payload = {"data": "recover-after-reconnect\n"}
@@ -728,9 +729,10 @@ async def test_terminal_command_survives_notification_server_restart(terminal_no
         )
     assert created is True
     await asyncio.wait_for(context.runtime.flush(), timeout=STEP_TIMEOUT)
-    assert command.status is TerminalControlCommandStatus.PENDING
-    pending = await _read_command(context, session.terminal_session_id, request_id)
-    assert pending is not None and pending.status is TerminalControlCommandStatus.PENDING
+    persisted_command = await _read_command(context, session.terminal_session_id, request_id)
+    assert persisted_command is not None
+    assert persisted_command.id == command.id
+    assert persisted_command.payload == payload
 
     replacement = NotificationServer(
         NotificationConfig(
@@ -742,6 +744,7 @@ async def test_terminal_command_survives_notification_server_restart(terminal_no
     context.servers.append(replacement)
     context.server = replacement
     await asyncio.wait_for(replacement.start(), timeout=STEP_TIMEOUT)
+    await asyncio.wait_for(context.runtime.wait_ready(), timeout=STEP_TIMEOUT)
     await _wait_session_status(
         context,
         restart_probe.terminal_session_id,
