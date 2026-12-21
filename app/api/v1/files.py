@@ -73,6 +73,13 @@ class _SentFileResponse(FileResponse):
             if response_committed:
                 raise
             raise _sent_file_unavailable() from exc
+        except RuntimeError as exc:
+            source_error = exc.__cause__
+            if source_error is None:
+                source_error = exc.__context__
+            if response_committed or not isinstance(source_error, (FileNotFoundError, NotADirectoryError)):
+                raise
+            raise _sent_file_unavailable() from exc
 
 
 @router.post("/upload")
