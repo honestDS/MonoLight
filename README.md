@@ -17,7 +17,7 @@ MonoLight separates **the AI that proposes actions from the AI that reviews thei
 Use MonoLight in the web dashboard, or scan a QR code to connect it to WeChat and assign tasks from anywhere. The self-hosted service manages model settings, prompts, conversations, and files, and sends model requests to the providers you configure.
 
 > [!IMPORTANT]
-> **Pull requests and feedback**: The project is still in early development and its architecture changes frequently. **We're not accepting pull requests yet.** Please open an issue to report a problem or suggest an improvement. Every piece of feedback matters.
+> **Pull requests and feedback**: Please open an issue to report a problem or suggest an improvement. Submit PRs to `dev`; maintainers review and merge them, then follow the `dev → test → main` workflow for testing and release. Read the [Contributing Guide](./CONTRIBUTING.md) before submitting.
 
 ---
 
@@ -305,17 +305,11 @@ Real-time logs for monitoring and troubleshooting:
 
 ---
 
-## Documentation and AI Agent Development Rules
+## Documentation
 
+- Contributing guide (PR submission and merge process): [CONTRIBUTING.md](./CONTRIBUTING.md)
 - Architecture: [ARCHITECTURE.md](./ARCHITECTURE.md)
 - Development guide: [DEVELOPMENT_GUIDE.md](./DEVELOPMENT_GUIDE.md)
-
-> [!IMPORTANT]
-> **AI Agent development rules**: All AI Agents contributing to this project must strictly follow these development standards and architectural principles:
-> 1. Read and follow the naming conventions, code style requirements (Ruff), and testing requirements in [DEVELOPMENT_GUIDE.md](./DEVELOPMENT_GUIDE.md).
-> 2. Refer to [ARCHITECTURE.md](./ARCHITECTURE.md) to ensure changes comply with the system design and module dependency rules.
-> 3. Before submitting any code, ensure that both `ruff check` and `ruff format` pass.
-> 4. Every added or modified test must be based strictly on the actual implementation of the target code. Before writing tests, an AI Agent must fully read and understand the relevant source code so that mocks and business flows match the real implementation. Tests based on assumptions or experience rather than the actual code are prohibited.
 
 ---
 

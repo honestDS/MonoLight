@@ -17,7 +17,7 @@ MonoLight **把提出操作的 AI 和评估风险的 AI 分开**。配置审计�
 你可以在网页工作台使用，也可以扫码接入微信。模型连接配置、提示词、会话和文件由自托管服务管理，模型请求发往你配置的渠道。
 
 > [!IMPORTANT]
-> **关于 PR 与反馈**：项目目前处于早期快速开发阶段，架构调整较频繁，**暂不接受 Pull Request**。欢迎通过 Issue 反馈使用问题或提出建议，每一条反馈都很重要。
+> **关于 PR 与反馈**：欢迎通过 Issue 反馈问题或提出建议。PR 请提交至 `dev` 分支，维护者审核后合入，并按 `dev → test → main` 流程测试与发布。提交前请阅读[贡献指南](./CONTRIBUTING_ZH.md)。
 
 ---
 
@@ -286,17 +286,11 @@ PYTHONPATH=. pytest tests/
 
 ---
 
-## 文档与 AI Agent 开发规范
+## 文档
 
+- 贡献指南（PR 提交与合并流程）：[CONTRIBUTING_ZH.md](./CONTRIBUTING_ZH.md)
 - 架构说明：[ARCHITECTURE.md](./ARCHITECTURE.md)
 - 开发指南：[DEVELOPMENT_GUIDE.md](./DEVELOPMENT_GUIDE.md)
-
-> [!IMPORTANT]
-> **AI Agent 开发规范守则**：所有参与本项目贡献的 AI Agent 必须严格遵守以下开发标准与架构原则：
-> 1. 阅读并执行 [DEVELOPMENT_GUIDE.md](./DEVELOPMENT_GUIDE.md) 中的命名规范、代码风格（Ruff）及测试要求。
-> 2. 参考 [ARCHITECTURE.md](./ARCHITECTURE.md) 以确保符合系统设计与模块依赖关系。
-> 3. 在提交任何代码前，必须确保通过 `ruff check` 与 `ruff format` 检查。
-> 4. 所有测试用例的编写或修改必须严格基于目标代码的实际实现。在编写测试前，AI Agent 必须完整阅读并解析目标源码，确保 Mock 逻辑与业务流转完全对齐，严禁凭经验或假设编写测试代码。
 
 ---
 
