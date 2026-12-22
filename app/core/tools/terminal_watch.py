@@ -1,6 +1,6 @@
 import json
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from app.core import constants
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim, session_reply_work_item_crud
@@ -22,16 +22,13 @@ TERMINAL_WATCH_TOOL_SCHEMA = {
     "function": {
         "name": constants.TERMINAL_WATCH_TOOL_NAME,
         "description": (
-            "Subscribe an interactive terminal session to the single shared observation loop. "
-            "The system suspends the task while observing instead of polling the LLM. "
-            "This active subscription does not replace the automatic no-output, exit, or error fallback observer. "
-            "process_exit is allowed but expresses intent only. "
-            "tool_timeout is the continuous no-output threshold, not the command's total runtime. "
-            "After calling, work remains suspended; on an ordinary timeout, inspect the terminal and continue the authorized task without summarizing unless needed. "
-            "Use manage_background_tasks to cancel the task. "
-            "output_contains uses raw literal matching, not a regular expression. "
-            "quiet/output only report observed terminal output timing and do not prove business completion. "
-            "Set after_offset from terminal_tool operation='write' read_offset or operation='read' next_offset."
+            "Use condition='output' to wait for new output; settle_seconds defaults to 2 seconds and is measured from the first new output, "
+            "so later output does not extend the wait. Use condition='process_exit' to wait for the process to exit. "
+            "Use output_contains to wait for literal text, or quiet_for to wait until output has been quiet for that duration; each new output restarts quiet_for. "
+            "Set after_offset from terminal_tool operation='read' next_offset or operation='write' read_offset. "
+            "tool_timeout is the continuous no-output threshold, not the program's total runtime. "
+            "You can still respond to new user messages while observing; do not repeatedly read the terminal while waiting. "
+            "Use manage_background_tasks to cancel the observation."
         ),
         "parameters": TerminalWatchRequest.model_json_schema(),
     },
@@ -47,6 +44,7 @@ async def ensure_terminal_auto_watch(
     terminal_session_id: str,
     after_offset: int,
     session_status: Any,
+    condition: Literal["output", "process_exit"] = "process_exit",
 ) -> Any | None:
     if db is None or not isinstance(uid, str) or not uid.strip() or len(uid) > 100 or not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 100 or not isinstance(profile_id, int) or isinstance(profile_id, bool) or profile_id <= 0:
         return
@@ -56,7 +54,7 @@ async def ensure_terminal_auto_watch(
         request = TerminalWatchRequest(
             terminal_session_id=terminal_session_id,
             after_offset=after_offset,
-            condition="process_exit",
+            condition=condition,
         )
     except (TypeError, ValueError):
         return
@@ -75,6 +73,7 @@ async def ensure_terminal_auto_watch(
         "profile_id": profile_id,
         "terminal_session_id": request.terminal_session_id,
         "after_offset": request.after_offset,
+        "condition": request.condition,
     }
     if claim is not None:
         if not isinstance(claim, (tuple, list)) or len(claim) != 2 or not isinstance(claim[0], int) or isinstance(claim[0], bool) or claim[0] <= 0 or not isinstance(claim[1], str) or not claim[1]:

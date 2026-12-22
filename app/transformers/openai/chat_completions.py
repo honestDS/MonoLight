@@ -442,6 +442,8 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
                     logger.bind(tool_call=tc).warning(t("LOG_OPENAI_TOOL_ARGS_PARSE_FAILED", error=str(e)))
 
         refusal = message.get("refusal") if isinstance(message.get("refusal"), str) else None
+        if refusal is not None and not refusal.strip():
+            refusal = None
         reasoning_content = cls._reasoning_content(message)
         content = message.get("content")
         if not tool_call_placeholder and tool_calls and isinstance(content, str) and content.strip() == TOOL_CALL_PLACEHOLDER:

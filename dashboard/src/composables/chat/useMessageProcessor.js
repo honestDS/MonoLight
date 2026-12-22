@@ -1,7 +1,6 @@
 // 消息处理 composable：AI 响应解析与工具调用处理
 import { ElMessage } from 'element-plus'
 import { chatApi } from '../../api'
-import i18n from '../../i18n'
 import { findAssistantResponseReplacementIndex, getMessageDbId, getMessageDedupeKeys, isAssistantResponse, isToolCall, isToolResult, normalizeMessageContent } from '../../utils'
 import { truncateErrorMessage } from '../../utils/errorMessage.js'
 import { filterToolOutputMessages } from '../../utils/toolOutputVisibility.js'
@@ -9,16 +8,11 @@ import { mergeToolResultIntoList } from '../../utils/toolResultState.js'
 import { appendStreamReasoning, finalizeStreamReasoning as finalizeReasoning } from './reasoningTracker.js'
 import { insertMessageBeforeThinking, removeThinkingMessageByIdentity } from './thinkingTracker.js'
 import { insertTerminalHistory, processStreamError, processStreamToolStart } from './terminalHistory.js'
-import { applyResumedTurnEnd } from './streamResume.js'
+import { applyResponseRetraction, applyResumedTurnEnd } from './streamResume.js'
 
-const t = (key, ...args) => i18n.global.t(key, ...args)
-
-export const resolveAssistantDisplayContent = (content, refusal, finishReason) => {
+export const resolveAssistantDisplayContent = (content, refusal) => {
   if (typeof content === 'string' ? content.trim() : content !== undefined && content !== null) return content
   if (typeof refusal === 'string' && refusal.trim()) return refusal
-  if (finishReason === 'length') return t('chat.response_output_limit')
-  if (finishReason === 'content_filter' || finishReason === 'refusal') return t('chat.response_refused')
-  if (finishReason === 'incomplete') return t('chat.response_incomplete')
   return ''
 }
 
@@ -88,6 +82,7 @@ export function useMessageProcessor() {
   // ==================== 消息处理方法 ====================
 
   const streamEventsByIdentity = new Map()
+  const retractedStreamScopes = new Set()
   const getStreamEventScope = (responseId, workId, turn, requestId) => {
     const stableResponseId = normalizeStableId(responseId)
     if (stableResponseId) return `response:${stableResponseId}`
@@ -135,6 +130,7 @@ export function useMessageProcessor() {
   ).length > 0
   const resetStreamState = () => {
     streamEventsByIdentity.clear()
+    retractedStreamScopes.clear()
   }
 
   // 处理流式的增量文本推送事件
@@ -151,6 +147,7 @@ export function useMessageProcessor() {
 
   const processStreamContent = (messagesRef, text, turn, thinkingId, finishReason, responseId, requestId, workId, eventId) => {
     if (typeof text !== 'string' || !text) return
+    if (retractedStreamScopes.has(getStreamEventScope(responseId, workId, turn, requestId))) return
 
     // 识别排队状态
     if (finishReason === 'queued') {
@@ -303,6 +300,15 @@ export function useMessageProcessor() {
     ))
   }
 
+  const processStreamResponseRetraction = (messagesRef, data, requestId = null) => {
+    if (data?.type !== 'response_retracted') return
+    if (typeof data.response_id !== 'string' || !data.response_id.trim()) return
+    const scope = getStreamEventScope(data.response_id)
+    retractedStreamScopes.add(scope)
+    messagesRef.value = applyResponseRetraction(messagesRef.value, data, requestId, resolveAssistantDisplayContent)
+    streamEventsByIdentity.delete(scope)
+  }
+
   // 处理完整的 AI 响应消息，WS 和 HTTP 共用
   const processAiResponse = (messagesRef, response, thinkingId, requestId = null) => {
     const workId = response.work_id
@@ -317,8 +323,7 @@ export function useMessageProcessor() {
     const messageProviderMetadata = choiceMessage?.provider_metadata ?? response.message_provider_metadata
     let aiContent = resolveAssistantDisplayContent(
       choiceMessage ? choiceMessage.content : response.content,
-      refusal,
-      finishReason
+      refusal
     )
     const history = filterToolOutputMessages(response.history || [])
     const responseFiles = response.files || []
@@ -560,6 +565,7 @@ export function useMessageProcessor() {
     processStreamToolStart,
     processStreamToolEnd,
     processStreamTurnEnd,
+    processStreamResponseRetraction,
     processStreamError,
     processAiResponse,
     resetStreamState,

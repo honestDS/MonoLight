@@ -155,7 +155,6 @@ Running `python start.py` checks for the prebuilt frontend assets and initialize
 
 In `general`, session replies, background and scheduled tasks, message-platform configuration, and outbox delivery are woken by post-commit notifications, the next due time, and periodic rechecks. The database remains responsible for saving jobs, claiming them, renewing leases, and recovering from failures.
 
-Within the `memory` process, the long-term-memory and knowledge-job consumers share the notification integration, subscribe to their respective topics, and use the same wake-up pattern. They recheck the database on initial connection and reconnect; knowledge-organization parent jobs continue processing as their child jobs change. The Web service and `terminal` Worker share the notification publisher, while the terminal's own task-consumption flow remains unchanged.
 
 #### Shared notification center across machines
 

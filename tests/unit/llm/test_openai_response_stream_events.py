@@ -368,7 +368,7 @@ def test_responses_incomplete_stream_event_returns_length_terminal_chunk() -> No
 
 
 @pytest.mark.parametrize(
-    ("output", "expected_finish_reason"),
+    ("output", "expected_finish_reason", "expected_snapshot"),
     [
         (
             [
@@ -378,6 +378,7 @@ def test_responses_incomplete_stream_event_returns_length_terminal_chunk() -> No
                 }
             ],
             "stop",
+            {"content": "Answer"},
         ),
         (
             [
@@ -387,6 +388,7 @@ def test_responses_incomplete_stream_event_returns_length_terminal_chunk() -> No
                 }
             ],
             "refusal",
+            {"refusal": "Request refused."},
         ),
         (
             [
@@ -398,12 +400,14 @@ def test_responses_incomplete_stream_event_returns_length_terminal_chunk() -> No
                 }
             ],
             "tool_calls",
+            {},
         ),
     ],
 )
 def test_responses_completed_stream_event_reports_output_finish_reason(
     output: list[dict],
     expected_finish_reason: str,
+    expected_snapshot: dict,
 ) -> None:
     chunk, has_payload = OpenAIResponsesTransformer._normalize_stream_event(
         {
@@ -421,6 +425,10 @@ def test_responses_completed_stream_event_reports_output_finish_reason(
 
     assert chunk is not None
     assert chunk["choices"] == [{"delta": {}, "finish_reason": expected_finish_reason}]
+    if expected_snapshot:
+        assert chunk["message_snapshot"] == {"role": "assistant", **expected_snapshot}
+    if not expected_snapshot:
+        assert "message_snapshot" not in chunk
     assert chunk["finish_details"] == {
         "raw_finish_reason": expected_finish_reason,
         "status": "completed",
@@ -436,7 +444,7 @@ def test_responses_completed_stream_event_reports_output_finish_reason(
             "protocol": "openai_responses",
             "output": [{"type": "message"}],
         }
-    assert has_payload is False
+    assert has_payload == bool(expected_snapshot)
 
 
 @pytest.mark.asyncio

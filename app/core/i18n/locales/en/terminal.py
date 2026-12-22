@@ -1,3 +1,5 @@
+from app.core.constants import TERMINAL_WRITE_MAX_CHARS
+
 MESSAGES = {
     "ERR_TERMINAL_TOOL_OPERATION_INVALID": "Invalid terminal tool operation: {operation}",
     "ERR_TERMINAL_STATUS_TARGET_INVALID": "Invalid terminal session target status: {target}",
@@ -25,6 +27,11 @@ MESSAGES = {
     "ERR_TERMINAL_COMMAND_TIMEOUT": "Timed out waiting for terminal command {command_id}: {timeout} seconds",
     "ERR_TERMINAL_COMMAND_RESULT_ERROR_EXCLUSIVE": "Exactly one of result or error must be provided for a terminal control command",
     "ERR_TERMINAL_MUTATING_REQUEST_REQUIRED": "A terminal write, resize, or close request is required",
+    "ERR_TERMINAL_WRITE_INPUT_INVALID": (
+        'Provide exactly one of `lines` or `data`: use `lines=["first line","second line"]` for line input, or `lines=[""]` to send Enter only. '
+        "`lines` must be a non-empty array of strings, with each item containing exactly one line and no actual CR or LF characters; split multiline input into separate items. "
+        f'Use non-empty `data="text"` for raw input; it adds no Enter and does not interpret a literal `\\n`, and the converted input must be no longer than {TERMINAL_WRITE_MAX_CHARS:,} characters.'
+    ),
     "ERR_TERMINAL_PTY_CONFIG_INVALID": "Invalid PTY configuration: {field}",
     "ERR_TERMINAL_PTY_PLATFORM_UNSUPPORTED": "Unsupported PTY platform: {platform}",
     "ERR_TERMINAL_PTY_PLATFORM_MISMATCH": "PTY driver {driver} does not match platform {platform}",

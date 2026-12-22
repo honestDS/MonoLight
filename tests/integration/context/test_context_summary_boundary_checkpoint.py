@@ -1378,8 +1378,10 @@ async def test_tool_result_trigger_covers_fixed_result_and_ignores_later_message
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allow_existing_summary", [False, True])
 async def test_parallel_tool_chain_cannot_advance_until_all_results_are_complete(
     db_session: AsyncSession,
+    allow_existing_summary: bool,
 ):
     db_session.add_all(
         [
@@ -1398,6 +1400,7 @@ async def test_parallel_tool_chain_cannot_advance_until_all_results_are_complete
         trigger_mode=ContextSummaryTriggerMode.TOOL_RESULT,
         fixed_upper_message_id=3,
         page_size=1,
+        allow_existing_summary=allow_existing_summary,
     )
 
     assert incomplete.target_message_id is None
@@ -1412,9 +1415,73 @@ async def test_parallel_tool_chain_cannot_advance_until_all_results_are_complete
         trigger_mode=ContextSummaryTriggerMode.TOOL_RESULT,
         fixed_upper_message_id=4,
         page_size=1,
+        allow_existing_summary=allow_existing_summary,
     )
 
     assert complete.target_message_id == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case_data",
+    [
+        pytest.param((ContextSummaryTriggerMode.USER_MESSAGE, 3, 2), id="user-3-summary-2"),
+        pytest.param((ContextSummaryTriggerMode.USER_MESSAGE, 1, 2), id="user-1-summary-2"),
+        pytest.param((ContextSummaryTriggerMode.TOOL_RESULT, 5, 5), id="tool-5-summary-5"),
+    ],
+)
+async def test_existing_summary_boundary_is_allowed_when_requested(
+    db_session: AsyncSession,
+    case_data: tuple[ContextSummaryTriggerMode, int, int],
+):
+    trigger_mode, fixed_upper_message_id, expected_summary_message_id = case_data
+    db_session.add_all(
+        [
+            _message(1, MessageRole.USER, content="old"),
+            _message(2, MessageRole.ASSISTANT, content="old answer"),
+            _message(3, MessageRole.USER, content="current"),
+            _tool_call(4, "call-1"),
+            _tool_result(5, "call-1"),
+        ]
+    )
+    await db_session.commit()
+
+    boundary = await resolve_context_summary_boundary(
+        db_session,
+        session_id="session-1",
+        uid="user-1",
+        expected_summary_message_id=expected_summary_message_id,
+        trigger_mode=trigger_mode,
+        fixed_upper_message_id=fixed_upper_message_id,
+        page_size=1,
+        allow_existing_summary=True,
+    )
+    assert boundary.target_message_id == expected_summary_message_id
+    assert boundary.covered_user_message_id is None
+
+    if fixed_upper_message_id > expected_summary_message_id:
+        boundary_without_existing = await resolve_context_summary_boundary(
+            db_session,
+            session_id="session-1",
+            uid="user-1",
+            expected_summary_message_id=expected_summary_message_id,
+            trigger_mode=trigger_mode,
+            fixed_upper_message_id=fixed_upper_message_id,
+            page_size=1,
+        )
+        assert boundary_without_existing.target_message_id is None
+        return
+
+    with pytest.raises(ValueError):
+        await resolve_context_summary_boundary(
+            db_session,
+            session_id="session-1",
+            uid="user-1",
+            expected_summary_message_id=expected_summary_message_id,
+            trigger_mode=trigger_mode,
+            fixed_upper_message_id=fixed_upper_message_id,
+            page_size=1,
+        )
 
 
 @pytest.mark.asyncio

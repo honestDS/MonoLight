@@ -53,6 +53,7 @@ from app.core.prompts import (
     AUDIT_TASK_AUTHORIZATION_PROMPT,
 )
 from app.core.provider_usage import ProviderUsageSource, record_provider_response_usage
+from app.core.terminal.input import normalize_terminal_write_input
 from app.core.terminal.manager import terminal_session_manager
 from app.core.tools import get_tool_parameters_schema
 from app.core.tools.file_tool import resolve_file_tool_target_path
@@ -115,6 +116,14 @@ def _tool_payload(tool_calls: list[InternalToolCall]) -> list[dict[str, Any]]:
     for item in tool_calls:
         payload.append({"id": item.id, "name": item.name, "arguments": dict(item.arguments or {})})
     return payload
+
+
+def _set_terminal_write_audit_arguments(tool_call_payload: dict[str, Any], arguments: dict[str, Any]) -> None:
+    audit_arguments = arguments.copy()
+    audit_arguments.pop("lines", None)
+    audit_arguments.pop("data", None)
+    audit_arguments["data"] = normalize_terminal_write_input(arguments)
+    tool_call_payload["arguments"] = audit_arguments
 
 
 def _round_conflict_ids(
@@ -864,6 +873,7 @@ async def evaluate_tool_calls(
             is_terminal_write = tool_call_payload["tool_name"] == TERMINAL_TOOL_NAME and arguments.get("operation") == "write"
             if not is_terminal_write:
                 continue
+            _set_terminal_write_audit_arguments(tool_call_payload, arguments)
             terminal_session_id = arguments.get("terminal_session_id")
             if terminal_session_id not in terminal_contexts:
                 terminal_contexts[terminal_session_id] = await terminal_session_manager.get_audit_context(
@@ -981,6 +991,7 @@ async def summarize_evaluation(
         is_terminal_write = tool_call_payload["name"] == TERMINAL_TOOL_NAME and arguments.get("operation") == "write"
         if not is_terminal_write:
             continue
+        _set_terminal_write_audit_arguments(tool_call_payload, arguments)
         terminal_session_id = arguments.get("terminal_session_id")
         tool_call_payload["terminal_context"] = evaluation.terminal_contexts[terminal_session_id]
 

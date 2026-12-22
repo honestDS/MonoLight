@@ -188,14 +188,14 @@ test('legacy global settings responses preserve the default request size across 
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
 })
 
-test('custom global error message is required only when error details are shown and saved exactly as entered', async t => {
+test('custom global error message is required only when error details are hidden and saved exactly as entered', async t => {
   for (const customErrorMessage of ['', ' \t\n ', '\u3000']) {
     const harness = await createHarness(t, { superuser: true })
     await harness.module.showSystemSettingsDialog()
     assert.equal(harness.module.settingsDialogVisible.value, true)
     assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
 
-    harness.module.systemSettings.show_error_details = true
+    harness.module.systemSettings.show_error_details = false
     harness.module.systemSettings.custom_error_message = customErrorMessage
     await harness.module.saveSystemSettings()
 
@@ -208,11 +208,11 @@ test('custom global error message is required only when error details are shown 
       'profiles.custom_error_message_required',
     ])
 
-    harness.module.systemSettings.show_error_details = false
+    harness.module.systemSettings.show_error_details = true
     assert.equal(harness.module.customErrorMessageInvalid.value, false)
     assert.equal(harness.module.systemSettings.custom_error_message, customErrorMessage)
     assert.equal(harness.api.systemSettingsUpdates.length, 0)
-    harness.module.systemSettings.show_error_details = true
+    harness.module.systemSettings.show_error_details = false
     assert.equal(harness.module.customErrorMessageInvalid.value, true)
     assert.equal(harness.module.systemSettings.custom_error_message, customErrorMessage)
     assert.equal(harness.api.systemSettingsUpdates.length, 0)
@@ -222,7 +222,7 @@ test('custom global error message is required only when error details are shown 
     await harness.module.saveSystemSettings()
 
     assert.equal(harness.api.systemSettingsUpdates.length, 1)
-    assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, true)
+    assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, false)
     assert.equal(harness.api.systemSettingsUpdates[0].custom_error_message, enteredMessage)
     assert.equal(harness.module.systemSettings.custom_error_message, enteredMessage)
     assert.equal(harness.module.customErrorMessageInvalid.value, false)
@@ -231,15 +231,15 @@ test('custom global error message is required only when error details are shown 
   }
 })
 
-test('blank custom global error messages are saved as empty when error details are hidden', async t => {
+test('blank custom global error messages are saved as empty when error details are shown', async t => {
   for (const customErrorMessage of ['', ' \t\n ', '\u3000']) {
     for (const storedMessage of ['', 'Configured custom error']) {
       let savedSettings = {
-        show_error_details: true,
+        show_error_details: false,
         custom_error_message: storedMessage,
       }
       let expectedSubmittedMessage = customErrorMessage
-      let expectedShowErrorDetails = false
+      let expectedShowErrorDetails = true
       const harness = await createHarness(t, {
         superuser: true,
         systemSettingsRequest: () => Promise.resolve(dataResponse(savedSettings)),
@@ -259,7 +259,7 @@ test('blank custom global error messages are saved as empty when error details a
       assert.equal(harness.api.systemSettings.length, 1)
       assert.equal(harness.module.settingsDialogVisible.value, true)
       assert.equal(harness.module.systemSettings.custom_error_message, storedMessage)
-      harness.module.systemSettings.show_error_details = false
+      harness.module.systemSettings.show_error_details = true
       harness.module.systemSettings.custom_error_message = customErrorMessage
       harness.module.systemSettings.llm_request_max_size_mb = 256
       harness.module.systemSettings.log_retention_days = 14
@@ -272,7 +272,7 @@ test('blank custom global error messages are saved as empty when error details a
       assert.equal(Object.hasOwn(harness.api.systemSettingsUpdates[0], 'custom_error_message'), true)
       assert.deepEqual(harness.api.systemSettingsUpdates[0], expectedPayload)
       assert.equal(harness.api.systemSettingsUpdates[0].custom_error_message, customErrorMessage)
-      assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, false)
+      assert.equal(harness.api.systemSettingsUpdates[0].show_error_details, true)
       assert.equal(harness.api.systemSettingsUpdates[0].llm_request_max_size_mb, 256)
       assert.equal(harness.api.systemSettingsUpdates[0].log_retention_days, 14)
       assert.equal(harness.api.systemSettingsUpdates[0].log_max_entries, 200000)
@@ -289,7 +289,7 @@ test('blank custom global error messages are saved as empty when error details a
       assert.equal(harness.api.systemSettings.length, 2)
       assert.equal(harness.module.settingsDialogVisible.value, true)
       assert.equal(harness.module.systemSettings.custom_error_message, '')
-      assert.equal(harness.module.systemSettings.show_error_details, false)
+      assert.equal(harness.module.systemSettings.show_error_details, true)
 
       expectedSubmittedMessage = ''
       const repeatedPayload = normalize(harness.module.systemSettings)
@@ -299,7 +299,7 @@ test('blank custom global error messages are saved as empty when error details a
       assert.equal(Object.hasOwn(harness.api.systemSettingsUpdates[1], 'custom_error_message'), true)
       assert.deepEqual(harness.api.systemSettingsUpdates[1], repeatedPayload)
       assert.equal(harness.api.systemSettingsUpdates[1].custom_error_message, '')
-      assert.equal(harness.api.systemSettingsUpdates[1].show_error_details, false)
+      assert.equal(harness.api.systemSettingsUpdates[1].show_error_details, true)
       assert.equal(savedSettings.custom_error_message, '')
       assert.equal(harness.module.systemSettings.custom_error_message, '')
       assert.deepEqual(harness.messages.filter(message => message.type === 'error'), [])
@@ -309,8 +309,8 @@ test('blank custom global error messages are saved as empty when error details a
       await harness.module.showSystemSettingsDialog()
       assert.equal(harness.api.systemSettings.length, 3)
       assert.equal(harness.module.systemSettings.custom_error_message, '')
-      assert.equal(harness.module.systemSettings.show_error_details, false)
-      harness.module.systemSettings.show_error_details = true
+      assert.equal(harness.module.systemSettings.show_error_details, true)
+      harness.module.systemSettings.show_error_details = false
       assert.equal(harness.module.customErrorMessageInvalid.value, true)
       const updateCountBeforeInvalidSave = harness.api.systemSettingsUpdates.length
       await harness.module.saveSystemSettings()
@@ -325,7 +325,7 @@ test('blank custom global error messages are saved as empty when error details a
 
       const enteredMessage = ' New custom error\n{value} '
       expectedSubmittedMessage = enteredMessage
-      expectedShowErrorDetails = true
+      expectedShowErrorDetails = false
       harness.module.systemSettings.custom_error_message = enteredMessage
       assert.equal(harness.module.customErrorMessageInvalid.value, false)
       await harness.module.saveSystemSettings()
@@ -333,7 +333,7 @@ test('blank custom global error messages are saved as empty when error details a
       assert.equal(harness.api.systemSettingsUpdates.length, updateCountBeforeInvalidSave + 1)
       assert.equal(Object.hasOwn(harness.api.systemSettingsUpdates[2], 'custom_error_message'), true)
       assert.equal(harness.api.systemSettingsUpdates[2].custom_error_message, enteredMessage)
-      assert.equal(harness.api.systemSettingsUpdates[2].show_error_details, true)
+      assert.equal(harness.api.systemSettingsUpdates[2].show_error_details, false)
       assert.equal(savedSettings.custom_error_message, enteredMessage.trim())
       assert.equal(harness.module.systemSettings.custom_error_message, enteredMessage.trim())
       assert.equal(harness.module.customErrorMessageInvalid.value, false)

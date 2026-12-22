@@ -10,7 +10,12 @@ from app.core.background_tasks.terminal_watch_coordinator import complete_termin
 from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY, TERMINAL_WATCH_TOOL_NAME
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.task.background import background_task_crud
-from app.core.terminal.schemas import TerminalAction, TerminalSessionStatus
+from app.core.terminal.schemas import (
+    TerminalAction,
+    TerminalOutputReadStatus,
+    TerminalReadResult,
+    TerminalSessionStatus,
+)
 from app.core.tools.terminal_watch import ensure_terminal_auto_watch
 from app.core.utils.dispatcher.save_tool_response import save_tool_response
 from app.models.background_task import BackgroundTask
@@ -27,6 +32,27 @@ PROFILE_ID = 1
 TERMINAL_SESSION_ID = "terminal-auto-watch-session-0123456789abcdef"
 SECOND_TERMINAL_SESSION_ID = "terminal-auto-watch-session-fedcba9876543210"
 AFTER_OFFSET = 37
+
+
+def _empty_terminal_read_receipt(
+    terminal_session_id: str = TERMINAL_SESSION_ID,
+    offset: int = 0,
+) -> dict:
+    return {
+        **TerminalReadResult(
+            terminal_session_id=terminal_session_id,
+            read_status=TerminalOutputReadStatus.EMPTY,
+            requested_offset=offset,
+            start_offset=offset,
+            next_offset=offset,
+            oldest_available_offset=0,
+            latest_offset=offset,
+            sequence=0 if offset == 0 else 1,
+            output="",
+            eof=False,
+        ).model_dump(mode="json"),
+        "status": TerminalSessionStatus.RUNNING.value,
+    }
 
 
 @pytest_asyncio.fixture

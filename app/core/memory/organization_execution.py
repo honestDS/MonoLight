@@ -191,14 +191,14 @@ def _restore_organization_model_config(
         or not _strict_positive_integer(context_window_k)
         or not _strict_positive_integer(context_window_tokens)
         or context_window_tokens != context_window_k * CONTEXT_WINDOW_TOKENS_PER_K
-        or not _strict_positive_integer(max_tokens)
+        or not _strict_non_negative_integer(max_tokens)
         or not _strict_non_negative_integer(snapshot_count)
         or snapshot_count != snapshot.count
         or not _strict_non_negative_integer(required_output_tokens)
         or required_output_tokens != calculate_organization_required_output_tokens(snapshot.count)
         or not _strict_positive_integer(policy_version)
         or policy_version != snapshot.policy_version
-        or max_tokens < required_output_tokens
+        or (max_tokens > 0 and max_tokens < required_output_tokens)
     ):
         raise MemoryValidationError(ERR_MEMORY_ORGANIZATION_MODEL_CONFIG_INVALID)
 

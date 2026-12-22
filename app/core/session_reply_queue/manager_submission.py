@@ -36,6 +36,7 @@ from app.core.crud.session.subagent_revision import bump_subagent_board_revision
 from app.core.exceptions import ForbiddenException, ParameterException
 from app.core.i18n import get_current_locale, t
 from app.core.utils.dispatcher.frozen_context import serialize_frozen_context_messages
+from app.core.utils.time import to_timestamp
 from app.models.audit import AuditRecordStatus
 from app.models.message import (
     InternalMessage,
@@ -138,7 +139,7 @@ class SessionReplySubmission:
                     attachments=message_row.attachments,
                     type=message_row.type,
                     guidance_prompt=message_row.guidance_prompt,
-                    created_at=message_row.created_at.timestamp(),
+                    created_at=to_timestamp(message_row.created_at),
                 ),
                 existing_work,
                 await self._resolve_submission_status(
@@ -449,7 +450,7 @@ class SessionReplySubmission:
                                 attachments=message_row.attachments,
                                 type=message_row.type,
                                 guidance_prompt=message_row.guidance_prompt,
-                                created_at=message_row.created_at.timestamp(),
+                                created_at=to_timestamp(message_row.created_at),
                             ),
                             existing_work,
                             await self._resolve_submission_status(
@@ -636,7 +637,7 @@ class SessionReplySubmission:
                 content=decode_message_content(message_row.content, message_row.content_format),
                 type=message_row.type,
                 guidance_prompt=message_row.guidance_prompt,
-                created_at=message_row.created_at.timestamp(),
+                created_at=to_timestamp(message_row.created_at),
             ),
             work,
             await self._resolve_submission_status(

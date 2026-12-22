@@ -20,6 +20,7 @@ from app.core.exceptions import ParameterException
 from app.core.i18n import t
 from app.core.prompts import PROMPT_TOOL_INTERRUPTED, PROMPT_TOOL_RESULT_UNKNOWN_AFTER_REPLY_FAILURE
 from app.core.utils.dispatcher.save_message import save_message
+from app.core.utils.time import to_timestamp
 from app.models.background_task import BackgroundTask
 from app.models.message import InternalMessage, InternalToolCall, Message, MessageRole, MessageType
 from app.models.session_reply_work_item import SessionReplySourceType, SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
@@ -430,7 +431,7 @@ async def _create_missing_tool_result(
         tool_call_id=tool_call.id,
         tool_execution_status=tool_execution_status,
         content=json.dumps(content, ensure_ascii=False),
-        created_at=work.updated_at.timestamp(),
+        created_at=to_timestamp(work.updated_at),
     )
     tool_result_payload = tool_result.model_dump(mode="json", exclude_none=True)
     if tool_cancelled:
@@ -462,7 +463,7 @@ def _message_snapshot(message: Message, tool_call_id: str) -> dict[str, object]:
         "type": MessageType.TOOL_RESULT.value,
         "content": message.content,
         "tool_call_id": tool_call_id,
-        "created_at": message.created_at.timestamp(),
+        "created_at": to_timestamp(message.created_at),
     }
 
 

@@ -92,6 +92,79 @@ async def _read(
             await db.commit()
 
 
+async def _read_output_waiters(
+    *,
+    waiters: Any,
+    result: dict[str, Any],
+    task_id: int,
+    uid: str,
+    session_id: str,
+    terminal_session_id: str,
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(waiters, dict):
+        return {}
+    start_offset = result["start_offset"]
+    next_offset = result["next_offset"]
+    # Decoding replacements can change the byte length of the output.
+    if len(result["output"].encode("utf-8")) == next_offset - start_offset:
+        return {}
+
+    results: dict[str, dict[str, Any]] = {}
+    for work_id, waiter in waiters.items():
+        if not isinstance(work_id, str) or not work_id.isdecimal() or not isinstance(waiter, dict):
+            continue
+        identity = waiter.get("identity")
+        after_offset = waiter.get("after_offset")
+        if not isinstance(identity, str) or not identity.strip() or not isinstance(after_offset, int) or isinstance(after_offset, bool) or after_offset < 0:
+            continue
+        if not start_offset < after_offset < next_offset:
+            continue
+        try:
+            read_result = await _read(
+                task_id=task_id,
+                uid=uid,
+                session_id=session_id,
+                terminal_session_id=terminal_session_id,
+                offset=after_offset,
+                max_bytes=next_offset - after_offset,
+                timeout_seconds=5.0,
+            )
+        except Exception as exc:
+            results[str(work_id)] = {
+                "identity": identity,
+                "after_offset": after_offset,
+                "output": "",
+                "start_offset": after_offset,
+                "next_offset": after_offset,
+                "latest_offset": result["latest_offset"],
+                "oldest_available_offset": result["oldest_available_offset"],
+                "output_read_error": True,
+                "output_truncated": True,
+                "error": str(exc) or exc.__class__.__name__,
+            }
+            continue
+        output_truncated = (
+            read_result.read_status
+            in {
+                TerminalOutputReadStatus.TRUNCATED,
+                TerminalOutputReadStatus.EXPIRED,
+            }
+            or read_result.start_offset > after_offset
+            or read_result.next_offset < read_result.latest_offset
+        )
+        results[str(work_id)] = {
+            "identity": identity,
+            "after_offset": after_offset,
+            "output": read_result.output,
+            "start_offset": read_result.start_offset,
+            "next_offset": read_result.next_offset,
+            "latest_offset": read_result.latest_offset,
+            "oldest_available_offset": read_result.oldest_available_offset,
+            "output_truncated": output_truncated,
+        }
+    return results
+
+
 def _state_time(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value.replace(tzinfo=None)
@@ -121,6 +194,22 @@ def _restore_state(request: TerminalWatchRequest, task_id: int, payload: Any) ->
     state.first_output_time = _state_time(payload.get("first_output_time"))
     state.last_change_time = _state_time(payload.get("last_change_time"))
     state.output_truncated = payload.get("output_truncated") is True
+    return state
+
+
+def _refresh_main_state(task: Any, main_state: _WatchState, *, enabled: bool) -> _WatchState:
+    if not enabled:
+        return main_state
+    if task is None or not isinstance(task.extra, dict) or task.extra.get("auto_terminal_watch") is not True:
+        return main_state
+    updated_request = TerminalWatchRequest.model_validate(task.arguments)
+    if updated_request == main_state.request:
+        return main_state
+    state = _WatchState(request=updated_request, task_id=main_state.task_id, cursor=updated_request.after_offset)
+    if main_state.request.condition == updated_request.condition == "output" and updated_request.after_offset < main_state.request.after_offset and updated_request.model_copy(update={"after_offset": main_state.request.after_offset}) == main_state.request:
+        state.first_output_time = main_state.first_output_time
+        state.last_change_time = main_state.last_change_time
+        state.last_seen_offset = main_state.last_seen_offset
     return state
 
 
@@ -274,6 +363,7 @@ def _build_result(
     start_offset = read_result.start_offset if read_result is not None else state.cursor
     next_offset = read_result.next_offset if read_result is not None else state.cursor
     latest_offset = read_result.latest_offset if read_result is not None else _available_offset(state, snapshot)
+    oldest_available_offset = read_result.oldest_available_offset if read_result is not None else snapshot.output_buffer.oldest_offset
     output_truncated = state.output_truncated
     if read_result is not None:
         output_truncated = output_truncated or read_result.read_status in {
@@ -298,6 +388,7 @@ def _build_result(
         "start_offset": start_offset,
         "next_offset": next_offset,
         "latest_offset": latest_offset,
+        "oldest_available_offset": oldest_available_offset,
         "output_truncated": output_truncated,
         "eof": eof,
     }
@@ -327,7 +418,7 @@ async def watch_terminal(
     subscription_states: dict | None = None,
 ) -> dict:
     coordinator_mode = idle_timeout is not None or subscription_profile_id is not None or subscription_states is not None
-    main_state = _WatchState(request=request, task_id=task_id, cursor=request.after_offset)
+    main_state = _restore_state(request, task_id, subscription_states.get("main") if subscription_states is not None else None)
     subscription_state_by_id: dict[int, _WatchState] = {}
     deadline = deadline.replace(tzinfo=None)
     last_output_offset = request.after_offset
@@ -335,6 +426,11 @@ async def watch_terminal(
     while True:
         async with AsyncSessionLocal() as db:
             task = await background_task_crud.get(db, task_id)
+            previous_main_state = main_state
+            main_state = _refresh_main_state(task, main_state, enabled=coordinator_mode)
+            if main_state is not previous_main_state and idle_timeout is not None:
+                deadline = get_local_time().replace(tzinfo=None) + timedelta(seconds=idle_timeout)
+                last_output_offset = main_state.request.after_offset
             completed_content = _completed_task_content(task, uid=uid, session_id=session_id)
             if completed_content is not None:
                 await db.commit()
@@ -368,6 +464,7 @@ async def watch_terminal(
                     profile_id=subscription_profile_id,
                     terminal_session_id=request.terminal_session_id,
                 )
+            output_waiters = task.extra.get("output_waiters") if coordinator_mode and task is not None and isinstance(task.extra, dict) else None
             await db.commit()
 
         now = get_local_time().replace(tzinfo=None)
@@ -400,7 +497,9 @@ async def watch_terminal(
         for watch_id, state in active_states:
             new_output = _observe_snapshot(state, snapshot)
             is_main = watch_id is None
-            condition = "process_exit" if is_main and coordinator_mode else state.request.condition
+            condition = state.request.condition
+            if is_main and coordinator_mode and condition != "output":
+                condition = "process_exit"
 
             if condition == "process_exit":
                 if final_event == "process_exit":
@@ -412,9 +511,12 @@ async def watch_terminal(
                 if condition_event is not None:
                     matched[watch_id] = condition_event
 
+            if is_main and coordinator_mode and condition == "output" and state.first_output_time is not None:
+                deadline = max(deadline, state.first_output_time + timedelta(seconds=state.request.settle_seconds))
+
             if condition != "output_contains":
                 continue
-            scan_allowed = not deadline_expired or (final_event is not None and not is_main)
+            scan_allowed = now < deadline or (final_event is not None and not is_main)
             if is_main and not coordinator_mode and final_event is not None:
                 scan_allowed = False
             if not scan_allowed:
@@ -444,6 +546,7 @@ async def watch_terminal(
             elif observation.matched_text is not None:
                 matched[watch_id] = "output_contains"
 
+        deadline_expired = now >= deadline
         if final_event is not None:
             event = final_event
         elif errors:
@@ -466,23 +569,21 @@ async def watch_terminal(
             elif final_event is not None:
                 read_targets.extend(active_states)
             else:
-                read_targets.append((None, main_state))
-                read_targets.extend((watch_id, state) for watch_id, state in active_states if watch_id is not None and watch_id in matched)
+                read_targets.extend((watch_id, state) for watch_id, state in active_states if watch_id in matched or (watch_id is None and state.request.condition != "output"))
 
             for watch_id, state in read_targets:
                 if watch_id in observations:
                     continue
-                read_offset = _read_offset(state, snapshot, tail=True)
+                read_from_cursor = watch_id is None and coordinator_mode and state.request.condition == "output" and final_event is None
+                read_offset = _read_offset(state, snapshot, tail=not read_from_cursor)
                 if read_offset is None:
                     continue
-                timeout_seconds = (
-                    5.0
-                    if event in {"timeout", "process_exit", "terminal_error"}
-                    else min(
-                        5.0,
-                        max(0.0, (deadline - get_local_time().replace(tzinfo=None)).total_seconds()),
-                    )
-                )
+                remaining_seconds = (deadline - get_local_time().replace(tzinfo=None)).total_seconds()
+                timeout_seconds = min(5.0, max(0.0, remaining_seconds))
+                if event in {"timeout", "process_exit", "terminal_error"}:
+                    timeout_seconds = 5.0
+                if coordinator_mode and None in matched and matched[None] == "output" and remaining_seconds <= 0:
+                    timeout_seconds = 5.0
                 observation = await _read_page(
                     state=state,
                     uid=uid,
@@ -501,7 +602,9 @@ async def watch_terminal(
             event = "observation_error"
         error = next(iter(errors.values())) if errors else None
         terminal_read_error = final_event is not None and bool(errors)
-        main_condition = "process_exit" if coordinator_mode else request.condition
+        main_condition = main_state.request.condition
+        if coordinator_mode and main_condition != "output":
+            main_condition = "process_exit"
         result = _build_result(
             state=main_state,
             snapshot=snapshot,
@@ -538,4 +641,16 @@ async def watch_terminal(
             )
         result["watch_results"] = watch_results
         result["watch_states"] = {str(watch_id): _serialize_state(state) for watch_id, state in active_states if watch_id is not None and watch_id not in matched} if subscription_profile_id is not None and final_event is None else {}
+        if main_condition == "output" and None not in matched and final_event is None and event in {"output", "output_contains", "quiet_for"}:
+            result["watch_states"]["main"] = _serialize_state(main_state)
+        output_waiter_results = await _read_output_waiters(
+            waiters=output_waiters,
+            result=result,
+            task_id=task_id,
+            uid=uid,
+            session_id=session_id,
+            terminal_session_id=main_state.request.terminal_session_id,
+        )
+        if output_waiter_results:
+            result["_output_waiter_results"] = output_waiter_results
         return result

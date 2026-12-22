@@ -68,6 +68,7 @@ from app.core.utils.dispatcher.process_single_tool import (
     prevalidate_tool_round,
     prevalidate_tool_round_protocol,
 )
+from app.core.utils.dispatcher.response_outcome import save_unfinished_response
 from app.core.utils.dispatcher.save_assistant_message import save_assistant_message
 from app.core.utils.dispatcher.save_tool_response import save_tool_response
 from app.core.utils.dispatcher.session_todo_snapshot import persist_session_todo_snapshot_on_tool_results
@@ -76,7 +77,7 @@ from app.core.utils.dispatcher.validate_profile_and_cfg import validate_profile_
 from app.core.utils.llm_request_params import build_session_cache_key
 from app.models.audit import AuditExecutionStatus, AuditRecordStatus
 from app.models.channel import resolve_model_protocol
-from app.models.message import InternalMessage, MessageRole
+from app.models.message import InternalMessage, InternalResponse, MessageRole
 from app.providers.database import AsyncSessionLocal
 
 logger = get_logger(__name__)
@@ -158,6 +159,18 @@ class BackgroundDispatcherMixin:
         messages: list[InternalMessage] = []
         cleaned_platform_constraints = additional_system_prompt.strip() if isinstance(additional_system_prompt, str) else ""
         cleaned_guidance_prompt = guidance_prompt.strip() if isinstance(guidance_prompt, str) else ""
+
+        async def _save_response_error(response: InternalResponse) -> None:
+            if not persist_response:
+                return
+            await save_unfinished_response(
+                db,
+                session_id=session_id,
+                uid=uid,
+                profile_id=profile.id,
+                response=response,
+                final_message_dedupe_key=final_message_dedupe_key,
+            )
 
         tools = None
         allowed_knowledge_base_ids = None
@@ -252,6 +265,7 @@ class BackgroundDispatcherMixin:
                     require_content_or_tools=False,
                     cache_key=cache_key,
                     request_metadata_callback=request_metadata_callback,
+                    response_error_callback=_save_response_error,
                     context_length_recovery_callback=partial(
                         recover_context_length,
                         active_tools=tools,
@@ -348,6 +362,7 @@ class BackgroundDispatcherMixin:
             tool_choice="auto",
             cache_key=cache_key,
             request_metadata_callback=request_metadata_callback,
+            response_error_callback=_save_response_error,
             context_length_recovery_callback=partial(
                 recover_context_length,
                 active_tools=tools,
@@ -397,6 +412,7 @@ class BackgroundDispatcherMixin:
                     tool_choice="auto",
                     cache_key=cache_key,
                     request_metadata_callback=request_metadata_callback,
+                    response_error_callback=_save_response_error,
                     context_length_recovery_callback=partial(
                         recover_context_length,
                         active_tools=tools,
@@ -439,6 +455,7 @@ class BackgroundDispatcherMixin:
                         tool_choice="auto",  # 最终阶段由本地拦截，避免上游 none 处理差异。
                         cache_key=cache_key,
                         request_metadata_callback=request_metadata_callback,
+                        response_error_callback=_save_response_error,
                         context_length_recovery_callback=partial(
                             recover_context_length,
                             active_tools=tools,
@@ -788,6 +805,7 @@ class BackgroundDispatcherMixin:
             require_content_or_tools=False,
             cache_key=cache_key,
             request_metadata_callback=request_metadata_callback,
+            response_error_callback=_save_response_error,
             context_length_recovery_callback=partial(
                 recover_context_length,
                 active_tools=tools,

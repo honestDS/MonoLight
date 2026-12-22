@@ -23,6 +23,7 @@ from app.core.terminal import (
 from app.core.terminal.manager import TerminalWorkerCoordinator
 from app.core.tools.shell import ShellExecutor
 from app.core.tools.terminal import TerminalToolExecutor
+from app.core.tools.terminal_watch import ensure_terminal_auto_watch
 from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
 from app.models.terminal_session import TerminalControlCommandStatus, TerminalSession
 from app.providers.database import AsyncSessionLocal
@@ -47,7 +48,11 @@ def _bind_terminal_database(isolated_terminal_database, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(tmp_path, monkeypatch):
+async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(
+    tmp_path,
+    monkeypatch,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     marker = "TERMINAL_IDENTITY_CAPTURE_RACE_5E2A"
@@ -93,6 +98,7 @@ async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(t
     command = _interactive_python_command(script_path)
     coordinator = TerminalWorkerCoordinator()
     terminal_session_id = None
+    auto_watch_id = None
     runtime_task = None
     stop_task = None
     stop_started = asyncio.Event()
@@ -112,9 +118,31 @@ async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(t
                 tool_call_id="shell-identity-capture-race-tool-call",
             )
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
+            terminal_session_id = handoff.terminal_session_id
+            stored_terminal = await db.get(TerminalSession, terminal_session_id)
+            assert stored_terminal is not None
+            auto_watch = await background_task_crud.get_active_terminal_watch(
+                db,
+                uid,
+                session_id,
+                terminal_session_id,
+                automatic_only=True,
+            )
+            assert auto_watch is None
+            auto_watch = await ensure_terminal_auto_watch(
+                db,
+                uid=uid,
+                session_id=session_id,
+                profile_id=shell_executor.profile.id,
+                terminal_session_id=terminal_session_id,
+                after_offset=stored_terminal.next_output_offset,
+                session_status=stored_terminal.status,
+            )
+            assert auto_watch is not None
+            assert auto_watch.id is not None
+            auto_watch_id = auto_watch.id
 
-        terminal_session_id = handoff.terminal_session_id
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         await asyncio.wait_for(started.wait(), timeout=STEP_TIMEOUT)
 
         runtime_task = coordinator._runtime_tasks.get(terminal_session_id)
@@ -139,8 +167,7 @@ async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(t
         assert root_process.status() != psutil.STATUS_ZOMBIE
         assert root_process.create_time() == root_create_time
         assert auto_watch is not None
-        assert auto_watch.id is not None
-        auto_watch_id = auto_watch.id
+        assert auto_watch.id == auto_watch_id
 
         stop_task = asyncio.create_task(stop_reply())
         await asyncio.wait_for(stop_started.wait(), timeout=STEP_TIMEOUT)
@@ -192,7 +219,10 @@ async def test_stop_interactive_reply_deletes_terminal_during_identity_capture(t
 
 
 @pytest.mark.asyncio
-async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_kills_process(tmp_path):
+async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_kills_process(
+    tmp_path,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     script_path = (tmp_path / "terminal_worker_stop.py").resolve()
@@ -224,7 +254,7 @@ async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_
             )
 
         assert handoff.status is TerminalSessionStatus.STARTING
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         running_snapshot = await _wait_until(
             lambda: _get_snapshot(handoff.terminal_session_id, uid, session_id),
             lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING,
@@ -262,7 +292,10 @@ async def test_terminal_worker_stop_marks_real_unaudited_shell_session_lost_and_
 
 
 @pytest.mark.asyncio
-async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime(tmp_path):
+async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime(
+    tmp_path,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     terminal_state = "running"
@@ -298,7 +331,7 @@ async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
 
         terminal_session_id = handoff.terminal_session_id
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         expected_status = TerminalSessionStatus.RUNNING if terminal_state == "running" else TerminalSessionStatus.EXITED
         snapshot = await _wait_until(
             lambda: _get_snapshot(terminal_session_id, uid, session_id),
@@ -322,6 +355,17 @@ async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime
                 automatic_only=True,
             )
         assert stored_terminal is not None
+        assert auto_watch is None
+        async with AsyncSessionLocal() as db:
+            auto_watch = await ensure_terminal_auto_watch(
+                db,
+                uid=uid,
+                session_id=session_id,
+                profile_id=shell_executor.profile.id,
+                terminal_session_id=terminal_session_id,
+                after_offset=stored_terminal.next_output_offset,
+                session_status=stored_terminal.status,
+            )
         assert stored_terminal.locked_by == coordinator.worker_id
         process_identity = stored_terminal.process_identity
         assert process_identity is not None
@@ -425,7 +469,11 @@ async def test_stop_interactive_reply_deletes_real_terminal_and_releases_runtime
 
 @pytest.mark.parametrize("exit_code", [0, 7])
 @pytest.mark.asyncio
-async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(tmp_path, exit_code):
+async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(
+    tmp_path,
+    exit_code,
+    isolated_terminal_database,
+):
     uid = TEST_UID
     session_id = TEST_SESSION_ID
     ready_marker = "TERMINAL_NATURAL_EXIT_READY_4C72"
@@ -464,7 +512,7 @@ async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(
             handoff = ShellInteractiveHandoffResult.model_validate(json.loads(await shell_executor.execute(command=command, execution_mode="interactive")))
 
         terminal_session_id = handoff.terminal_session_id
-        coordinator.start()
+        coordinator.start(inbox=isolated_terminal_database)
         running_snapshot = await _wait_until(
             lambda: _get_snapshot(terminal_session_id, uid, session_id),
             lambda snapshot: snapshot.status is TerminalSessionStatus.RUNNING and snapshot.output_buffer.next_offset > 0,
@@ -524,6 +572,8 @@ async def test_terminal_natural_exit_persists_final_output_and_releases_runtime(
         final_task = await _wait_until(final_result, lambda task: task is not None)
         assert final_task is not None
         assert final_task.status is BackgroundTaskStatus.SUCCEEDED
+        assert final_task.auto_reply is True
+        assert final_task.reply_status is BackgroundTaskReplyStatus.PENDING
         assert final_task.result is not None
         final_content = final_task.result["content"]
         assert final_content["event"] == "process_exit"

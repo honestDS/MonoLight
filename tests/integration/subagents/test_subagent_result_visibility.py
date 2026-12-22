@@ -27,6 +27,7 @@ from app.models.session_reply_work_item import (
 from app.models.session_todo import SessionTodoPlan
 from app.models.subagent import SubagentToolCall
 from app.models.terminal_session import TerminalSession
+from tests.integration.subagents.terminal_watch_test_support import _run_shell_until_read_wait
 
 
 def _provider_items(payload: dict, protocol: str) -> list[dict]:
@@ -460,8 +461,7 @@ async def test_subagent_tool_context_isolated_from_parent_and_sibling_terminal_s
             name=SHELL_TOOL_NAME,
             arguments={"command": child_command, "execution_mode": "interactive"},
         )
-        runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, tool_calls=[child_shell_call]))
-        child_initial = await runtime.run_next(independent_only=True)
+        child_initial = await _run_shell_until_read_wait(runtime, child_shell_call, child_work_id)
         assert child_initial is not None
         assert child_initial.id == child_work_id
         assert child_initial.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK
@@ -506,12 +506,13 @@ async def test_subagent_tool_context_isolated_from_parent_and_sibling_terminal_s
                 .scalars()
                 .all()
             )
-            shell_call_rows = (
+            tool_call_rows = (
                 (
                     await db.execute(
                         select(Message)
                         .where(
                             Message.work_id == child_work_id,
+                            Message.role == MessageRole.ASSISTANT,
                             Message.type == MessageType.TOOL_CALL,
                         )
                         .order_by(Message.id)
@@ -520,30 +521,35 @@ async def test_subagent_tool_context_isolated_from_parent_and_sibling_terminal_s
                 .scalars()
                 .all()
             )
-            persisted_shell_calls = [tool_call for row in shell_call_rows for tool_call in (InternalMessage.model_validate_json(row.content or "{}").tool_calls or []) if tool_call.name == child_shell_call.name and tool_call.arguments == child_shell_call.arguments]
+            persisted_tool_calls = [tool_call for row in tool_call_rows for tool_call in (InternalMessage.model_validate_json(row.content or "{}").tool_calls or [])]
+            tool_results_by_call_id = {}
+            for row in tool_rows:
+                result_message = InternalMessage.model_validate_json(row.content or "{}")
+                assert isinstance(result_message.tool_call_id, str) and result_message.tool_call_id
+                assert result_message.tool_call_id not in tool_results_by_call_id
+                tool_results_by_call_id[result_message.tool_call_id] = (row, result_message)
+
+            persisted_shell_calls = []
+            for tool_call in persisted_tool_calls:
+                if tool_call.name != child_shell_call.name:
+                    continue
+                if tool_call.arguments != child_shell_call.arguments:
+                    continue
+                persisted_shell_calls.append(tool_call)
             assert len(persisted_shell_calls) == 1
             persisted_shell_call_id = persisted_shell_calls[0].id
             assert isinstance(persisted_shell_call_id, str) and persisted_shell_call_id
-            child_tool_row = next(row for row in tool_rows if json.loads(row.content or "{}").get("tool_call_id") == persisted_shell_call_id)
-            persisted_tool_result_message = InternalMessage.model_validate_json(child_tool_row.content or "{}")
+            assert persisted_shell_call_id in tool_results_by_call_id
+            child_tool_row, persisted_tool_result_message = tool_results_by_call_id[persisted_shell_call_id]
             assert persisted_tool_result_message.tool_call_id == persisted_shell_call_id
             assert isinstance(persisted_tool_result_message.content, str)
             persisted_tool_result = json.loads(persisted_tool_result_message.content)
             assert isinstance(persisted_tool_result, dict)
             assert persisted_tool_result.get("terminal_session_id") == child_terminal_id
-            child_suffix = child_tool_row.model_context_suffix
-            assert isinstance(child_suffix, str) and child_suffix
-            child_suffix_payload = json.loads(child_suffix)
-            assert isinstance(child_suffix_payload, dict)
-            assert "current_session_todo" not in child_suffix_payload
-            child_watch_snapshot = child_suffix_payload.get("current_terminal_watch")
-            assert isinstance(child_watch_snapshot, dict)
-            child_snapshot_terminals = child_watch_snapshot.get("terminals")
-            assert isinstance(child_snapshot_terminals, list)
-            matching_child_terminals = [terminal for terminal in child_snapshot_terminals if isinstance(terminal, dict) and terminal.get("terminal_session_id") == child_terminal_id]
-            assert len(matching_child_terminals) == 1
-            assert matching_child_terminals[0]["terminal_session_id"] == child_terminal_id
-            assert matching_child_terminals[0]["command"] == child_command
+            shell_suffix = json.loads(child_tool_row.model_context_suffix or "{}")
+            assert isinstance(shell_suffix, dict)
+            assert "current_terminal_watch" not in shell_suffix
+            assert "current_session_todo" not in shell_suffix
 
             def _contains_text(value, needle: str) -> bool:
                 if isinstance(value, str):
@@ -554,9 +560,38 @@ async def test_subagent_tool_context_isolated_from_parent_and_sibling_terminal_s
                     return any(_contains_text(nested, needle) for nested in value)
                 return False
 
-            assert not _contains_text(child_suffix_payload, main_todo_secret)
-            for forbidden in (main_terminal_id, main_command, main_context_secret, main_purpose, sibling_terminal_id, sibling_command, sibling_context_secret, sibling_purpose):
-                assert not _contains_text(child_suffix_payload, forbidden)
+            forbidden_context = (main_todo_secret, main_terminal_id, main_command, main_context_secret, main_purpose, sibling_terminal_id, sibling_command, sibling_context_secret, sibling_purpose)
+            for forbidden in forbidden_context:
+                assert not _contains_text(shell_suffix, forbidden)
+
+            persisted_status_calls = []
+            for tool_call in persisted_tool_calls:
+                if tool_call.name != TERMINAL_TOOL_NAME:
+                    continue
+                if tool_call.arguments.get("operation") != "read":
+                    continue
+                if tool_call.arguments.get("terminal_session_id") != child_terminal_id:
+                    continue
+                if tool_call.arguments.get("read_output") is not False:
+                    continue
+                persisted_status_calls.append(tool_call)
+            assert len(persisted_status_calls) == 2
+            for status_call in persisted_status_calls:
+                assert status_call.id in tool_results_by_call_id
+                status_tool_row, status_result_message = tool_results_by_call_id[status_call.id]
+                assert isinstance(status_result_message.content, str)
+                status_result = json.loads(status_result_message.content)
+                assert isinstance(status_result, dict)
+                assert status_result.get("terminal_session_id") == child_terminal_id
+                assert status_result.get("status") == TerminalSessionStatus.STARTING.value
+                assert isinstance(status_tool_row.model_context_suffix, str) and status_tool_row.model_context_suffix
+                status_suffix = json.loads(status_tool_row.model_context_suffix)
+                assert isinstance(status_suffix, dict)
+                assert "current_terminal_watch" not in status_suffix
+                assert "current_session_todo" not in status_suffix
+                for forbidden in forbidden_context:
+                    assert not _contains_text(status_suffix, forbidden)
+                    assert not _contains_text(status_result, forbidden)
 
             child_terminal.status = TerminalSessionStatus.EXITED
             child_terminal.exit_code = 0
@@ -619,6 +654,75 @@ async def test_subagent_tool_context_isolated_from_parent_and_sibling_terminal_s
         assert child_done.id == child_work_id
         assert child_done.status == SessionReplyWorkStatus.SUCCEEDED
 
+        async with runtime.factory() as db:
+            resumed_tool_rows = (
+                (
+                    await db.execute(
+                        select(Message)
+                        .where(
+                            Message.work_id == child_work_id,
+                            Message.type.in_([MessageType.TOOL_CALL, MessageType.TOOL_RESULT]),
+                        )
+                        .order_by(Message.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        prior_status_call_ids = {call.id for call in persisted_status_calls}
+        persisted_read_calls = []
+        for row in resumed_tool_rows:
+            if row.type != MessageType.TOOL_CALL:
+                continue
+            if row.role != MessageRole.ASSISTANT:
+                continue
+            for tool_call in InternalMessage.model_validate_json(row.content or "{}").tool_calls or []:
+                if tool_call.id in prior_status_call_ids:
+                    continue
+                if tool_call.name != child_terminal_read_call.name:
+                    continue
+                if tool_call.arguments != child_terminal_read_call.arguments:
+                    continue
+                persisted_read_calls.append(tool_call)
+        assert len(persisted_read_calls) == 1
+        persisted_read_call_id = persisted_read_calls[0].id
+        assert isinstance(persisted_read_call_id, str) and persisted_read_call_id
+
+        read_results = []
+        for row in resumed_tool_rows:
+            if row.type != MessageType.TOOL_RESULT:
+                continue
+            if row.role != MessageRole.TOOL:
+                continue
+            result_message = InternalMessage.model_validate_json(row.content or "{}")
+            if result_message.tool_call_id != persisted_read_call_id:
+                continue
+            read_results.append((row, result_message))
+        assert len(read_results) == 1
+        read_tool_row, read_result_message = read_results[0]
+        assert isinstance(read_result_message.content, str)
+        persisted_read_result = json.loads(read_result_message.content)
+        assert isinstance(persisted_read_result, dict)
+        assert persisted_read_result.get("terminal_session_id") == child_terminal_id
+        assert persisted_read_result.get("status") == TerminalSessionStatus.EXITED.value
+        assert isinstance(read_tool_row.model_context_suffix, str) and read_tool_row.model_context_suffix
+        child_suffix_payload = json.loads(read_tool_row.model_context_suffix)
+        assert isinstance(child_suffix_payload, dict)
+        assert "current_session_todo" not in child_suffix_payload
+        child_watch_snapshot = child_suffix_payload.get("current_terminal_watch")
+        assert isinstance(child_watch_snapshot, dict)
+        child_snapshot_terminals = child_watch_snapshot.get("terminals")
+        assert isinstance(child_snapshot_terminals, list)
+        assert len(child_snapshot_terminals) == 1
+        child_snapshot_terminal = child_snapshot_terminals[0]
+        assert isinstance(child_snapshot_terminal, dict)
+        assert child_snapshot_terminal.get("terminal_session_id") == child_terminal_id
+        assert child_snapshot_terminal.get("command") == child_command
+        for forbidden in forbidden_context:
+            assert not _contains_text(child_suffix_payload, forbidden)
+            assert not _contains_text(persisted_read_result, forbidden)
+
         child_resume_payloads = runtime.provider_payloads[child_resume_start:]
         assert child_resume_payloads
         child_resume_dump = json.dumps(child_resume_payloads, ensure_ascii=False)
@@ -635,24 +739,18 @@ async def test_subagent_tool_context_isolated_from_parent_and_sibling_terminal_s
                         continue
                     raw_result = item.get("output")
                     provider_call_id = item.get("call_id")
-                if not isinstance(raw_result, str):
+                if provider_call_id != persisted_read_call_id:
                     continue
-                try:
-                    output_payload = json.loads(raw_result)
-                except (TypeError, ValueError):
-                    continue
-                tool_result = output_payload.get("tool_result") if isinstance(output_payload, dict) else None
-                if not isinstance(output_payload, dict) or not isinstance(tool_result, dict) or tool_result != persisted_tool_result:
-                    continue
-                if provider_call_id != persisted_shell_call_id and tool_result.get("terminal_session_id") != child_terminal_id:
-                    continue
+                assert isinstance(raw_result, str)
+                output_payload = json.loads(raw_result)
+                assert isinstance(output_payload, dict)
                 provider_tool_result_payloads.append(output_payload)
 
         assert provider_tool_result_payloads
         for output_payload in provider_tool_result_payloads:
-            assert output_payload["tool_result"] == persisted_tool_result
+            assert output_payload["tool_result"] == persisted_read_result
             assert output_payload["current_terminal_watch"] == child_watch_snapshot
-        for forbidden in (main_todo_secret, main_terminal_id, main_command, main_context_secret, main_purpose, sibling_terminal_id, sibling_command, sibling_context_secret, sibling_purpose):
+        for forbidden in forbidden_context:
             assert forbidden not in child_resume_dump
 
         parent_resume_start = len(runtime.provider_payloads)

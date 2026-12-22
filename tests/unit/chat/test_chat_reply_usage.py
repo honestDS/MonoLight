@@ -46,7 +46,8 @@ async def test_interactive_accumulates_output_tokens_and_session_cache_metrics(m
         "estimated",
         "provider",
     ]
-    assert [event["summary_trigger_tokens"] for event in metadata_events] == [2908] * 4
+    assert [event["summary_trigger_tokens"] for event in metadata_events] == [3369] * 4
+    assert [event["max_output_tokens"] for event in metadata_events] == [512] * 4
     provider_metadata_events = [event for event in metadata_events if event["input_tokens_source"] == "provider"]
     assert [event["input_tokens"] for event in provider_metadata_events] == [1000, 1100]
     assert [event["total_input_tokens"] for event in metadata_events] == [0, 1000, 1000, 2100]

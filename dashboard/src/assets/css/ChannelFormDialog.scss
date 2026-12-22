@@ -104,6 +104,12 @@
   padding: 12px 14px 2px;
 }
 
+.model-entry-advanced-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 24px;
+}
+
 .model-entry-collapse {
   width: 100%;
   min-width: 0;

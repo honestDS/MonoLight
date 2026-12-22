@@ -16,7 +16,7 @@ from app.core.session_reply_queue.executor_replies import _execute_foreground
 from app.core.session_reply_queue.manager import SessionReplyQueueManager
 from app.core.session_reply_queue.manager_common import build_foreground_message_dedupe_key
 from app.core.utils.dispatcher.helpers import dump_output_history
-from app.models.message import InternalMessage, InternalToolCall, MessageRole
+from app.models.message import InternalMessage, InternalToolCall, Message, MessageRole, MessageType
 from app.models.session_reply_work_item import SessionReplyWorkCategory, SessionReplyWorkStatus, SessionReplyWorkType
 from app.providers.llm import client as llm_client_module
 
@@ -31,6 +31,22 @@ def no_checkpoint(monkeypatch):
         "get_checkpoint",
         get_checkpoint,
     )
+
+
+@pytest.fixture
+def read_message(monkeypatch):
+    async def get_message(_db, message_id):
+        return Message(
+            id=message_id,
+            uid="user-1",
+            session_id="session-1",
+            profile_id=3,
+            role=MessageRole.USER,
+            type=MessageType.TEXT,
+            created_at=datetime(2026, 7, 13, 21, 0, 0),
+        )
+
+    monkeypatch.setattr(executor_replies_module.message_crud, "get", get_message)
 
 
 def test_llm_request_context_debug_log_does_not_estimate_tokens(monkeypatch):
@@ -677,7 +693,7 @@ async def test_wait_for_stream_returns_identified_error_event(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_execute_foreground_persists_each_tool_event_with_original_response_id(monkeypatch, no_checkpoint):
+async def test_execute_foreground_persists_each_tool_event_with_original_response_id(monkeypatch, no_checkpoint, read_message):
     work = SimpleNamespace(
         id=7,
         work_category=SessionReplyWorkCategory.FOREGROUND,
@@ -954,7 +970,7 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
 
 
 @pytest.mark.asyncio
-async def test_execute_foreground_stream_reraises_llm_exception(monkeypatch, no_checkpoint):
+async def test_execute_foreground_stream_reraises_llm_exception(monkeypatch, no_checkpoint, read_message):
     work = SimpleNamespace(
         id=9,
         work_category=SessionReplyWorkCategory.FOREGROUND,
@@ -1016,7 +1032,7 @@ async def test_execute_foreground_stream_reraises_llm_exception(monkeypatch, no_
 
 
 @pytest.mark.asyncio
-async def test_execute_foreground_persists_non_stream_llm_request_metadata(monkeypatch, no_checkpoint):
+async def test_execute_foreground_persists_non_stream_llm_request_metadata(monkeypatch, no_checkpoint, read_message):
     work = SimpleNamespace(
         id=8,
         work_category=SessionReplyWorkCategory.FOREGROUND,

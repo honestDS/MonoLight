@@ -14,6 +14,7 @@ from app.core.crud.session.message import (
     message_crud,
 )
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim, session_reply_work_item_crud
+from app.core.utils.time import to_timestamp
 from app.models.message import (
     InternalMessage,
     MessageContentFormat,
@@ -148,7 +149,7 @@ async def save_message(
         "provider_metadata": db_obj.provider_metadata,
         "environment_prompt": db_obj.environment_prompt,
         "attachments": db_obj.attachments,
-        "created_at": db_obj.created_at.timestamp(),
+        "created_at": to_timestamp(db_obj.created_at),
     }
     if role == MessageRole.USER and msg_type == MessageType.TEXT:
         return InternalMessage.from_user_input(**message_kwargs)

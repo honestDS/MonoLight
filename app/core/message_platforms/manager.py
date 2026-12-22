@@ -285,6 +285,8 @@ class MessagePlatformPollingManager:
         handler = self._source_handlers.get(source)
         if handler is None:
             return False
+        if event.get("type") == "response_retracted" and not handler.supports_response_retraction:
+            return True
         display_event = event
         if event.get("type") == "proactive_reply_error":
             async with AsyncSessionLocal() as db:

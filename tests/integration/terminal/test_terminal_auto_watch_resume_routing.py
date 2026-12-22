@@ -35,6 +35,7 @@ from tests.integration.terminal.terminal_auto_watch_support import (
     _complete_auto_watch,
     _create_claimed_auto_watch,
     _create_claimed_reply_work,
+    _empty_terminal_read_receipt,
     _submit_terminal_watch_subscription,
     _terminal_watch_tasks,
     terminal_auto_watch_database,
@@ -64,7 +65,7 @@ __all__ = ("terminal_auto_watch_database",)
     ],
 )
 @pytest.mark.asyncio
-async def test_terminal_sync_receipts_suspend_claimed_work_without_rewriting_tool_result(
+async def test_terminal_sync_receipts_wait_only_for_empty_reads_without_rewriting_tool_results(
     terminal_auto_watch_database: async_sessionmaker[AsyncSession],
     tool_name: str,
     arguments: dict,
@@ -75,6 +76,10 @@ async def test_terminal_sync_receipts_suspend_claimed_work_without_rewriting_too
         "terminal_session_id": TERMINAL_SESSION_ID,
         "session_status": TerminalSessionStatus.RUNNING.value,
     }
+    if arguments.get("operation") == "read":
+        receipt_payload = _empty_terminal_read_receipt()
+    if arguments.get("operation") == "write":
+        receipt_payload["duplicate"] = False
 
     async with terminal_auto_watch_database() as db:
         work, auto_task = await _create_claimed_auto_watch(db, worker_id=worker_id)
@@ -108,6 +113,18 @@ async def test_terminal_sync_receipts_suspend_claimed_work_without_rewriting_too
             tool_results=[tool_result],
             response_id=f"terminal-auto-watch-sync-{tool_name}-response",
         )
+        if arguments.get("operation") != "read":
+            assert wait_response is None
+            persisted_work = await db.get(SessionReplyWorkItem, work.id)
+            assert persisted_work is not None
+            assert persisted_work.status == SessionReplyWorkStatus.RUNNING
+            persisted_tool_result = await db.get(Message, tool_result.id)
+            assert persisted_tool_result is not None
+            persisted_internal_result = InternalMessage.model_validate_json(persisted_tool_result.content or "{}")
+            assert persisted_internal_result.tool_call_id == tool_call.id
+            assert persisted_internal_result.content == receipt_body
+            return
+
         assert wait_response is not None
         assert wait_response["status"] == "waiting_external_work"
         assert len(wait_response["pending_tools"]) == 1
@@ -170,9 +187,6 @@ async def test_terminal_sync_receipts_suspend_claimed_work_without_rewriting_too
             )
             == []
         )
-
-        if arguments.get("operation") != "read":
-            return
 
         cancelled_auto = await background_task_crud.cancel_user_task(db, task_id=auto_task.id, uid=UID)
         assert cancelled_auto is not None
@@ -259,16 +273,13 @@ async def test_terminal_auto_watch_profile_change_routes_agent_work_by_work_prof
             id=f"terminal-auto-watch-profile-change-{case}-call",
             name=TERMINAL_TOOL_NAME,
             arguments={
-                "operation": "write",
+                "operation": "read",
                 "terminal_session_id": TERMINAL_SESSION_ID,
-                "data": "input\n",
+                "offset": 0,
+                "read_output": True,
             },
         )
-        receipt_payload = {
-            "status": "succeeded",
-            "terminal_session_id": TERMINAL_SESSION_ID,
-            "session_status": TerminalSessionStatus.RUNNING.value,
-        }
+        receipt_payload = _empty_terminal_read_receipt()
         tool_result = await save_tool_response(
             db,
             SESSION_ID,

@@ -96,7 +96,8 @@ async def test_consumer_marks_confirmed_execution_unknown_and_does_not_retry(mon
     async def mark_unknown(work_id: int, worker_id: str, error: str) -> None:
         unknown_calls.append((work_id, worker_id, error))
 
-    async def fail_work(work_id: int, worker_id: str, error: str) -> None:
+    async def fail_work(work_id: int, worker_id: str, error: str, *, user_error: str | None = None) -> None:
+        assert user_error is None
         failure_calls.append((work_id, worker_id, error))
 
     async def release_for_retry(*args, **kwargs) -> None:
@@ -193,7 +194,8 @@ async def test_consumer_marks_foreground_audit_execution_unknown_and_does_not_re
     async def mark_unknown(work_id: int, worker_id: str, error: str) -> None:
         unknown_calls.append((work_id, worker_id, error))
 
-    async def fail_work(work_id: int, worker_id: str, error: str) -> None:
+    async def fail_work(work_id: int, worker_id: str, error: str, *, user_error: str | None = None) -> None:
+        assert user_error is None
         failure_calls.append((work_id, worker_id, error))
 
     async def release_for_retry(*args, **kwargs) -> None:
@@ -260,7 +262,8 @@ async def test_consumer_does_not_retry_background_or_scheduled_audit_exception(m
     async def mark_unknown(work_id: int, worker_id: str, error: str) -> None:
         unknown_calls.append((work_id, worker_id, error))
 
-    async def fail_work(work_id: int, worker_id: str, error: str) -> None:
+    async def fail_work(work_id: int, worker_id: str, error: str, *, user_error: str | None = None) -> None:
+        assert user_error is None
         failure_calls.append((work_id, worker_id, error))
 
     async def release_for_retry(*args, **kwargs) -> None:

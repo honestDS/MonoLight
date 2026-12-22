@@ -30,6 +30,7 @@ from app.core.constants import (
     ERR_TERMINAL_STATUS_TRANSITION_INVALID,
     ERR_TOOL_SHELL_EXECUTION_MODE_INVALID,
     TERMINAL_READ_MAX_BYTES,
+    TERMINAL_WRITE_MAX_CHARS,
 )
 from app.core.i18n import t
 
@@ -193,7 +194,7 @@ class TerminalWriteRequest(TerminalProtocolModel):
     action: Literal[TerminalAction.WRITE] = TerminalAction.WRITE
     terminal_session_id: TerminalSessionId
     request_id: TerminalMutatingRequestId
-    data: str = Field(min_length=1, max_length=65_536)
+    data: str = Field(min_length=1, max_length=TERMINAL_WRITE_MAX_CHARS)
 
 
 class TerminalResizeRequest(TerminalProtocolModel):

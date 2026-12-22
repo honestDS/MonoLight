@@ -1,21 +1,31 @@
+import secrets
 from collections.abc import AsyncGenerator
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlmodel import SQLModel, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlmodel import select
 
 import app.core.crypto as crypto_module
 from app.api.v1.channels import router as channels_router
 from app.api.v1.memories import router as memories_router
-from app.core.constants import ERR_CHANNEL_MODEL_PROTOCOL_USAGE_INVALID
+from app.core.constants import (
+    ERR_CHANNEL_MODEL_IDS_ITEM_INVALID,
+    ERR_CHANNEL_MODEL_PROTOCOL_USAGE_INVALID,
+    ERR_MODEL_ID_FORMAT,
+    MSG_VALIDATION_FIELD_ERROR,
+    MSG_VALIDATION_MAX_TOKENS,
+    MSG_VALIDATION_MODEL_ID,
+)
 from app.core.crud.channel.channel import channel_crud
 from app.core.crud.memory.store import memory_store_crud
 from app.core.i18n import t
+from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.security import get_current_user
 from app.handler import register_handlers
 from app.models.channel import ModelChannel, get_model_tool_call_placeholder
@@ -43,26 +53,17 @@ API_TABLES = [
 
 
 @pytest.fixture(autouse=True)
-def encryption_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(crypto_module, "get_channel_encryption_key", lambda: b"\x00" * 32)
+def encryption_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key_path = tmp_path / "channel-encryption.key"
+    key_path.write_bytes(secrets.token_bytes(32))
+    monkeypatch.setattr(crypto_module, "get_channel_encryption_key", key_path.read_bytes)
 
 
 @pytest_asyncio.fixture
-async def channel_config_db() -> AsyncGenerator[AsyncSession]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as connection:
-        await connection.run_sync(
-            lambda sync_connection: SQLModel.metadata.create_all(
-                sync_connection,
-                tables=API_TABLES,
-            )
-        )
-    session_factory = async_sessionmaker(engine, expire_on_commit=False)
-    try:
-        async with session_factory() as session:
+async def channel_config_db(database_factory) -> AsyncGenerator[AsyncSession]:
+    async with database_factory(tables=API_TABLES) as factory:
+        async with factory() as session:
             yield session
-    finally:
-        await engine.dispose()
 
 
 @pytest_asyncio.fixture
@@ -104,6 +105,282 @@ def _assert_standard(response: httpx.Response, code: int) -> dict:
     assert payload["code"] == code
     assert set(payload) == {"code", "message", "data"}
     return payload
+
+
+async def _read_persisted_model_ids(db: AsyncSession, channel_id: int) -> list[dict] | None:
+    factory = async_sessionmaker(db.bind, expire_on_commit=False)
+    async with factory() as session:
+        channel = await channel_crud.get(session, channel_id)
+        if channel is None:
+            return None
+        return deepcopy(channel.model_ids)
+
+
+@pytest.mark.parametrize("locale", ["zh", "en"])
+@pytest.mark.parametrize("invalid_model_id", ["{", "model name", "禁止使用的中文模型名", "model@tag", "private-key\nmodel"])
+@pytest.mark.asyncio
+async def test_channel_configuration_validates_and_persists_model_id(
+    channel_config_app: FastAPI,
+    channel_config_db: AsyncSession,
+    locale: str,
+    invalid_model_id: str,
+) -> None:
+    locale_token = set_current_locale(locale)
+    try:
+        channel_data = {
+            "name": "model-id-channel",
+            "api_key": "isolated-workflow-test-api-key",
+            "base_url": "https://llm.example/v1",
+            "is_active": True,
+        }
+        expected_message = t(
+            ERR_CHANNEL_MODEL_IDS_ITEM_INVALID,
+            model_id="#1",
+            error=t(MSG_VALIDATION_FIELD_ERROR, field=t(MSG_VALIDATION_MODEL_ID), error=t(ERR_MODEL_ID_FORMAT)),
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=channel_config_app),
+            base_url="http://test",
+        ) as client:
+            invalid_create = await client.post(
+                "/api/v1/channels/create",
+                json={**channel_data, "model_ids": [_chat_model(invalid_model_id)]},
+            )
+            assert invalid_create.status_code == 200
+            invalid_create_payload = invalid_create.json()
+            assert invalid_create_payload["code"] == 422
+            assert invalid_create_payload["data"] is None
+            assert invalid_create_payload["message"] == expected_message
+            assert invalid_model_id not in invalid_create_payload["message"]
+            assert await channel_crud.count(channel_config_db) == 0
+
+            valid_model_id = "Provider/Model_2.5:free"
+            created = _assert_standard(
+                await client.post(
+                    "/api/v1/channels/create",
+                    json={**channel_data, "model_ids": [_chat_model(" Provider/Model_2.5:free ")]},
+                ),
+                200,
+            )
+            channel_id = created["data"]["id"]
+            assert created["data"]["model_ids"][0]["model_id"] == valid_model_id
+            fetched = _assert_standard(
+                await client.get("/api/v1/channels/get", params={"channel_id": channel_id}),
+                200,
+            )
+            assert fetched["data"]["model_ids"][0]["model_id"] == valid_model_id
+            persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+            assert persisted_model_ids is not None
+            assert persisted_model_ids[0]["model_id"] == valid_model_id
+
+            invalid_update = await client.post(
+                "/api/v1/channels/update",
+                params={"channel_id": channel_id},
+                json={"model_ids": [_chat_model(invalid_model_id)]},
+            )
+            assert invalid_update.status_code == 200
+            invalid_update_payload = invalid_update.json()
+            assert invalid_update_payload["code"] == 422
+            assert invalid_update_payload["data"] is None
+            assert invalid_update_payload["message"] == expected_message
+            assert invalid_model_id not in invalid_update_payload["message"]
+            unchanged = _assert_standard(
+                await client.get("/api/v1/channels/get", params={"channel_id": channel_id}),
+                200,
+            )
+            assert unchanged["data"]["model_ids"][0]["model_id"] == valid_model_id
+            persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+            assert persisted_model_ids is not None
+            assert persisted_model_ids[0]["model_id"] == valid_model_id
+    finally:
+        reset_current_locale(locale_token)
+
+
+@pytest.mark.parametrize("locale", ["zh", "en"])
+@pytest.mark.parametrize(
+    ("invalid_max_tokens", "error_type", "error_context"),
+    [
+        pytest.param(None, "int_type", {}, id="none"),
+        pytest.param(-1, "greater_than_equal", {"ge": 0}, id="negative"),
+        pytest.param("", "int_type", {}, id="empty-string"),
+        pytest.param("1", "int_type", {}, id="numeric-string"),
+        pytest.param(True, "int_type", {}, id="boolean"),
+        pytest.param(0.0, "int_type", {}, id="float"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_channel_configuration_validates_and_persists_max_tokens(
+    channel_config_app: FastAPI,
+    channel_config_db: AsyncSession,
+    locale: str,
+    invalid_max_tokens: object,
+    error_type: str,
+    error_context: dict[str, int],
+) -> None:
+    locale_token = set_current_locale(locale)
+    try:
+        api_key = "isolated-workflow-test-api-key"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=channel_config_app),
+            base_url="http://test",
+        ) as client:
+            invalid_model = _chat_model("max-tokens-chat")
+            invalid_model["max_tokens"] = invalid_max_tokens
+            invalid_create = await client.post(
+                "/api/v1/channels/create",
+                json={
+                    "name": "max-tokens-channel",
+                    "api_key": api_key,
+                    "base_url": "https://llm.example/v1",
+                    "is_active": True,
+                    "model_ids": [invalid_model],
+                },
+            )
+            assert invalid_create.status_code == 200
+            invalid_create_payload = invalid_create.json()
+            assert invalid_create_payload["code"] == 422
+            assert invalid_create_payload["data"] is None
+            validation_reason = t(error_type, **error_context)
+            field_error = t(
+                MSG_VALIDATION_FIELD_ERROR,
+                field=t(MSG_VALIDATION_MAX_TOKENS),
+                error=validation_reason,
+            )
+            expected_message = t(
+                ERR_CHANNEL_MODEL_IDS_ITEM_INVALID,
+                model_id="max-tokens-chat",
+                error=field_error,
+            )
+            assert invalid_create_payload["message"] == expected_message
+            assert "Input should" not in invalid_create_payload["message"]
+            assert "pydantic" not in invalid_create_payload["message"].lower()
+            assert api_key not in invalid_create_payload["message"]
+            assert await channel_crud.count(channel_config_db) == 0
+
+            valid_model = _chat_model("max-tokens-chat")
+            valid_model["max_tokens"] = 0
+            created = _assert_standard(
+                await client.post(
+                    "/api/v1/channels/create",
+                    json={
+                        "name": "max-tokens-channel",
+                        "api_key": api_key,
+                        "base_url": "https://llm.example/v1",
+                        "is_active": True,
+                        "model_ids": [valid_model],
+                    },
+                ),
+                200,
+            )
+            channel_id = created["data"]["id"]
+            assert created["data"]["model_ids"][0]["max_tokens"] == 0
+            persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+            assert persisted_model_ids is not None
+            assert persisted_model_ids[0]["max_tokens"] == 0
+
+            invalid_update_model = _chat_model("max-tokens-chat")
+            invalid_update_model["max_tokens"] = invalid_max_tokens
+            invalid_update = await client.post(
+                "/api/v1/channels/update",
+                params={"channel_id": channel_id},
+                json={"model_ids": [invalid_update_model]},
+            )
+            assert invalid_update.status_code == 200
+            invalid_update_payload = invalid_update.json()
+            assert invalid_update_payload["code"] == 422
+            assert invalid_update_payload["data"] is None
+            assert invalid_update_payload["message"] == expected_message
+            assert "Input should" not in invalid_update_payload["message"]
+            assert "pydantic" not in invalid_update_payload["message"].lower()
+            assert api_key not in invalid_update_payload["message"]
+
+            unchanged = _assert_standard(
+                await client.get("/api/v1/channels/get", params={"channel_id": channel_id}),
+                200,
+            )
+            assert unchanged["data"]["model_ids"][0]["max_tokens"] == 0
+            persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+            assert persisted_model_ids is not None
+            assert persisted_model_ids[0]["max_tokens"] == 0
+
+            for max_tokens in (1, 0):
+                update_model = _chat_model("max-tokens-chat")
+                update_model["max_tokens"] = max_tokens
+                updated = _assert_standard(
+                    await client.post(
+                        "/api/v1/channels/update",
+                        params={"channel_id": channel_id},
+                        json={"model_ids": [update_model]},
+                    ),
+                    200,
+                )
+                fetched = _assert_standard(
+                    await client.get("/api/v1/channels/get", params={"channel_id": channel_id}),
+                    200,
+                )
+                persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+                assert persisted_model_ids is not None
+                assert updated["data"]["channel"]["model_ids"][0]["max_tokens"] == max_tokens
+                assert fetched["data"]["model_ids"][0]["max_tokens"] == max_tokens
+                assert persisted_model_ids[0]["max_tokens"] == max_tokens
+    finally:
+        reset_current_locale(locale_token)
+
+
+@pytest.mark.asyncio
+async def test_channel_configuration_defaults_omitted_chat_max_tokens(
+    channel_config_app: FastAPI,
+    channel_config_db: AsyncSession,
+) -> None:
+    model = _chat_model("default-max-tokens-chat")
+    del model["max_tokens"]
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=channel_config_app),
+        base_url="http://test",
+    ) as client:
+        created = _assert_standard(
+            await client.post(
+                "/api/v1/channels/create",
+                json={
+                    "name": "default-max-tokens-channel",
+                    "api_key": "isolated-workflow-test-api-key",
+                    "base_url": "https://llm.example/v1",
+                    "is_active": True,
+                    "model_ids": [model],
+                },
+            ),
+            200,
+        )
+        channel_id = created["data"]["id"]
+        assert created["data"]["model_ids"][0]["max_tokens"] == 0
+        fetched = _assert_standard(
+            await client.get("/api/v1/channels/get", params={"channel_id": channel_id}),
+            200,
+        )
+        assert fetched["data"]["model_ids"][0]["max_tokens"] == 0
+        persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+        assert persisted_model_ids is not None
+        assert persisted_model_ids[0]["max_tokens"] == 0
+
+        for update_model, expected_max_tokens in (({**model, "max_tokens": 1}, 1), (model, 0)):
+            updated = _assert_standard(
+                await client.post(
+                    "/api/v1/channels/update",
+                    params={"channel_id": channel_id},
+                    json={"model_ids": [update_model]},
+                ),
+                200,
+            )
+            assert updated["data"]["channel"]["model_ids"][0]["max_tokens"] == expected_max_tokens
+            fetched = _assert_standard(
+                await client.get("/api/v1/channels/get", params={"channel_id": channel_id}),
+                200,
+            )
+            assert fetched["data"]["model_ids"][0]["max_tokens"] == expected_max_tokens
+            persisted_model_ids = await _read_persisted_model_ids(channel_config_db, channel_id)
+            assert persisted_model_ids is not None
+            assert persisted_model_ids[0]["max_tokens"] == expected_max_tokens
 
 
 @pytest.mark.parametrize(

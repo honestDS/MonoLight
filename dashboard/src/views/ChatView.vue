@@ -144,8 +144,18 @@
 
       <div class="input-area" @transitionend.self="handleWelcomeExitTransitionEnd">
         <!-- 新建会话 / 无会话时的欢迎区 -->
-        <div class="welcome-hero" :class="{ 'is-exiting': sessionEngaged }">
-          <h1 class="welcome-greeting">{{ $t('chat.welcome_greeting') }}</h1>
+        <div class="welcome-hero" :class="{ 'is-exiting': sessionEngaged }" :inert="sessionEngaged">
+          <div class="welcome-content">
+            <h1 class="welcome-greeting">{{ $t('chat.welcome_greeting') }}</h1>
+            <div v-if="firstChatActive" class="welcome-examples">
+              <button type="button" class="welcome-example" :disabled="firstChatExampleDisabled" @click="sendFirstChatExample(t('setup.first_chat_example_leave'))">
+                {{ $t('setup.first_chat_example_leave') }}
+              </button>
+              <button type="button" class="welcome-example" :disabled="firstChatExampleDisabled" @click="sendFirstChatExample(t('setup.first_chat_example_explain'))">
+                {{ $t('setup.first_chat_example_explain') }}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div
@@ -517,7 +527,6 @@ const navigation = useChatViewNavigation({
 })
 
 const {
-  messages,
   inputMsg,
   loading,
   isStopping,
@@ -617,6 +626,25 @@ const {
   handleCreateNewSession,
   handleWelcomeExitTransitionEnd
 } = navigation
+
+const firstChatActive = ref(route.query.setup === '1')
+const firstChatExampleSending = ref(false)
+const firstChatExampleDisabled = computed(() => (
+  firstChatExampleSending.value || newSessionSettingsPending.value || loading.value || isReplyRunning.value || isStopping.value
+  || modeSettingSubmitting.value || agentSettingSubmitting.value || isCurrentSessionReadOnly.value
+  || Boolean(inputMsg.value.trim()) || attachments.value.length > 0
+))
+
+const sendFirstChatExample = async (example) => {
+  if (firstChatExampleDisabled.value || sessionEngaged.value) return
+  firstChatExampleSending.value = true
+  try {
+    inputMsg.value = example
+    await send()
+  } finally {
+    firstChatExampleSending.value = false
+  }
+}
 
 const send = () => {
   if (newSessionSettingsPending.value) return

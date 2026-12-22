@@ -42,7 +42,7 @@ from app.core.log import get_logger, log_file_rotation_lock
 from app.core.paths import AUDIT_DIR, DEFAULT_LOG_FILE_PATH, TEMP_DIR, TOOLS_LOG_FILENAME, get_audit_file_path
 from app.core.tools.send_file_to_user import cleanup_file_download_tokens, get_file_download_cleanup_journal
 from app.core.user.file_cleanup import recover_user_file_cleanup
-from app.core.utils.time import get_local_time
+from app.core.utils.time import get_local_time, to_timestamp
 from app.models.audit import AUDIT_TERMINAL_STATUSES, AuditRecordStatus
 from app.providers.database import AsyncSessionLocal, ensure_sqlite_outer_transaction
 
@@ -527,7 +527,7 @@ async def _cleanup_log_file_batch() -> int | None:
         await ensure_sqlite_outer_transaction(db)
         retention_days, _ = await system_setting_crud.get_log_retention(db)
 
-    cutoff = (get_local_time() - timedelta(days=retention_days)).timestamp()
+    cutoff = to_timestamp(get_local_time() - timedelta(days=retention_days))
     log_path = Path(os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)))
     paths = await asyncio.to_thread(
         _list_old_log_files,

@@ -22,7 +22,7 @@ from app.core.constants import (
     SESSION_MAX_TURNS_UPPER_BOUND,
     TOOL_CALL_PLACEHOLDER,
 )
-from app.core.utils.time import get_local_time
+from app.core.utils.time import get_local_time, to_timestamp
 
 
 class MessageRole(StrEnum):
@@ -307,7 +307,7 @@ class MessageResponse(MessageBase):
     @classmethod
     def convert_datetime_to_timestamp(cls, v):
         if isinstance(v, datetime):
-            return v.timestamp()
+            return to_timestamp(v)
         return v
 
 

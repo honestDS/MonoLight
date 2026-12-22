@@ -13,6 +13,7 @@ from app.core.session_reply_queue.child_delivery import (
     resume_child_work_for_parent,
 )
 from app.core.session_reply_queue.child_recovery import reconcile_child_work
+from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.models.message import InternalMessage, InternalToolCall, Message, MessageRole, MessageType
 from app.models.profile import Profile
 from app.models.session_event import SessionEvent
@@ -366,40 +367,45 @@ async def test_completed_subagent_query_does_not_reawaken_parent(
             assert b_round.result["result"]["content"] == summary_b
 
             checkpoint = await session_reply_work_item_crud.get_checkpoint(db, parent_work_id)
-            assert isinstance(checkpoint, dict)
-            checkpoint_messages = [InternalMessage.model_validate(item) for item in checkpoint["messages"]]
-            persisted_query_calls = [tool_call for message in checkpoint_messages if message.role == MessageRole.ASSISTANT for tool_call in message.tool_calls or [] if tool_call.name == AGENT_WORK_TOOL_NAME and tool_call.arguments == query_arguments]
+            assert checkpoint is None
+            history_rows = (
+                (
+                    await db.execute(
+                        select(Message)
+                        .where(
+                            Message.session_id == runtime.session_id,
+                            Message.uid == runtime.uid,
+                            Message.profile_id == runtime.profile.id,
+                            Message.work_id.is_(None),
+                        )
+                        .order_by(Message.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            history_messages = parse_db_messages_to_internal(history_rows)
+            persisted_query_calls = [tool_call for message in history_messages if message.role == MessageRole.ASSISTANT for tool_call in message.tool_calls or [] if tool_call.name == AGENT_WORK_TOOL_NAME and tool_call.arguments == query_arguments]
             assert len(persisted_query_calls) == 1
             actual_query_call_id = persisted_query_calls[0].id
-            query_messages = [message for message in checkpoint_messages if message.role == MessageRole.TOOL and message.tool_call_id == actual_query_call_id]
+            query_messages = [message for message in history_messages if message.role == MessageRole.TOOL and message.tool_call_id == actual_query_call_id]
             assert len(query_messages) == 1
             query_payload = json.loads(query_messages[0].content or "")
             assert isinstance(query_payload, dict)
             _assert_completed_subagent_result(query_payload, subagent_id=b_subagent_id, work_id=child_b_work_id, content=summary_b)
+            expected_todo = None
+            expected_b_todo = None
             if with_todo_snapshot:
-                assert query_messages[0].current_session_todo == expected_todo_snapshot
-            else:
-                assert query_messages[0].current_session_todo is None
-            checkpoint_message_lists = [checkpoint_messages]
-            turn_messages = checkpoint.get("turn_messages")
-            if isinstance(turn_messages, list):
-                checkpoint_message_lists.append([InternalMessage.model_validate(item) for item in turn_messages])
-            checkpoint_b_results = []
-            for message_list in checkpoint_message_lists:
-                for message in message_list:
-                    if message.role == MessageRole.TOOL and message.tool_call_id == call_b.tool_call_id:
-                        checkpoint_b_results.append(message)
-            assert checkpoint_b_results
-            expected_b_checkpoint_content = b_result_message_snapshot.content or ""
-            for result_message in checkpoint_b_results:
-                assert result_message.content == expected_b_checkpoint_content
+                expected_todo = expected_todo_snapshot
+                expected_b_todo = in_progress_todo_snapshot
+            assert query_messages[0].current_session_todo == expected_todo
+            b_results = [message for message in history_messages if message.role == MessageRole.TOOL and message.tool_call_id == call_b.tool_call_id]
+            assert b_results
+            for result_message in b_results:
+                assert result_message.content == b_result_message_snapshot.content
                 assert result_message.tool_execution_status == b_result_tool_execution_status
-                if with_todo_snapshot:
-                    assert result_message.current_session_todo == in_progress_todo_snapshot
-                else:
-                    assert result_message.current_session_todo is None
-                result_payload, _ = json.JSONDecoder().raw_decode(result_message.content or "{}")
-                assert result_payload == b_result_payload
+                assert result_message.current_session_todo == expected_b_todo
+                assert json.loads(result_message.content or "{}") == b_result_payload
 
             markers = (await db.execute(select(Message).where(Message.session_id == runtime.session_id, Message.type == MessageType.SUBAGENT_RESULT).order_by(Message.id))).scalars().all()
             assert len(markers) == 1

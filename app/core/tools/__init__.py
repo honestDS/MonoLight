@@ -215,6 +215,16 @@ def tool_requires_audit(tool_name: str, arguments: dict[str, Any] | None = None)
     return True
 
 
+def get_configurable_tool_names() -> list[str]:
+    """返回可由配置文件选择的注册工具名称。"""
+    configurable_tool_names = []
+    for schema in CONFIGURABLE_TOOL_SCHEMAS:
+        configurable_tool_names.append(schema["function"]["name"])
+    for schema in CONFIGURABLE_CONDITIONAL_TOOL_SCHEMAS:
+        configurable_tool_names.append(schema["function"]["name"])
+    return configurable_tool_names
+
+
 def get_registered_tool_names():
     registered_tool_names = []
     for schema in SYSTEM_BUILTIN_TOOL_SCHEMAS:

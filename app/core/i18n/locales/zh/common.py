@@ -93,6 +93,7 @@ MESSAGES = {
     "MSG_MEMORY_CLEANUP_RETRY_SUBMITTED": "旧集合清理重试请求已提交",
     "ERR_GENERIC_ERROR": "操作失败",
     "ERR_INTERNAL_SERVER_ERROR": "系统内部错误",
+    "ERR_APPLICATION_ALREADY_RUNNING": "应用正在启动或运行，请使用现有应用。",
     "ERR_DB_OPERATION_FAILED": "数据库操作失败，请检查配置或重试",
     "ERR_SQLITE_COMPONENT_INVALID": "项目附带的 SQLite 组件缺失或校验未通过：{component}",
     "ERR_SQLITE_RUNTIME_LOAD_FAILED": "SQLite 组件加载未完成，请检查 Python 与系统环境：{component}",

@@ -163,13 +163,13 @@ def test_plan_validation_enforces_scope_coverage_versions_and_target_conflicts()
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("context_window_k", "max_tokens"),
-    [(64, 0), (1, 700)],
-    ids=["zero-output-budget", "no-organization-input-budget"],
+    [(64, -1), (1, 700), (64, None)],
+    ids=["negative-output-budget", "no-organization-input-budget", "null-output-budget"],
 )
 async def test_model_config_rejects_unusable_budget_before_execution(
     session_factory: async_sessionmaker[AsyncSession],
     context_window_k: int,
-    max_tokens: int,
+    max_tokens: int | None,
 ):
     async with session_factory() as db:
         knowledge_base = await _create_managed_container(db)
@@ -212,7 +212,8 @@ async def test_model_config_rejects_unusable_budget_before_execution(
 
 
 @pytest.mark.asyncio
-async def test_model_candidates_are_resolved_from_current_config_without_persisting_connection_secrets(session_factory):
+@pytest.mark.parametrize("primary_output", [{}, {"max_tokens": 0}, {"max_tokens": 8192}])
+async def test_model_candidates_are_resolved_from_current_config_without_persisting_connection_secrets(session_factory, primary_output: dict[str, int]):
     async with session_factory() as db:
         channel = ModelChannel(
             name="organization-models",
@@ -232,7 +233,7 @@ async def test_model_candidates_are_resolved_from_current_config_without_persist
                     "usage": "CHAT",
                     "protocol": "OPENAI",
                     "context_window_k": 128,
-                    "max_tokens": 8192,
+                    **primary_output,
                     "is_enabled": True,
                 },
                 {
@@ -272,9 +273,11 @@ async def test_model_candidates_are_resolved_from_current_config_without_persist
         await db.commit()
 
         candidates = await load_knowledge_organization_model_candidates(db, uid="user-1")
+        expected = primary_output.get("max_tokens") or 0
         assert [candidate.model_id for candidate in candidates] == ["primary"]
         assert candidates[0].context_window_tokens == 128000
-        assert candidates[0].max_output_tokens == 8192
+        assert candidates[0].max_output_tokens == expected
+        assert candidates[0].input_budget_tokens == 128000 - expected - candidates[0].safety_margin_tokens - candidates[0].system_prompt_tokens
 
         primary = candidates[0]
         transport_changed = replace(
@@ -352,7 +355,7 @@ async def test_model_call_uses_full_candidate_scope_and_strict_json(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["openai", "openai_responses"])
 @pytest.mark.parametrize("reasoning_effort", [None, "high", "none"])
-@pytest.mark.parametrize("max_output_tokens", [128, 768])
+@pytest.mark.parametrize("max_output_tokens", [0, 128, 768])
 async def test_default_analysis_caller_cleans_generation_params(
     monkeypatch: pytest.MonkeyPatch,
     protocol: str,
@@ -389,7 +392,10 @@ async def test_default_analysis_caller_cleans_generation_params(
     assert captured["messages"][1].content == canonical_json_dumps({"content": content})
     assert captured["tools"] is None
     assert captured["protocol"] == model.protocol
-    assert captured["max_tokens"] == min(max_output_tokens, KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS)
+    expected = KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS
+    if max_output_tokens > 0:
+        expected = min(max_output_tokens, expected)
+    assert captured["max_tokens"] == expected
     assert "reasoning_effort" not in captured
     if reasoning_effort is None:
         assert captured["temperature"] == model.temperature
@@ -405,10 +411,12 @@ async def test_default_analysis_caller_cleans_generation_params(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["openai", "openai_responses"])
 @pytest.mark.parametrize("reasoning_effort", [None, "high", "none"])
+@pytest.mark.parametrize("max_output_tokens", [0, 768])
 async def test_default_model_caller_cleans_generation_params(
     monkeypatch: pytest.MonkeyPatch,
     protocol: str,
     reasoning_effort: str | None,
+    max_output_tokens: int,
 ):
     candidate = _candidate(1, "topic-a", "complete alpha knowledge")
     scope = (
@@ -426,6 +434,7 @@ async def test_default_model_caller_cleans_generation_params(
         protocol=protocol,
         reasoning_effort=reasoning_effort,
         top_p=0.65,
+        max_output_tokens=max_output_tokens,
     )
 
     async def fake_generate(**kwargs):

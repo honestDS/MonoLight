@@ -38,6 +38,7 @@ from app.models.session_reply_work_item import (
     SessionReplyWorkType,
 )
 from app.models.session_todo import SessionTodoPlan
+from app.models.system_setting import SystemSetting
 from app.models.terminal_session import TerminalControlCommand, TerminalSession
 from app.models.user import User
 from app.providers.database import get_db
@@ -75,6 +76,7 @@ async def chat_session_database(tmp_path) -> AsyncGenerator[AsyncSession]:
             SessionReplySequence.__table__,
             SessionReplyWorkItem.__table__,
             SessionReplyStreamEvent.__table__,
+            SystemSetting.__table__,
             BackgroundTask.__table__,
             TerminalSession.__table__,
             TerminalControlCommand.__table__,

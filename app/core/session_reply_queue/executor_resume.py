@@ -134,7 +134,6 @@ async def restore_interactive_tool_replies(
                 if not pending:
                     continue
                 call_index = pending.popleft()
-                result.created_at = row.created_at.timestamp()
                 restored_results[(group["identity"], call_index)] = result
 
             if reached_next_assistant:

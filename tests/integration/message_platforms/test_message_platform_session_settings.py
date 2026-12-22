@@ -21,6 +21,7 @@ from app.api.v1 import message_platforms as message_platforms_api
 from app.core.dispatchers import interactive_generation as interactive_generation_module
 from app.core.dispatchers.dispatcher import ChatDispatcher
 from app.core.security import get_current_user
+from app.core.utils.time import to_timestamp
 from app.handler import register_handlers
 from app.models.channel import ModelChannel
 from app.models.message import InternalMessage, InternalResponse, Message, MessageRole, MessageType
@@ -261,7 +262,7 @@ async def _load_initial_message(
             environment_prompt=message.environment_prompt,
             guidance_prompt=message.guidance_prompt,
             attachments=message.attachments,
-            created_at=message.created_at.timestamp(),
+            created_at=to_timestamp(message.created_at),
         )
 
 

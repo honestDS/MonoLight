@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from sqlmodel import select
 from app.core.crud.session.external_work import external_work_crud
 from app.core.crud.session.reply_work_item import CRUDSessionReplyWorkItem, session_reply_work_item_crud
 from app.core.session_reply_queue.manager import SessionReplyQueueManager
+from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.models.message import InternalMessage, Message, MessageRole
 from app.models.session_reply_work_item import (
     SessionReplyWorkItem,
@@ -406,6 +408,7 @@ async def test_foreground_freeze_rolls_back_when_candidate_merge_is_incomplete(d
 
 @pytest.mark.asyncio
 async def test_running_confirmed_tool_execution_absorbs_later_foreground_message(db_session: AsyncSession, monkeypatch):
+    monkeypatch.setenv("LOG_TZ_OFFSET", "-5")
     crud = CRUDSessionReplyWorkItem()
     manager = SessionReplyQueueManager()
     confirmed = await enqueue(
@@ -426,6 +429,7 @@ async def test_running_confirmed_tool_execution_absorbs_later_foreground_message
 
     await add_message(db_session, 30, "follow-up one")
     first_message = await db_session.get(Message, 30)
+    first_message.created_at = datetime(2024, 1, 15, 10, 0)
     first_message.attachments = ["attachment-one", "attachment-shared"]
     first_foreground = await enqueue(
         crud,
@@ -436,6 +440,7 @@ async def test_running_confirmed_tool_execution_absorbs_later_foreground_message
     )
     await add_message(db_session, 10, "follow-up two")
     second_message = await db_session.get(Message, 10)
+    second_message.created_at = datetime(2024, 1, 15, 10, 1)
     second_message.attachments = ["attachment-two", "attachment-shared"]
     second_foreground = await enqueue(
         crud,
@@ -446,6 +451,7 @@ async def test_running_confirmed_tool_execution_absorbs_later_foreground_message
     )
     await add_message(db_session, 20, "follow-up three")
     third_message = await db_session.get(Message, 20)
+    third_message.created_at = datetime(2024, 1, 15, 10, 2)
     third_message.attachments = ["attachment-three"]
     third_foreground = await enqueue(
         crud,
@@ -473,6 +479,10 @@ async def test_running_confirmed_tool_execution_absorbs_later_foreground_message
     assert additional_messages.source_message_ids == (30, 10, 20)
     assert additional_messages.summary_boundary_message_id == 10
     assert additional_messages.latest_message_id == 30
+    expected_created_at = datetime(2024, 1, 15, 10, 2, tzinfo=timezone(timedelta(hours=-5))).timestamp()
+    assert additional_messages[0].created_at == expected_created_at
+    await db_session.refresh(third_message)
+    assert additional_messages[0].created_at == parse_db_messages_to_internal([third_message])[0].created_at
     await db_session.refresh(confirmed)
     await db_session.refresh(first_foreground)
     await db_session.refresh(second_foreground)

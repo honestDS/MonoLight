@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 from typing import Any
 
 from app.core.constants import (
@@ -9,6 +8,7 @@ from app.core.constants import (
     ERR_BACKGROUND_TASK_PROFILE_UNAVAILABLE,
     ERR_LLM_UNEXPECTED_ERROR,
     ERR_SESSION_REPLY_LEASE_LOST,
+    ERR_SESSION_REPLY_NO_FOREGROUND_INPUT,
 )
 from app.core.crud.profile.profile import profile_crud
 from app.core.crud.session.message import message_crud
@@ -29,6 +29,7 @@ from app.core.utils.dispatcher.frozen_context import capture_frozen_context_mess
 from app.core.utils.dispatcher.helpers import dump_background_proactive_history, dump_output_history
 from app.core.utils.llm_request_params import build_session_cache_key
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.time import to_timestamp
 from app.models.message import InternalMessage, InternalToolCall, MessageRole, MessageType, decode_message_content
 from app.models.provider_usage import ProviderUsageType
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkType
@@ -40,13 +41,6 @@ async def _execute_foreground(db, work: SessionReplyWorkItem, worker_id: str) ->
     content, attachments, message_ids = await session_reply_queue_manager.freeze_foreground_input(db, work=work, worker_id=worker_id)
     await db.refresh(work)
     execution_state = work.execution_state or {}
-    initial_message = InternalMessage.from_user_input(
-        id=message_ids[-1],
-        content=content,
-        attachments=attachments or None,
-        guidance_prompt=execution_state.get("guidance_prompt"),
-        type=MessageType.TEXT,
-    )
     if bool((work.execution_state or {}).get("audit_decision_response")):
         profile = await profile_crud.get_with_relations(db, work.profile_id)
         if profile is None or profile.uid != work.uid:
@@ -72,7 +66,7 @@ async def _execute_foreground(db, work: SessionReplyWorkItem, worker_id: str) ->
                         "content": content,
                     },
                     "finish_reason": True,
-                    "created_at": time.time(),
+                    "created_at": ai_msg.created_at,
                 }
             ],
             "history": dump_output_history(
@@ -85,6 +79,17 @@ async def _execute_foreground(db, work: SessionReplyWorkItem, worker_id: str) ->
             response["llm_request_metadata"] = llm_request_metadata
         return response
 
+    message = await message_crud.get(db, message_ids[-1])
+    if message is None:
+        raise RuntimeError(t(ERR_SESSION_REPLY_NO_FOREGROUND_INPUT))
+    initial_message = InternalMessage.from_user_input(
+        id=message_ids[-1],
+        content=content,
+        attachments=attachments or None,
+        guidance_prompt=execution_state.get("guidance_prompt"),
+        type=MessageType.TEXT,
+        created_at=to_timestamp(message.created_at),
+    )
     resume_state = await session_reply_work_item_crud.get_checkpoint(db, work.id)
     if not isinstance(resume_state, dict) or not isinstance(resume_state.get("messages"), list):
         resume_state = None
@@ -144,6 +149,7 @@ async def _execute_external_resume(db, work: SessionReplyWorkItem, worker_id: st
         environment_prompt=message.environment_prompt,
         guidance_prompt=message.guidance_prompt,
         type=message.type,
+        created_at=to_timestamp(message.created_at),
     )
     execution_scope = execution_state.get("execution_scope")
     if execution_scope is None:

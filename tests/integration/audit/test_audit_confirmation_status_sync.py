@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import update
@@ -115,14 +115,16 @@ async def test_confirmation_status_sync_uses_database_status_and_deduplicates_br
     assert [event[2]["status"] for event in events] == [AuditRecordStatus.REJECTED.value]
 
 
+@pytest.mark.parametrize("tz_offset", [0, -5])
 @pytest.mark.asyncio
-async def test_confirmation_status_event_contains_persisted_tool_result_and_is_json_serializable(audit_database, tmp_path, monkeypatch):
+async def test_confirmation_status_event_contains_persisted_tool_result_and_is_json_serializable(audit_database, tmp_path, monkeypatch, tz_offset):
     events = []
 
     async def send_event(uid, session_id, event):
         events.append((uid, session_id, event))
 
     monkeypatch.setattr("app.core.confirmation.events.send_session_event", send_event)
+    monkeypatch.setenv("LOG_TZ_OFFSET", str(tz_offset))
 
     async with audit_database() as session:
         record, snapshot = await _create_preparing(session, tmp_path, tool_count=1)
@@ -138,6 +140,8 @@ async def test_confirmation_status_event_contains_persisted_tool_result_and_is_j
         )
         await session.refresh(record)
         tool_result, _card = await _add_pending_confirmation_messages(session, record, include_card=False)
+        tool_result.created_at = datetime(2024, 1, 15, 12, 34, 56, 123456)
+        await session.commit()
         card = Message(
             uid="u1",
             session_id="session-1",
@@ -183,7 +187,7 @@ async def test_confirmation_status_event_contains_persisted_tool_result_and_is_j
             "type": "tool_result",
             "content": tool_result.content,
             "tool_call_id": "call-1",
-            "created_at": tool_result.created_at.timestamp(),
+            "created_at": datetime(2024, 1, 15, 12, 34, 56, 123456, tzinfo=timezone(timedelta(hours=tz_offset))).timestamp(),
         }
     ]
     result_payload = json.loads(InternalMessage.model_validate_json(event["messages"][0]["content"]).content)

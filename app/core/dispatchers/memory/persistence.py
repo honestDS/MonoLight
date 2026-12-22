@@ -18,6 +18,7 @@ from app.core.tools.longterm_memory import (
 from app.core.utils.dispatcher.helpers import process_single_tool_with_isolated_db
 from app.core.utils.dispatcher.save_assistant_message import save_assistant_message
 from app.core.utils.dispatcher.save_tool_response import save_tool_response
+from app.core.utils.time import to_timestamp
 from app.models.channel import resolve_model_protocol
 from app.models.message import (
     InternalMessage,
@@ -80,7 +81,7 @@ def _row_to_internal(row: Any) -> InternalMessage | None:
         payload["id"] = row.id
         created_at = getattr(row, "created_at", None)
         if isinstance(created_at, datetime):
-            payload["created_at"] = created_at.timestamp()
+            payload["created_at"] = to_timestamp(created_at)
         elif isinstance(created_at, (int, float)) and not isinstance(created_at, bool):
             payload["created_at"] = created_at
         return InternalMessage.model_validate(payload)

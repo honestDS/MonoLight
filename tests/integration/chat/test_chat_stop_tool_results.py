@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import timedelta, timezone
 
 import httpx
 import pytest
@@ -76,11 +77,14 @@ async def _load_tool_stop_state(
     [False, True],
     ids=["pending-task", "started-task"],
 )
+@pytest.mark.parametrize("tz_offset", [0, -5])
 async def test_http_stop_preserves_queued_background_tool_result_and_adds_cancel_notification(
     db_session,
     monkeypatch: pytest.MonkeyPatch,
     task_started: bool,
+    tz_offset: int,
 ) -> None:
+    monkeypatch.setenv("LOG_TZ_OFFSET", str(tz_offset))
     _patch_queue_runtime_database(monkeypatch, db_session)
     session_id = f"tool-call-stop-background-{task_started}"
     case = await _seed_tool_call_stop_case(
@@ -170,6 +174,10 @@ async def test_http_stop_preserves_queued_background_tool_result_and_adds_cancel
     assert event["type"] == "tool_results_update"
     event_marker = next(message for message in event["messages"] if message["id"] == marker.id)
     assert event_marker["content"] == marker.content
+    expected_created_at = marker.created_at.replace(tzinfo=timezone(timedelta(hours=tz_offset))).timestamp()
+    assert history_marker["created_at"] == expected_created_at
+    assert reply_marker["created_at"] == expected_created_at
+    assert event_marker["created_at"] == expected_created_at
 
     expected_execution_status = "execution_unknown" if task_started else "failed"
     marker_payload = json.loads(marker.content or "{}")
@@ -220,11 +228,14 @@ async def test_http_stop_preserves_queued_background_tool_result_and_adds_cancel
     [False, True],
     ids=["pending-task", "started-task"],
 )
+@pytest.mark.parametrize("tz_offset", [0, -5])
 async def test_http_stop_fills_missing_bound_background_tool_result(
     db_session,
     monkeypatch: pytest.MonkeyPatch,
     task_started: bool,
+    tz_offset: int,
 ) -> None:
+    monkeypatch.setenv("LOG_TZ_OFFSET", str(tz_offset))
     _patch_queue_runtime_database(monkeypatch, db_session)
     session_id = f"tool-call-stop-missing-background-{task_started}"
     case = await _seed_tool_call_stop_case(
@@ -343,6 +354,8 @@ async def test_http_stop_fills_missing_bound_background_tool_result(
     assert len(target_reply_messages) == 1
     reply_message = target_reply_messages[0]
     assert reply_message["content"] == cancelled_row.content
+    expected_created_at = cancelled_row.created_at.replace(tzinfo=timezone(timedelta(hours=tz_offset))).timestamp()
+    assert reply_message["created_at"] == expected_created_at
     reply_payload = json.loads(reply_message["content"])
     assert reply_payload["tool_call_id"] == queued_call.id
     assert reply_payload["tool_cancelled"] is True

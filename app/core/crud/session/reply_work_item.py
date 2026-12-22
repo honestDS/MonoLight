@@ -36,6 +36,7 @@ from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import (
     SESSION_REPLY_ACTIVE_STATUSES,
     SESSION_REPLY_TERMINAL_STATUSES,
+    SessionReplyCheckpointMessageReference,
     SessionReplySequence,
     SessionReplySourceType,
     SessionReplyWorkCategory,
@@ -195,6 +196,28 @@ def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
     )
 
 
+def _completed_work_cleanup_conditions(*, dialect_name: str) -> list[Any]:
+    target_work = SessionReplyWorkItem.__table__.alias("cleanup_target_work")
+    merged_into_active = (
+        select(1)
+        .select_from(target_work)
+        .where(
+            target_work.c.id == SessionReplyWorkItem.merged_into_id,
+            SessionReplyWorkItem.status == SessionReplyWorkStatus.MERGED.value,
+            target_work.c.uid == SessionReplyWorkItem.uid,
+            target_work.c.session_id == SessionReplyWorkItem.session_id,
+            target_work.c.status.in_([status.value for status in SESSION_REPLY_ACTIVE_STATUSES]),
+        )
+        .correlate(SessionReplyWorkItem)
+    )
+    return [
+        SessionReplyWorkItem.status.in_(_TERMINAL_STATUS_VALUES),
+        SessionReplyWorkItem.subagent_id.is_(None),
+        ~reply_work_is_protected(SessionReplyWorkItem, dialect_name=dialect_name),
+        ~exists(merged_into_active),
+    ]
+
+
 def _work_category_expression(table: Any) -> Any:
     return case(
         (
@@ -281,10 +304,11 @@ class SessionReplyCleanupResult:
     private_messages: int = 0
     sequences: int = 0
     checkpoint_messages: int = 0
+    checkpoints: int = 0
 
     @property
     def total(self) -> int:
-        return self.work_items + self.stream_events + self.private_messages + self.sequences + self.checkpoint_messages
+        return self.work_items + self.stream_events + self.private_messages + self.sequences + self.checkpoint_messages + self.checkpoints
 
 
 class CRUDSessionReplyWorkItem:
@@ -1149,6 +1173,50 @@ class CRUDSessionReplyWorkItem:
             await db.commit()
         return deleted_count
 
+    async def release_completed_checkpoints(
+        self,
+        db: AsyncSession,
+        *,
+        work_ids: list[int] | None = None,
+        batch_size: int = SESSION_REPLY_CLEANUP_BATCH_SIZE,
+    ) -> int:
+        if batch_size <= 0 or work_ids == []:
+            return 0
+
+        dialect_name = db.get_bind().dialect.name
+        conditions = _completed_work_cleanup_conditions(dialect_name=dialect_name)
+        conditions.append(
+            or_(
+                exists(select(1).select_from(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id == SessionReplyWorkItem.id)),
+                exists(select(1).select_from(SessionReplyCheckpointMessageReference).where(SessionReplyCheckpointMessageReference.work_id == SessionReplyWorkItem.id)),
+            )
+        )
+        if work_ids is not None:
+            conditions.append(SessionReplyWorkItem.id.in_(work_ids))
+
+        result = await db.execute(select(SessionReplyWorkItem.id, SessionReplyWorkItem.execution_state).where(*conditions).order_by(SessionReplyWorkItem.id).limit(batch_size).with_for_update())
+        candidates = result.all()
+        candidate_ids = [row.id for row in candidates]
+        if not candidate_ids:
+            return 0
+
+        locked_ids = candidate_ids
+        if dialect_name == "sqlite":
+            locked_result = await db.execute(update(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(candidate_ids), *conditions).values(updated_at=SessionReplyWorkItem.updated_at).returning(SessionReplyWorkItem.id, SessionReplyWorkItem.execution_state).execution_options(synchronize_session=False))
+            candidates = locked_result.all()
+            locked_ids = [row.id for row in candidates]
+        if not locked_ids:
+            return 0
+
+        await db.execute(delete(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id.in_(locked_ids)).execution_options(synchronize_session=False))
+        await db.execute(delete(SessionReplyCheckpointMessageReference).where(SessionReplyCheckpointMessageReference.work_id.in_(locked_ids)).execution_options(synchronize_session=False))
+        for work_id, execution_state in candidates:
+            state = dict(execution_state or {})
+            if "frozen_context_message_ids" in state:
+                state.pop("frozen_context_message_ids")
+                await db.execute(update(SessionReplyWorkItem).where(SessionReplyWorkItem.id == work_id).values(execution_state=state))
+        return len(locked_ids)
+
     async def _cleanup_excess_work(
         self,
         db: AsyncSession,
@@ -1160,26 +1228,7 @@ class CRUDSessionReplyWorkItem:
             return 0, 0, 0
 
         dialect_name = db.get_bind().dialect.name
-        target_work = SessionReplyWorkItem.__table__.alias("cleanup_target_work")
-        merged_into_active = (
-            select(1)
-            .select_from(target_work)
-            .where(
-                target_work.c.id == SessionReplyWorkItem.merged_into_id,
-                SessionReplyWorkItem.status == SessionReplyWorkStatus.MERGED.value,
-                target_work.c.uid == SessionReplyWorkItem.uid,
-                target_work.c.session_id == SessionReplyWorkItem.session_id,
-                target_work.c.status.in_([status.value for status in SESSION_REPLY_ACTIVE_STATUSES]),
-            )
-            .correlate(SessionReplyWorkItem)
-        )
-        protected = reply_work_is_protected(SessionReplyWorkItem, dialect_name=dialect_name)
-        base_conditions = [
-            SessionReplyWorkItem.status.in_(_TERMINAL_STATUS_VALUES),
-            SessionReplyWorkItem.subagent_id.is_(None),
-            ~protected,
-        ]
-        candidate_conditions = [*base_conditions, ~exists(merged_into_active)]
+        candidate_conditions = _completed_work_cleanup_conditions(dialect_name=dialect_name)
         boundary_condition: Any | None = None
 
         if retention_limit > 0:
@@ -1336,6 +1385,7 @@ class CRUDSessionReplyWorkItem:
             remaining = max(0, batch_size - work_item_count - stream_event_count - private_message_count)
             sequence_count = 0
             checkpoint_message_count = 0
+            checkpoint_count = 0
 
             if remaining > 0:
                 deleted = await self._cleanup_orphan_rows(
@@ -1363,6 +1413,10 @@ class CRUDSessionReplyWorkItem:
                 remaining -= deleted
 
             if remaining > 0:
+                checkpoint_count = await self.release_completed_checkpoints(db, batch_size=remaining)
+                remaining -= checkpoint_count
+
+            if remaining > 0:
                 checkpoint_message_count = await session_reply_checkpoint_message_crud.cleanup_unreferenced(db, limit=remaining)
                 remaining -= checkpoint_message_count
 
@@ -1377,6 +1431,7 @@ class CRUDSessionReplyWorkItem:
             private_messages=private_message_count,
             sequences=sequence_count,
             checkpoint_messages=checkpoint_message_count,
+            checkpoints=checkpoint_count,
         )
 
     async def list_cancelled_with_tool_calls(
@@ -1661,6 +1716,8 @@ class CRUDSessionReplyWorkItem:
         if claimed and status is not None and status != SessionReplyWorkStatus.RUNNING:
             await _bump_subagent_board_revision_for_work(db, work_id)
             _notify_work_change(db, work_id=work_id, event="capacity")
+        if claimed and status in SESSION_REPLY_TERMINAL_STATUSES:
+            await self.release_completed_checkpoints(db, work_ids=[work_id])
         if commit:
             await db.commit()
         return claimed

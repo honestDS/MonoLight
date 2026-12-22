@@ -1,4 +1,3 @@
-import time
 from datetime import datetime
 from typing import Any
 
@@ -9,6 +8,7 @@ from app.core.session_reply_queue.manager import (
     get_work_request_ids,
 )
 from app.core.utils.assistant_files import parse_assistant_files_content
+from app.core.utils.time import to_timestamp
 from app.models.message import Message, MessageRole
 from app.models.session_reply_work_item import SessionReplySourceType, SessionReplyWorkItem, SessionReplyWorkType
 
@@ -62,7 +62,7 @@ def _response_from_persisted_message(work: SessionReplyWorkItem, message: Messag
                         "content": content,
                     },
                     "finish_reason": True,
-                    "created_at": time.time(),
+                    "created_at": to_timestamp(message.created_at),
                 }
             ],
             "history": [],

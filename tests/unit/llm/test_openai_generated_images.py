@@ -639,16 +639,16 @@ async def test_responses_stream_image_coexists_with_text_reasoning_and_function_
     response = _FakeAiohttpResponse(
         chunks=_responses_sse_chunks(
             [
-                {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "Answer"},
+                {"type": "response.output_text.delta", "output_index": 1, "content_index": 0, "delta": "Answer"},
                 {
                     "type": "response.reasoning_summary_text.delta",
-                    "output_index": 1,
+                    "output_index": 0,
                     "summary_index": 0,
                     "delta": "Think",
                 },
                 {
                     "type": "response.output_item.added",
-                    "output_index": 2,
+                    "output_index": 3,
                     "item": {
                         "type": "function_call",
                         "id": "fc_1",
@@ -658,11 +658,11 @@ async def test_responses_stream_image_coexists_with_text_reasoning_and_function_
                 },
                 {
                     "type": "response.function_call_arguments.delta",
-                    "output_index": 2,
+                    "output_index": 3,
                     "item_id": "fc_1",
                     "delta": '{"query":"value"}',
                 },
-                {"type": "response.output_item.done", "item": image_item},
+                {"type": "response.output_item.done", "output_index": 2, "item": image_item},
                 {
                     "type": "response.completed",
                     "response": {

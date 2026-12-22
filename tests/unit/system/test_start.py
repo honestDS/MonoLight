@@ -11,7 +11,7 @@ from app.models.system_setting import SystemRuntimeSettings
 
 
 @pytest.fixture(autouse=True)
-def isolate_notification_config(monkeypatch):
+def isolate_notification_config(monkeypatch, tmp_path):
     from app.core.notifications.config import NotificationConfig
 
     config = NotificationConfig(
@@ -20,6 +20,7 @@ def isolate_notification_config(monkeypatch):
         token=secrets.token_hex(32),
         server_host=None,
     )
+    monkeypatch.setattr(start, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(start, "load_notification_config", lambda: config)
     return config
 

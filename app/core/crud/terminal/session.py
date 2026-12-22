@@ -11,6 +11,8 @@ from app.core.constants import ERR_SESSION_NOT_FOUND, ERR_TERMINAL_COMMAND_RESUL
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim
 from app.core.exceptions import ResourceNotFoundException
 from app.core.i18n import t
+from app.core.notifications.protocol import NotificationTopic
+from app.core.notifications.transactions import notify_after_commit
 from app.core.terminal.schemas import (
     TERMINAL_SESSION_FINAL_STATUSES,
     TerminalAction,
@@ -181,6 +183,15 @@ class CRUDTerminalSession:
             )
             .execution_options(synchronize_session=False)
         )
+        if result.rowcount:
+            for deleted_terminal_session_id in terminal_session_ids:
+                notify_after_commit(
+                    db,
+                    NotificationTopic.TERMINAL_SESSION,
+                    event="deleted",
+                    resource_type="terminal_session",
+                    resource_id=deleted_terminal_session_id,
+                )
         if commit:
             await db.commit()
         else:
@@ -201,6 +212,17 @@ class CRUDTerminalSession:
 
         await db.execute(delete(TerminalControlCommand).where(TerminalControlCommand.terminal_session_id == locked_session.terminal_session_id).execution_options(synchronize_session=False))
         result = await db.execute(delete(TerminalSession).where(TerminalSession.terminal_session_id == locked_session.terminal_session_id).execution_options(synchronize_session=False))
+        if result.rowcount:
+            notify_after_commit(
+                db,
+                NotificationTopic.TERMINAL_SESSION,
+                event="deleted",
+                resource_type="terminal_session",
+                resource_id=locked_session.terminal_session_id,
+                uid=locked_session.uid,
+                session_id=locked_session.session_id,
+                profile_id=locked_session.profile_id,
+            )
         if commit:
             await db.commit()
         else:
@@ -213,6 +235,15 @@ class CRUDTerminalSession:
         if terminal_session_ids:
             await db.execute(delete(TerminalControlCommand).where(TerminalControlCommand.terminal_session_id.in_(terminal_session_ids)).execution_options(synchronize_session=False))
         result = await db.execute(delete(TerminalSession).where(TerminalSession.uid == uid).execution_options(synchronize_session=False))
+        if result.rowcount:
+            for deleted_terminal_session_id in terminal_session_ids:
+                notify_after_commit(
+                    db,
+                    NotificationTopic.TERMINAL_SESSION,
+                    event="deleted",
+                    resource_type="terminal_session",
+                    resource_id=deleted_terminal_session_id,
+                )
         await db.flush()
         return result.rowcount or 0
 
@@ -304,6 +335,16 @@ class CRUDTerminalSession:
             terminal_session.creator_work_id = creator_work.id
             terminal_session.creator_work_identity = creator_work.dedupe_key
         db.add(terminal_session)
+        notify_after_commit(
+            db,
+            NotificationTopic.TERMINAL_SESSION,
+            event="created",
+            resource_type="terminal_session",
+            resource_id=terminal_session.terminal_session_id,
+            uid=uid,
+            session_id=session_id,
+            profile_id=profile_id,
+        )
         if commit:
             await db.commit()
         else:
@@ -726,6 +767,13 @@ class CRUDTerminalControlCommand:
             status=TerminalControlCommandStatus.PENDING,
         )
         db.add(command)
+        notify_after_commit(
+            db,
+            NotificationTopic.TERMINAL_COMMAND,
+            event="queued",
+            resource_type="terminal_session",
+            resource_id=terminal_session_id,
+        )
         try:
             if commit:
                 await db.commit()

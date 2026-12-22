@@ -13,7 +13,6 @@ import app.api.v1.auth as auth
 from app.core.constants import (
     CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     CONTEXT_WINDOW_TOKENS_PER_K,
-    DEFAULT_CHAT_MAX_TOKENS,
     ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
     ERR_PASSWORD_TOO_LONG_BYTES,
     ERR_USER_NOT_FOUND_OR_DISABLED,
@@ -145,6 +144,36 @@ async def test_validation_exception_handler_translates_field_validation_message(
     assert t("string_too_short", min_length=3) in body["message"]
     assert body["message"] != t(ERR_VALIDATION_FAILED)
     assert body["data"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locale", ["zh", "en"])
+@pytest.mark.parametrize("error_message", ["invalid {", "invalid }", "invalid {field}"])
+async def test_validation_exception_handler_preserves_value_error_braces(locale: str, error_message: str) -> None:
+    locale_token = set_current_locale(locale)
+    try:
+        exc = RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("body", "name"),
+                    "msg": f"Value error, {error_message}",
+                    "ctx": {"error": ValueError(error_message)},
+                }
+            ]
+        )
+        response = await validation_exception_handler(SimpleNamespace(), exc)
+        body = json.loads(response.body)
+
+        assert response.status_code == 422
+        assert set(body) == {"code", "message", "data"}
+        assert body["code"] == 422
+        assert body["data"] is None
+        assert error_message in body["message"]
+        assert "Value error," not in body["message"]
+        assert "ValueError" not in body["message"]
+    finally:
+        reset_current_locale(locale_token)
 
 
 @pytest.mark.asyncio
@@ -312,40 +341,34 @@ def test_setup_schema_accepts_chat_protocols(protocol: ModelProtocol) -> None:
 
 @pytest.mark.parametrize("protocol", [ModelProtocol.OPENAI, ModelProtocol.OPENAI_RESPONSES])
 @pytest.mark.parametrize(
-    ("context_window_k", "max_tokens", "include_max_tokens"),
+    ("context_window_k", "max_tokens"),
     [
-        pytest.param(1, 20480, True, id="default-max-tokens"),
-        pytest.param(1, 744, True, id="zero-input-budget"),
-        pytest.param(1, 745, True, id="negative-input-budget"),
-        pytest.param(1, None, False, id="max-tokens-omitted"),
-        pytest.param(1, None, True, id="max-tokens-null"),
+        pytest.param(1, 20480, id="explicit-max-tokens-overflow"),
+        pytest.param(1, 744, id="zero-input-budget"),
+        pytest.param(1, 745, id="negative-input-budget"),
     ],
 )
 def test_setup_schema_rejects_chat_model_budget_overflow(
     protocol: ModelProtocol,
     context_window_k: int,
-    max_tokens: int | None,
-    include_max_tokens: bool,
+    max_tokens: int,
 ) -> None:
     payload: dict[str, object] = {
         "model_id": "chat-model",
         "protocol": protocol,
         "context_window_k": context_window_k,
+        "max_tokens": max_tokens,
     }
-    if include_max_tokens:
-        payload["max_tokens"] = max_tokens
 
     with pytest.raises(ValidationError) as exc_info:
         SetupModelInput.model_validate(payload)
 
-    effective_max_tokens = max_tokens if max_tokens is not None else DEFAULT_CHAT_MAX_TOKENS
     expected_message = t(
         ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-        max_tokens=effective_max_tokens,
-        context_window_k=context_window_k,
-        context_window_tokens=context_window_k * CONTEXT_WINDOW_TOKENS_PER_K,
-        safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
+        max_tokens_limit=context_window_k * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     )
+    assert "{" not in expected_message
+    assert "}" not in expected_message
     assert expected_message in str(exc_info.value)
 
 
@@ -355,15 +378,14 @@ def test_setup_schema_rejects_chat_model_budget_overflow(
     [
         pytest.param(1, 743, True, id="one-token-input-budget"),
         pytest.param(1, 0, True, id="zero-max-tokens"),
-        pytest.param(64, None, False, id="max-tokens-omitted"),
-        pytest.param(64, None, True, id="max-tokens-null"),
-        pytest.param(64, 20480, True, id="explicit-default-max-tokens"),
+        pytest.param(1, 0, False, id="max-tokens-omitted"),
+        pytest.param(64, 20480, True, id="explicit-max-tokens"),
     ],
 )
 def test_setup_schema_accepts_chat_model_budget_boundaries(
     protocol: ModelProtocol,
     context_window_k: int,
-    max_tokens: int | None,
+    max_tokens: int,
     include_max_tokens: bool,
 ) -> None:
     payload: dict[str, object] = {
@@ -379,6 +401,25 @@ def test_setup_schema_accepts_chat_model_budget_boundaries(
     assert model.protocol == protocol
     assert model.context_window_k == context_window_k
     assert model.max_tokens == max_tokens
+
+
+@pytest.mark.parametrize("protocol", [ModelProtocol.OPENAI, ModelProtocol.OPENAI_RESPONSES])
+@pytest.mark.parametrize("max_tokens", [None, -1], ids=["null", "negative"])
+def test_setup_schema_rejects_invalid_chat_model_max_tokens(
+    protocol: ModelProtocol,
+    max_tokens: int | None,
+) -> None:
+    payload: dict[str, object] = {
+        "model_id": "chat-model",
+        "protocol": protocol,
+        "context_window_k": 64,
+        "max_tokens": max_tokens,
+    }
+
+    with pytest.raises(ValidationError) as exc_info:
+        SetupModelInput.model_validate(payload)
+
+    assert any(error["loc"] == ("max_tokens",) for error in exc_info.value.errors())
 
 
 def test_setup_schema_accepts_independent_model_configurations() -> None:

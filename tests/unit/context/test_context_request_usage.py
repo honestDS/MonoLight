@@ -77,7 +77,7 @@ def test_complete_request_usage_counts_messages_tools_output_and_safety_with_sha
     assert usage.budget.tools_tokens == expected_tools_tokens
     assert usage.budget.context_window_tokens == 4000
     assert usage.required_input_tokens == expected_system_tokens + expected_non_system_tokens + expected_tools_tokens
-    assert usage.summary_trigger_tokens == expected_input_limit * 75 // 100
+    assert usage.summary_trigger_tokens == (4 * CONTEXT_WINDOW_TOKENS_PER_K - 128) * 75 // 100
     assert usage.exceeds_hard_window == (usage.required_input_tokens > expected_input_limit)
 
 

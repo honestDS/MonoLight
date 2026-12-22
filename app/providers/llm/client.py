@@ -532,6 +532,7 @@ class LLMClient:
         refusal_chunks: list[str] = []
         reasoning_chunks: list[str] = []
         generated_images_by_id: dict[str, InternalGeneratedImage] = {}
+        message_snapshot: InternalMessage | None = None
         normalized_protocol = protocol.lower()
         preserve_tool_call_placeholder = kwargs.get("tool_call_placeholder") is True
         content_callbacks_released = preserve_tool_call_placeholder or normalized_protocol != "openai"
@@ -563,6 +564,8 @@ class LLMClient:
                 model = chunk["model"]
             if isinstance(chunk.get("usage"), dict):
                 usage = _merge_usage(usage, chunk["usage"])
+            if chunk.get("message_snapshot") is not None:
+                message_snapshot = InternalMessage.model_validate(chunk["message_snapshot"])
             choices = chunk.get("choices") or []
             choice = choices[0] if choices and isinstance(choices[0], dict) else None
             delta = choice.get("delta") if isinstance(choice, dict) else None
@@ -621,13 +624,28 @@ class LLMClient:
 
         tool_calls = tool_call_assembler.build()
         content = "".join(content_chunks)
+        refusal = "".join(refusal_chunks) or None
+        if isinstance(refusal, str) and not refusal.strip():
+            refusal = None
+        snapshot_content = message_snapshot.content if message_snapshot is not None else None
+        snapshot_refusal = message_snapshot.refusal if message_snapshot is not None else None
+        if isinstance(snapshot_content, str) and snapshot_content.strip():
+            content = snapshot_content
+        if isinstance(snapshot_refusal, str) and snapshot_refusal.strip():
+            refusal = snapshot_refusal
         is_tool_call_placeholder = not preserve_tool_call_placeholder and normalized_protocol == "openai" and bool(tool_calls) and content.strip() == TOOL_CALL_PLACEHOLDER
         if deferred_content_chunks and not is_tool_call_placeholder:
             for deferred_content in deferred_content_chunks:
                 await on_content(deferred_content)
-        refusal = "".join(refusal_chunks) or None
+        if not content_chunks and isinstance(snapshot_content, str) and snapshot_content.strip() and not is_tool_call_placeholder:
+            await on_content(snapshot_content)
+        if not refusal_chunks and not content and isinstance(snapshot_refusal, str) and snapshot_refusal.strip():
+            await on_content(snapshot_refusal)
         if refusal and finish_reason in {None, "stop"}:
             finish_reason = "refusal"
+        if finish_reason is None:
+            finish_reason = "incomplete"
+            finish_details = {**(finish_details or {}), "reason": "stream_ended_without_finish_reason"}
         if is_tool_call_placeholder:
             content = None
 

@@ -17,7 +17,7 @@ import app.core.session_reply_queue.executor_metadata as executor_metadata_modul
 import app.providers.database as database_provider
 from app.core.background_tasks.external_work import resume_external_work_for_task
 from app.core.background_tasks.terminal_watch_coordinator import complete_terminal_watch_round
-from app.core.constants import MANAGE_TODO_TOOL_NAME, SHELL_TOOL_NAME, TERMINAL_WATCH_TOOL_NAME
+from app.core.constants import MANAGE_TODO_TOOL_NAME, SHELL_TOOL_NAME, TERMINAL_TOOL_NAME, TERMINAL_WATCH_TOOL_NAME
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.task.background import background_task_crud
 from app.core.exceptions import ServerException
@@ -696,39 +696,99 @@ async def test_shell_external_work_resumes_same_work_with_latest_processed_histo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("protocol", ["OPENAI", "OPENAI_RESPONSES"])
-async def test_interactive_shell_auto_watch_suspends_before_another_model_request(
+async def test_interactive_shell_continues_after_creation_and_suspends_after_repeated_unchanged_status_reads(
     database_factory,
     monkeypatch: pytest.MonkeyPatch,
     protocol: str,
 ) -> None:
     command = "echo terminal-watch-fixture"
     provider_call_id = "interactive-shell-call"
+    status_tool_call_ids = ("interactive-status-read-call-1", "interactive-status-read-call-2")
     provider_payloads: list[dict] = []
+    terminal_session_id: str | None = None
 
-    async def fake_post_json(_transformer, **kwargs):
-        payload = kwargs["payload"]
-        provider_payloads.append(copy.deepcopy(payload))
-        assert len(provider_payloads) == 1, "interactive shell must suspend before a second model request"
-        assert payload["model"] == MODEL_ID
-        assert payload["stream"] is False
-        assert kwargs["url"].endswith("/chat/completions" if protocol == "OPENAI" else "/responses")
-        serialized_arguments = json.dumps({"command": command, "execution_mode": "interactive"}, ensure_ascii=False)
+    def _helper_provider_response(tool_call_id: str, tool_name: str, arguments: dict) -> dict:
+        serialized_arguments = json.dumps(arguments, ensure_ascii=False)
         if protocol == "OPENAI":
             return {
-                "id": "chatcmpl-interactive-shell-auto-watch",
+                "id": f"chatcmpl-{tool_call_id}",
                 "object": "chat.completion",
                 "model": MODEL_ID,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{"id": provider_call_id, "type": "function", "function": {"name": SHELL_TOOL_NAME, "arguments": serialized_arguments}}]}, "finish_reason": "tool_calls"}],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": tool_call_id,
+                                    "type": "function",
+                                    "function": {"name": tool_name, "arguments": serialized_arguments},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
             }
         return {
-            "id": "resp-interactive-shell-auto-watch",
+            "id": f"resp-{tool_call_id}",
             "object": "response",
             "model": MODEL_ID,
             "status": "completed",
-            "output": [{"type": "function_call", "id": provider_call_id, "call_id": provider_call_id, "name": SHELL_TOOL_NAME, "arguments": serialized_arguments, "status": "completed"}],
+            "output": [
+                {
+                    "type": "function_call",
+                    "id": tool_call_id,
+                    "call_id": tool_call_id,
+                    "name": tool_name,
+                    "arguments": serialized_arguments,
+                    "status": "completed",
+                }
+            ],
             "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
         }
+
+    async def _helper_fake_post_json(_transformer, **kwargs):
+        nonlocal terminal_session_id
+
+        payload = kwargs["payload"]
+        provider_payloads.append(copy.deepcopy(payload))
+        request_number = len(provider_payloads)
+        assert request_number <= 3, "repeated unchanged status reads must suspend before a fourth model request"
+        assert payload["model"] == MODEL_ID
+        assert payload["stream"] is False
+        assert kwargs["url"].endswith("/chat/completions" if protocol == "OPENAI" else "/responses")
+
+        if request_number == 1:
+            return _helper_provider_response(
+                provider_call_id,
+                SHELL_TOOL_NAME,
+                {"command": command, "execution_mode": "interactive"},
+            )
+
+        async with factory() as inspection_db:
+            terminal_sessions = list((await inspection_db.execute(select(TerminalSession).where(TerminalSession.session_id == SESSION_ID))).scalars().all())
+            assert len(terminal_sessions) == 1
+            terminal_session = terminal_sessions[0]
+            assert terminal_session.status == TerminalSessionStatus.STARTING
+            assert terminal_session_id in (None, terminal_session.terminal_session_id)
+            terminal_session_id = terminal_session.terminal_session_id
+            watch_tasks = list((await inspection_db.execute(select(BackgroundTask).where(BackgroundTask.tool_name == TERMINAL_WATCH_TOOL_NAME))).scalars().all())
+            assert watch_tasks == []
+
+        assert terminal_session_id is not None
+        return _helper_provider_response(
+            status_tool_call_ids[request_number - 2],
+            TERMINAL_TOOL_NAME,
+            {
+                "operation": "read",
+                "terminal_session_id": terminal_session_id,
+                "read_output": False,
+            },
+        )
 
     async with database_factory(foreign_keys=True, wal=True, name=f"interactive-shell-auto-watch-{protocol.lower()}.sqlite3") as factory:
         channel = ModelChannel(
@@ -763,13 +823,13 @@ async def test_interactive_shell_auto_watch_suspends_before_another_model_reques
             monkeypatch.setattr(module, "AsyncSessionLocal", factory)
         monkeypatch.setattr(ModelChannel, "get_decrypted_api_key", lambda _channel: "test-key")
         transformer_cls = OpenAIChatCompletionsTransformer if protocol == "OPENAI" else OpenAIResponsesTransformer
-        monkeypatch.setattr(transformer_cls, "_post_json", fake_post_json)
+        monkeypatch.setattr(transformer_cls, "_post_json", _helper_fake_post_json)
 
-        async def noop_transport(*_args, **_kwargs) -> None:
+        async def _noop_transport(*_args, **_kwargs) -> None:
             return None
 
-        monkeypatch.setattr(executor_lifecycle_module, "send_session_event", noop_transport)
-        monkeypatch.setattr(notifier_module, "send_session_event", noop_transport)
+        monkeypatch.setattr(executor_lifecycle_module, "send_session_event", _noop_transport)
+        monkeypatch.setattr(notifier_module, "send_session_event", _noop_transport)
 
         async with factory() as db:
             persisted_profile = await db.get(Profile, PROFILE_ID)
@@ -818,7 +878,7 @@ async def test_interactive_shell_auto_watch_suspends_before_another_model_reques
             assert terminal_session.status == TerminalSessionStatus.STARTING
             assert terminal_session.command == command
             tool_call_messages = [message for message in messages if message.type == MessageType.TOOL_CALL]
-            assert len(tool_call_messages) == 1
+            assert len(tool_call_messages) == 3
             persisted_tool_call = InternalMessage.model_validate_json(tool_call_messages[0].content or "{}")
             assert persisted_tool_call.role == MessageRole.ASSISTANT
             assert persisted_tool_call.tool_calls is not None and len(persisted_tool_call.tool_calls) == 1
@@ -828,7 +888,7 @@ async def test_interactive_shell_auto_watch_suspends_before_another_model_reques
             internal_tool_call_id = persisted_shell_call.id
             assert isinstance(internal_tool_call_id, str) and internal_tool_call_id
             tool_results = [message for message in messages if message.type == MessageType.TOOL_RESULT]
-            assert len(tool_results) == 1
+            assert len(tool_results) == 3
             assert tool_results[0].id is not None
             tool_result = InternalMessage.model_validate_json(tool_results[0].content or "{}")
             handoff = json.loads(tool_result.content or "{}")
@@ -836,18 +896,40 @@ async def test_interactive_shell_auto_watch_suspends_before_another_model_reques
             assert handoff["terminal_session_id"] == terminal_session_id and handoff["status"] == TerminalSessionStatus.STARTING.value
             assert handoff["output_stream"] == "merged_stdout_stderr"
             assert "queued" not in json.dumps(handoff, ensure_ascii=False)
+
+            status_tool_calls = [InternalMessage.model_validate_json(message.content or "{}").tool_calls[0] for message in tool_call_messages[1:]]
+            status_call_ids = [tool_call.id for tool_call in status_tool_calls]
+            assert len(status_call_ids) == 2 and all(isinstance(call_id, str) and call_id for call_id in status_call_ids)
+            assert len(set(status_call_ids)) == 2
+            assert [tool_call.name for tool_call in status_tool_calls] == [TERMINAL_TOOL_NAME, TERMINAL_TOOL_NAME]
+            assert [tool_call.arguments for tool_call in status_tool_calls] == [
+                {"operation": "read", "terminal_session_id": terminal_session_id, "read_output": False},
+                {"operation": "read", "terminal_session_id": terminal_session_id, "read_output": False},
+            ]
+            status_results = [InternalMessage.model_validate_json(message.content or "{}") for message in tool_results[1:]]
+            status_receipts = [json.loads(result.content or "{}") for result in status_results]
+            assert [result.tool_call_id for result in status_results] == status_call_ids
+            assert [result.tool_execution_status for result in status_results] == ["succeeded", "succeeded"]
+            assert [receipt["status"] for receipt in status_receipts] == [TerminalSessionStatus.STARTING.value] * 2
+            assert [receipt["terminal_session_id"] for receipt in status_receipts] == [terminal_session_id] * 2
+
             execution_state = waiting_work.execution_state or {}
             assert execution_state["pending_tools"] == []
             waits = execution_state["terminal_watch_waits"]
             assert len(waits) == 1
             wait = waits[0]
-            assert wait["task_id"] == auto_task.id and wait["tool_call_id"] == internal_tool_call_id
-            assert wait["tool_name"] == SHELL_TOOL_NAME and wait["tool_result_message_id"] == tool_results[0].id
+            assert wait["task_id"] == auto_task.id and wait["tool_call_id"] == status_call_ids[1]
+            assert wait["tool_name"] == TERMINAL_TOOL_NAME and wait["tool_result_message_id"] == tool_results[2].id
             assert wait["terminal_watch"] is True and wait["terminal_auto_watch"] is True
             assert wait["terminal_session_id"] == terminal_session_id
+            assert auto_task.arguments == {
+                "terminal_session_id": terminal_session_id,
+                "after_offset": 0,
+                "condition": "output",
+            }
             auto_task_id = auto_task.id
             assert auto_task_id is not None
-            assert len(provider_payloads) == 1
+            assert len(provider_payloads) == 3
             assert not any(message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT for message in messages)
             assert not any(message.type == MessageType.BACKGROUND_TASK_RESULT for message in messages)
             assert list((await db.execute(select(MessagePlatformOutbox))).scalars().all()) == []
@@ -874,7 +956,7 @@ async def test_interactive_shell_auto_watch_suspends_before_another_model_reques
             assert next_task.extra["origin_work_identity"] == waiting_work.dedupe_key
 
         assert await resume_external_work_for_task(auto_task_id) is True
-        assert len(provider_payloads) == 1
+        assert len(provider_payloads) == 3
 
         async with factory() as db:
             resumed_work = await db.get(SessionReplyWorkItem, work_id)

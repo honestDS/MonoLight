@@ -24,6 +24,7 @@ from app.core.utils.context_summary import service as context_summary_service
 from app.core.utils.context_summary import stage as context_summary_stage
 from app.core.utils.context_summary.boundary import ContextSummaryTriggerMode
 from app.core.utils.context_summary.common import ContextSummaryState
+from app.core.utils.context_summary.model_call import estimate_context_summary_prompt_tokens
 from app.core.utils.context_summary.selection import ContextSummaryModelSnapshot
 from app.core.utils.context_summary.snapshot import build_context_summary_snapshot
 from app.core.utils.dispatcher.context_summary_checkpoint import apply_context_summary_checkpoint
@@ -224,7 +225,7 @@ async def test_frozen_context_compaction_refines_over_budget_single_summary(
         user_message=covered_user_content,
         covered_user_message_id=covered_user_message_id,
     ).model_dump_json(exclude_none=True)
-    first_summary_response = "entry " * 3200
+    first_summary_response = "entry " * 3600
     first_summary = first_summary_response.strip()
     short_summary = "short summary"
     task_model_id = "task-model"
@@ -294,7 +295,6 @@ async def test_frozen_context_compaction_refines_over_budget_single_summary(
 
     target_tokens = calculate_context_summary_trigger_tokens(
         context_window_k=4,
-        max_tokens=512,
         threshold_percent=90,
     )
 
@@ -316,7 +316,7 @@ async def test_frozen_context_compaction_refines_over_budget_single_summary(
     assert first_summary_message is not None
     first_candidate = [messages[0], first_summary_message]
 
-    assert target_tokens == 2_908
+    assert target_tokens == 3_369
     compacted_summary_meta = compacted[1].conversation_summary
     assert compacted_summary_meta is not None
     assert compacted_summary_meta.content == short_summary
@@ -982,3 +982,263 @@ async def test_provider_overflow_persists_summary_before_same_channel_retry(
     assert persisted_tool_call.tool_calls[0].id == persisted_tool_result.tool_call_id == tool_call_id
     assert persisted_tool_call.tool_calls[0].arguments["operation"] == "recall"
     assert_recall_payload(materialize_user_environment_prompts([persisted_tool_result])[0].content)
+
+
+@pytest.mark.asyncio
+async def test_saved_summary_overflow_is_split_and_retried_with_original_output_budget(
+    context_summary_database: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    large_summary_text = "fact " * 4500
+    source_answer = "source fact " * 3500
+    stored_summary = StoredConversationSummary(
+        conversation_summary=large_summary_text,
+        user_message="previous question",
+        covered_user_message_id=3,
+    )
+    stored_summary_content = stored_summary.model_dump_json(exclude_none=True)
+    original_message_contents = [
+        "old question",
+        source_answer,
+        "previous question",
+        "old answer",
+        "current question",
+    ]
+
+    async with context_summary_database() as db:
+        db.add(
+            ChatSession(
+                session_id="saved-summary-session",
+                uid="saved-summary-user",
+                context_summary=stored_summary_content,
+                context_summary_message_id=4,
+                context_summary_revision=1,
+            )
+        )
+        db.add_all(
+            [
+                Message(
+                    id=1,
+                    session_id="saved-summary-session",
+                    uid="saved-summary-user",
+                    profile_id=1,
+                    role=MessageRole.USER,
+                    content=original_message_contents[0],
+                    is_processed=True,
+                ),
+                Message(
+                    id=2,
+                    session_id="saved-summary-session",
+                    uid="saved-summary-user",
+                    profile_id=1,
+                    role=MessageRole.ASSISTANT,
+                    content=original_message_contents[1],
+                ),
+                Message(
+                    id=3,
+                    session_id="saved-summary-session",
+                    uid="saved-summary-user",
+                    profile_id=1,
+                    role=MessageRole.USER,
+                    content=original_message_contents[2],
+                    is_processed=True,
+                ),
+                Message(
+                    id=4,
+                    session_id="saved-summary-session",
+                    uid="saved-summary-user",
+                    profile_id=1,
+                    role=MessageRole.ASSISTANT,
+                    content=original_message_contents[3],
+                ),
+                Message(
+                    id=5,
+                    session_id="saved-summary-session",
+                    uid="saved-summary-user",
+                    profile_id=1,
+                    role=MessageRole.USER,
+                    content=original_message_contents[4],
+                    is_processed=True,
+                ),
+            ]
+        )
+        await db.commit()
+
+    summary_model = ContextSummaryModelSnapshot(
+        channel_id=11,
+        channel_name="small-summary-channel",
+        model_id="small-summary-model",
+        protocol="openai",
+        base_url="https://summary.invalid",
+        api_key="secret",
+        priority=1,
+        context_window_tokens=2000,
+        max_output_tokens=512,
+        temperature=None,
+        top_p=None,
+        safety_margin_tokens=256,
+        input_budget_tokens=1232,
+    )
+
+    async def select_summary_model(*_args, **_kwargs):
+        return summary_model
+
+    monkeypatch.setattr(context_summary_stage, "select_context_summary_model", select_summary_model)
+    monkeypatch.setattr(context_summary_reduction, "select_context_summary_model", select_summary_model)
+
+    main_requests: list[dict[str, int]] = []
+    summary_prompts: list[str] = []
+
+    async def generate_response(**kwargs):
+        if kwargs["model_id"] != "gateway-model":
+            assert kwargs["model_id"] == summary_model.model_id
+            prompt = kwargs["messages"][0].content
+            assert isinstance(prompt, str)
+            prompt_tokens = estimate_context_summary_prompt_tokens(summary_model, prompt)
+            assert prompt_tokens <= summary_model.input_budget_tokens
+            summary_prompts.append(prompt)
+            return InternalResponse(
+                message=InternalMessage(role=MessageRole.ASSISTANT, content="preserved verified facts"),
+                model=kwargs["model_id"],
+                usage={"completion_tokens": 4},
+                finish_reason="stop",
+            )
+
+        input_tokens = estimate_request_context_tokens(
+            kwargs["messages"],
+            kwargs["tools"],
+            model_id=kwargs["model_id"],
+            protocol=kwargs["protocol"],
+            channel_id=11,
+        )
+        main_requests.append({"input_tokens": input_tokens, "max_tokens": kwargs["max_tokens"]})
+        if input_tokens + kwargs["max_tokens"] > 8000:
+            raise LLMContextLengthException(provider_message="maximum context length exceeded")
+        return InternalResponse(
+            message=InternalMessage(role=MessageRole.ASSISTANT, content="recovered"),
+            model=kwargs["model_id"],
+            usage={"prompt_tokens": input_tokens, "completion_tokens": 8},
+            finish_reason="stop",
+        )
+
+    monkeypatch.setattr(LLMClient, "generate", generate_response)
+    fallback_calls = 0
+
+    async def unexpected_channel_fallback(*_args, **_kwargs):
+        nonlocal fallback_calls
+        fallback_calls += 1
+        return None
+
+    monkeypatch.setattr(interactive_generation_module, "select_channel", unexpected_channel_fallback)
+
+    class Channel:
+        id = 11
+        name = "saved-summary-channel"
+        base_url = "https://gateway.invalid"
+
+        @staticmethod
+        def get_decrypted_api_key():
+            return "secret"
+
+    class Logger:
+        def bind(self, **_kwargs):
+            return self
+
+        def warning(self, *_args, **_kwargs):
+            return None
+
+    summary_message = ContextSummaryState(
+        content=stored_summary_content,
+        message_id=4,
+        revision=1,
+    ).as_message()
+    assert summary_message is not None
+
+    async with context_summary_database() as db:
+        state = SimpleNamespace(
+            db=db,
+            uid="saved-summary-user",
+            session_id="saved-summary-session",
+            profile=SimpleNamespace(id=1),
+            cfg=SimpleNamespace(
+                tool=ToolConfig(),
+                other=OtherConfig(context_summary_threshold_percent=90),
+                channel=SimpleNamespace(context_summary_channel=None),
+            ),
+            messages=[
+                InternalMessage(role=MessageRole.SYSTEM, content="stable system prompt"),
+                summary_message,
+                InternalMessage(id=5, role=MessageRole.USER, content="current question"),
+            ],
+            checkpoint_state=SimpleNamespace(
+                upper_message_id=5,
+                total_output_tokens=0,
+                session_total_input_tokens=0,
+                session_total_cached_tokens=0,
+                session_total_output_tokens=0,
+                execution_phase=GOAL_EXECUTION_PHASE_RUNNING,
+            ),
+            tool_workflow=TOOL_WORKFLOW_FOREGROUND,
+            context_summary_work_validity_checker=None,
+            context_summary_lifecycle_callback=None,
+            context_frozen=False,
+            chat_params={
+                "temperature": None,
+                "top_p": None,
+                "reasoning_effort": None,
+                "max_tokens": 4096,
+                "chat_timeout": 60,
+                "context_window_k": 8,
+            },
+            model_entry={"model_id": "gateway-model", "usage": "CHAT", "protocol": "OPENAI"},
+            chat_channel=object(),
+            chat_cursor_key="1:CHAT",
+            chat_channel_obj=Channel(),
+            channel_rule=SimpleNamespace(priority=1),
+            latest_llm_request_metadata=None,
+            current_turn=1,
+            goal_mode=False,
+            stream_event_callback=None,
+            stream_llm_request=False,
+            request_metadata_callback=None,
+            expose_tool_call_content=True,
+            show_tool_calls=True,
+            dispatcher_mode="non_stream",
+            dispatch_logger=Logger(),
+            img_understanding=False,
+            audio_understanding=False,
+            video_understanding=False,
+        )
+        result = await interactive_generation_module.generate_interactive_turn(
+            state,
+            current_tools=[],
+            response_id="saved-summary-recovery",
+        )
+        session = (await db.execute(select(ChatSession).where(ChatSession.session_id == "saved-summary-session"))).scalar_one()
+
+    ordinary_threshold = calculate_context_summary_trigger_tokens(
+        context_window_k=8,
+        threshold_percent=90,
+    )
+    assert ordinary_threshold == 6969
+    assert result.message.content == "recovered"
+    assert len(main_requests) == 2
+    assert [request["max_tokens"] for request in main_requests] == [4096, 4096]
+    assert main_requests[0]["input_tokens"] < ordinary_threshold
+    assert main_requests[0]["input_tokens"] + 4096 > 8000
+    assert main_requests[1]["input_tokens"] + 4096 <= 8000
+    assert len(summary_prompts) > 1
+    assert fallback_calls == 0
+    assert session.context_summary is not None
+    assert session.context_summary_revision == 2
+    assert session.context_summary_message_id == 4
+    persisted_summary = StoredConversationSummary.model_validate_json(session.context_summary)
+    assert persisted_summary.user_message == "previous question"
+    assert persisted_summary.covered_user_message_id == 3
+    assert state.messages[-1].id == 5
+    assert state.messages[-1].content == "current question"
+
+    async with context_summary_database() as db:
+        persisted_messages = list((await db.execute(select(Message).where(Message.session_id == "saved-summary-session").order_by(Message.id))).scalars())
+    assert [message.id for message in persisted_messages] == [1, 2, 3, 4, 5]
+    assert [message.content for message in persisted_messages] == original_message_contents

@@ -410,6 +410,60 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         )
         return list(result.scalars().all())
 
+    @staticmethod
+    def _terminal_output_waiter_conditions(uid: str, session_id: str, profile_id: int):
+        return [
+            BackgroundTask.uid == uid,
+            BackgroundTask.session_id == session_id,
+            BackgroundTask.profile_id == profile_id,
+            BackgroundTask.tool_name == TERMINAL_WATCH_TOOL_NAME,
+            BackgroundTask.extra["auto_terminal_watch"].as_boolean().is_(True),
+            BackgroundTask.extra["output_waiters"].as_string().is_not(None),
+            or_(
+                BackgroundTask.status.in_([BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING]),
+                and_(
+                    BackgroundTask.status.in_([BackgroundTaskStatus.SUCCEEDED, BackgroundTaskStatus.FAILED]),
+                    BackgroundTask.auto_reply.is_(True),
+                    BackgroundTask.reply_status.in_([BackgroundTaskReplyStatus.PENDING, BackgroundTaskReplyStatus.RUNNING]),
+                ),
+            ),
+        ]
+
+    async def list_terminal_output_waiter_watches(
+        self,
+        db: AsyncSession,
+        *,
+        uid: str,
+        session_id: str,
+        profile_id: int,
+    ) -> list[BackgroundTask]:
+        result = await db.execute(select(BackgroundTask).where(*self._terminal_output_waiter_conditions(uid, session_id, profile_id)).order_by(BackgroundTask.id).with_for_update().execution_options(populate_existing=True))
+        return list(result.scalars().all())
+
+    async def lock_terminal_output_waiter_watch(
+        self,
+        db: AsyncSession,
+        *,
+        task_id: int,
+        uid: str,
+        session_id: str,
+        profile_id: int,
+    ) -> BackgroundTask | None:
+        # A write lock is needed on SQLite, where FOR UPDATE is ignored.
+        result = await db.execute(update(BackgroundTask).where(*self._terminal_output_waiter_conditions(uid, session_id, profile_id), BackgroundTask.id == task_id).values(id=BackgroundTask.id).returning(BackgroundTask).execution_options(synchronize_session=False, populate_existing=True))
+        return result.scalars().first()
+
+    async def save_terminal_output_waiter_watch(self, db: AsyncSession, task: BackgroundTask) -> None:
+        db.add(task)
+        await db.flush()
+        _notify_background_task(
+            db,
+            task_id=task.id,
+            uid=task.uid,
+            session_id=task.session_id,
+            profile_id=task.profile_id,
+        )
+
     async def finish_terminal_watch_subscription(
         self,
         db: AsyncSession,

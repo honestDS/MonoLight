@@ -158,6 +158,11 @@ async def test_system_action_confirmation_uninstall_http_workflow_is_idempotent(
         source_message = state["source_message"]
         assert record is not None
         assert source_message is not None
+        context_path = Path(record.context_file_path)
+        assert context_path.parent == tmp_path / "audit" / f"temp_{runtime.uid}"
+        context = json.loads(context_path.read_text(encoding="utf-8"))
+        assert context["audit_record_id"] == record.id
+        assert context["source_assistant_message_id"] == source_message.id
         source_internal = InternalMessage.model_validate_json(source_message.content or "{}")
         source_tool_calls = source_internal.tool_calls or []
         assert len(source_tool_calls) == 1

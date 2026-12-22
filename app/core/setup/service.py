@@ -17,6 +17,7 @@ from app.core.exceptions import ParameterException, ServerException
 from app.core.profile.validation import validate_channel_configs
 from app.core.prompts import DEFAULT_PROMPT_CONTENT
 from app.core.security import create_access_token, get_password_hash
+from app.core.tools import get_configurable_tool_names
 from app.models.channel import (
     ChannelCreate,
     ChannelModelItem,
@@ -62,6 +63,9 @@ async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> Set
                     reasoning_efforts=reasoning_efforts,
                 )
             )
+        if "reasoning_effort" in request.profile.model_fields_set:
+            model_items[0].reasoning_effort = None
+
         channel = await channel_crud.create_with_plain_api_key(
             db,
             obj_in=ChannelCreate(
@@ -82,6 +86,12 @@ async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> Set
                 commit=False,
             )
 
+        reasoning_effort = None
+        if model_items[0].reasoning_efforts:
+            reasoning_effort = model_items[0].reasoning_efforts[0]
+        if "reasoning_effort" in request.profile.model_fields_set:
+            reasoning_effort = request.profile.reasoning_effort
+
         profile_config = ProfileConfig(
             channel={
                 "chat_channel": {
@@ -89,6 +99,7 @@ async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> Set
                         {
                             "channel_id": channel.id,
                             "model_id": request.channel.model_ids[0].model_id,
+                            "reasoning_effort": reasoning_effort,
                             "priority": 1,
                             "weight": 100,
                             "is_enabled": True,
@@ -100,6 +111,7 @@ async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> Set
                         {
                             "channel_id": channel.id,
                             "model_id": request.channel.model_ids[0].model_id,
+                            "reasoning_effort": reasoning_effort,
                             "priority": 1,
                             "weight": 100,
                             "is_enabled": True,
@@ -111,6 +123,7 @@ async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> Set
                         {
                             "channel_id": channel.id,
                             "model_id": request.channel.model_ids[0].model_id,
+                            "reasoning_effort": reasoning_effort,
                             "priority": 1,
                             "weight": 100,
                             "is_enabled": True,
@@ -119,8 +132,9 @@ async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> Set
                 },
             },
             security={},
-            tool={},
-            other={},
+            tool={"enabled_tools": get_configurable_tool_names()},
+            session={"goal_mode": True},
+            other={"context_summary_threshold_percent": 50},
         )
         await validate_channel_configs(db, profile_config.channel.model_dump())
 

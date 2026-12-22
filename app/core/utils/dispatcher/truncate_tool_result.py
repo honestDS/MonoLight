@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import uuid
@@ -5,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import tiktoken
+from filelock import FileLock
 
 from app.core.constants import (
     CONTEXT_WINDOW_TOKENS_PER_K,
@@ -13,6 +15,7 @@ from app.core.constants import (
 )
 from app.core.i18n import t
 from app.core.log import get_logger
+from app.core.paths import TEMP_DIR
 from app.core.utils.tokenizer import resolve_token_encoding_name
 from app.models.message import InternalMessage
 
@@ -320,8 +323,28 @@ class ToolMessagesTruncationStats:
 def _write_full_tool_result(content: str, spill_dir: str | Path) -> str:
     target_dir = Path(spill_dir).resolve(strict=False)
     target_dir.mkdir(parents=True, exist_ok=True)
-    target_path = (target_dir / f"tool_result_{uuid.uuid4().hex}.txt").resolve(strict=False)
-    target_path.write_text(content, encoding="utf-8")
+    data = content.encode("utf-8")
+    target_path = target_dir / f"tool_result_{hashlib.sha256(data).hexdigest()}.txt"
+    lock_key = hashlib.sha256(os.path.normcase(str(target_path)).encode("utf-8")).hexdigest()
+    lock_dir = TEMP_DIR
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f"tool_result_{lock_key}.lock"
+
+    with FileLock(lock_path):
+        try:
+            existing = target_path.read_bytes()
+            if existing == data:
+                os.utime(target_path, None)
+                return str(target_path)
+        except FileNotFoundError:
+            pass
+
+        temp_path = target_dir / f"tool_result_{uuid.uuid4().hex}.tmp"
+        try:
+            temp_path.write_bytes(data)
+            os.replace(temp_path, target_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
     return str(target_path)
 
 

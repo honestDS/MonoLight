@@ -2,9 +2,9 @@ import os
 from datetime import datetime, timedelta, timezone
 
 
-def get_local_time() -> datetime:
+def get_local_timezone() -> timezone:
     """
-    根据环境变量 LOG_TZ_OFFSET 获取当前带时区的本地时间。
+    根据环境变量 LOG_TZ_OFFSET 获取应用时区。
     默认为北京时间 (UTC+8)。
     """
     try:
@@ -12,5 +12,16 @@ def get_local_time() -> datetime:
     except (ValueError, TypeError):
         offset = 8
 
-    tz = timezone(timedelta(hours=offset))
-    return datetime.now(tz)
+    return timezone(timedelta(hours=offset))
+
+
+def get_local_time() -> datetime:
+    """获取当前带时区的本地时间。"""
+    return datetime.now(get_local_timezone())
+
+
+def to_timestamp(value: datetime) -> float:
+    """数据库中无时区的时间按应用时区解释。"""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=get_local_timezone())
+    return value.timestamp()

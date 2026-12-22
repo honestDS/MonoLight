@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.background_tasks.terminal_watch_coordinator import remove_terminal_output_waiters_for_work
 from app.core.confirmation import update_confirmation_message_status
 from app.core.confirmation.results import replace_pending_tool_result
 from app.core.constants import (
@@ -37,6 +38,7 @@ from app.providers.database import AsyncSessionLocal
 
 __all__ = [
     "build_external_work_result",
+    "cancel_origin_work_background_tasks",
     "resume_external_work_for_task",
     "reconcile_external_work",
     "recover_interrupted_external_work",
@@ -46,6 +48,21 @@ __all__ = [
 
 logger = get_logger(__name__)
 _PENDING_STATUSES = {BackgroundTaskStatus.PENDING.value, BackgroundTaskStatus.RUNNING.value}
+
+
+async def cancel_origin_work_background_tasks(
+    db: AsyncSession,
+    *,
+    uid: str,
+    session_id: str,
+    profile_id: int,
+    work_ids: list[int],
+    commit: bool = True,
+) -> list[int]:
+    if not work_ids:
+        return []
+    await remove_terminal_output_waiters_for_work(db, uid=uid, session_id=session_id, profile_id=profile_id, work_ids=work_ids)
+    return await background_task_crud.cancel_by_origin_work(db, uid=uid, session_id=session_id, profile_id=profile_id, work_ids=work_ids, commit=commit)
 
 
 def _unknown_error() -> str:

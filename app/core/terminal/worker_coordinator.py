@@ -6,6 +6,8 @@ from app.core.constants import (
     ERR_TERMINAL_PTY_CLOSED,
     ERR_TERMINAL_SESSION_LEASE_LOST,
     ERR_TERMINAL_WORKER_STOPPED,
+    NOTIFICATION_ERROR_RETRY_SECONDS,
+    NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
     TERMINAL_SESSION_IDLE_CLEANUP_INTERVAL_SECONDS,
     TERMINAL_SESSION_IDLE_TIMEOUT_SECONDS,
 )
@@ -13,6 +15,8 @@ from app.core.crud.terminal.session import (
     terminal_session_crud,
 )
 from app.core.i18n import t
+from app.core.notifications.inbox import NotificationBatch, NotificationInbox
+from app.core.notifications.protocol import NotificationTopic
 from app.core.terminal.recovery import cleanup_terminal_process_identity
 from app.core.terminal.schemas import (
     TerminalSessionStatus,
@@ -30,7 +34,6 @@ from .manager_common import (
     TERMINAL_FINAL_CLAIM_CLEANUP_INTERVAL_SECONDS,
     TERMINAL_SESSION_LEASE_RENEW_INTERVAL_SECONDS,
     TERMINAL_SESSION_LEASE_SECONDS,
-    TERMINAL_SESSION_POLL_INTERVAL_SECONDS,
     logger,
 )
 from .session_runtime import _TerminalSessionRuntime
@@ -56,19 +59,23 @@ class TerminalWorkerCoordinator:
         self._last_final_claim_cleanup_at = 0.0
         self._last_idle_cleanup_at = 0.0
         self._idle_cleanup_task: asyncio.Task[None] | None = None
+        self._inbox = NotificationInbox()
 
     @property
     def worker_id(self) -> str:
         return self._worker_id
 
-    def start(self) -> None:
+    def start(self, *, inbox: NotificationInbox | None = None) -> None:
         if self._task is not None and not self._task.done():
             return
         self._stop_event.clear()
+        self._inbox = inbox if inbox is not None else NotificationInbox()
+        self._inbox.wake()
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
         self._stop_event.set()
+        self._inbox.wake()
         task = self._task
         if task is None:
             await self._shutdown_runtimes()
@@ -81,108 +88,41 @@ class TerminalWorkerCoordinator:
     async def _run(self) -> None:
         loop = asyncio.get_running_loop()
         self._last_lease_renewal_at = loop.time()
+        next_reconcile_at = 0.0
+        retry_full_scan = False
+        claim_pending = False
         try:
             while not self._stop_event.is_set():
-                claimed = None
-                recoverable = None
                 try:
-                    if self._idle_cleanup_task is not None and self._idle_cleanup_task.done():
-                        idle_cleanup_task = self._idle_cleanup_task
-                        self._idle_cleanup_task = None
-                        idle_cleanup_task.result()
+                    now = loop.time()
+                    batch = self._inbox.take()
+                    full_scan = retry_full_scan or batch.full_scan or now >= next_reconcile_at
+                    retry_full_scan = False
+                    should_claim = False
+                    if not full_scan:
+                        full_scan, should_claim = self._dispatch_notification_batch(batch)
+                    if full_scan:
+                        next_reconcile_at = now + NOTIFICATION_RECONCILE_INTERVAL_SECONDS
+                        self._wake_managed_runtimes()
+                    if full_scan or should_claim or claim_pending:
+                        claim_pending = await self._claim_next_session()
 
                     now = loop.time()
-                    if now - self._last_lease_renewal_at >= TERMINAL_SESSION_LEASE_RENEW_INTERVAL_SECONDS:
-                        for terminal_session_id in tuple(self._owned_session_ids):
-                            runtime = self._runtimes.get(terminal_session_id)
-                            try:
-                                async with AsyncSessionLocal() as db:
-                                    renewed = await terminal_session_crud.renew_lease(
-                                        db,
-                                        terminal_session_id,
-                                        self._worker_id,
-                                        TERMINAL_SESSION_LEASE_SECONDS,
-                                    )
-                            except asyncio.CancelledError:
-                                raise
-                            except Exception:
-                                if runtime is not None:
-                                    runtime.request_stop(t(ERR_TERMINAL_SESSION_LEASE_LOST), lease_lost=True)
-                                    try:
-                                        await runtime.force_close()
-                                    except asyncio.CancelledError:
-                                        raise
-                                    except Exception:
-                                        logger.exception(
-                                            "Terminal session lease-loss cleanup failed",
-                                            extra={"terminal_session_id": terminal_session_id},
-                                        )
-                                logger.exception(
-                                    "Terminal session lease renewal failed",
-                                    extra={"terminal_session_id": terminal_session_id},
-                                )
-                            else:
-                                if not renewed:
-                                    if runtime is None:
-                                        self._owned_session_ids.discard(terminal_session_id)
-                                    else:
-                                        runtime.request_stop(t(ERR_TERMINAL_SESSION_LEASE_LOST), lease_lost=True)
-                                        try:
-                                            await runtime.force_close()
-                                        except asyncio.CancelledError:
-                                            raise
-                                        except Exception:
-                                            logger.exception(
-                                                "Terminal session lease-loss cleanup failed",
-                                                extra={"terminal_session_id": terminal_session_id},
-                                            )
-                        self._last_lease_renewal_at = now
-
-                    if now - self._last_final_claim_cleanup_at >= TERMINAL_FINAL_CLAIM_CLEANUP_INTERVAL_SECONDS:
-                        async with AsyncSessionLocal() as db:
-                            await terminal_session_crud.cleanup_expired_final_claims(db)
-                        self._last_final_claim_cleanup_at = now
-
-                    if self._idle_cleanup_task is None and now - self._last_idle_cleanup_at >= TERMINAL_SESSION_IDLE_CLEANUP_INTERVAL_SECONDS:
-                        self._idle_cleanup_task = asyncio.create_task(self._cleanup_inactive_sessions())
-                        self._last_idle_cleanup_at = now
-
-                    async with AsyncSessionLocal() as db:
-                        recoverable = await terminal_session_crud.claim_next_recoverable(
-                            db,
-                            self._worker_id,
-                            TERMINAL_SESSION_LEASE_SECONDS,
-                        )
-                    if recoverable is not None:
-                        await self._recover_session(recoverable)
-                        claimed = recoverable
-                    else:
-                        async with AsyncSessionLocal() as db:
-                            claimed = await terminal_session_crud.claim_next_starting(
-                                db,
-                                self._worker_id,
-                                TERMINAL_SESSION_LEASE_SECONDS,
-                            )
-                    if claimed is not None and recoverable is None:
-                        terminal_session_id = claimed.terminal_session_id
-                        if terminal_session_id not in self._runtime_tasks:
-                            runtime = _TerminalSessionRuntime(claimed, self._worker_id)
-                            self._owned_session_ids.add(terminal_session_id)
-                            self._runtimes[terminal_session_id] = runtime
-                            self._runtime_tasks[terminal_session_id] = asyncio.create_task(self._run_session(runtime))
+                    await self._renew_leases_if_due(now)
+                    await self._run_periodic_maintenance(now)
+                    if claim_pending:
+                        continue
+                    await self._inbox.wait(self._next_wait_seconds(next_reconcile_at))
                 except asyncio.CancelledError:
                     raise
                 except Exception:
+                    retry_full_scan = True
                     logger.exception("Terminal worker coordinator loop failed")
-
-                if claimed is None:
                     try:
-                        await asyncio.wait_for(
-                            self._stop_event.wait(),
-                            timeout=TERMINAL_SESSION_POLL_INTERVAL_SECONDS,
-                        )
+                        await asyncio.wait_for(self._stop_event.wait(), timeout=NOTIFICATION_ERROR_RETRY_SECONDS)
                     except TimeoutError:
                         pass
+                    continue
         finally:
             idle_cleanup_task = self._idle_cleanup_task
             self._idle_cleanup_task = None
@@ -190,6 +130,146 @@ class TerminalWorkerCoordinator:
                 idle_cleanup_task.cancel()
                 await asyncio.gather(idle_cleanup_task, return_exceptions=True)
             await self._shutdown_runtimes()
+
+    def _dispatch_notification_batch(self, batch: NotificationBatch) -> tuple[bool, bool]:
+        full_scan = False
+        should_claim = False
+        for notification in batch.notifications:
+            if notification.topic not in (NotificationTopic.TERMINAL_COMMAND, NotificationTopic.TERMINAL_SESSION):
+                continue
+
+            resource = notification.resource
+            if resource is None or resource.type != "terminal_session" or not isinstance(resource.id, str):
+                full_scan = True
+                continue
+
+            runtime = self._runtimes.get(resource.id)
+            if runtime is not None:
+                runtime.wake()
+            if notification.topic == NotificationTopic.TERMINAL_COMMAND and runtime is None:
+                should_claim = True
+            if notification.topic == NotificationTopic.TERMINAL_SESSION and notification.event != "deleted":
+                should_claim = True
+
+        return full_scan, should_claim
+
+    def _wake_managed_runtimes(self) -> None:
+        for runtime in tuple(self._runtimes.values()):
+            runtime.wake()
+
+    async def _claim_next_session(self) -> bool:
+        if self._stop_event.is_set():
+            return False
+
+        async with AsyncSessionLocal() as db:
+            recoverable = await terminal_session_crud.claim_next_recoverable(
+                db,
+                self._worker_id,
+                TERMINAL_SESSION_LEASE_SECONDS,
+            )
+        if recoverable is not None:
+            await self._recover_session(recoverable)
+            return True
+
+        async with AsyncSessionLocal() as db:
+            claimed = await terminal_session_crud.claim_next_starting(
+                db,
+                self._worker_id,
+                TERMINAL_SESSION_LEASE_SECONDS,
+            )
+        if claimed is None:
+            return False
+
+        terminal_session_id = claimed.terminal_session_id
+        if terminal_session_id in self._runtime_tasks:
+            return True
+        runtime = _TerminalSessionRuntime(claimed, self._worker_id)
+        self._owned_session_ids.add(terminal_session_id)
+        self._runtimes[terminal_session_id] = runtime
+        self._runtime_tasks[terminal_session_id] = asyncio.create_task(self._run_session(runtime))
+        return True
+
+    async def _renew_leases_if_due(self, now: float) -> None:
+        if now - self._last_lease_renewal_at < TERMINAL_SESSION_LEASE_RENEW_INTERVAL_SECONDS:
+            return
+
+        for terminal_session_id in tuple(self._owned_session_ids):
+            runtime = self._runtimes.get(terminal_session_id)
+            try:
+                async with AsyncSessionLocal() as db:
+                    renewed = await terminal_session_crud.renew_lease(
+                        db,
+                        terminal_session_id,
+                        self._worker_id,
+                        TERMINAL_SESSION_LEASE_SECONDS,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await self._stop_runtime_after_lease_loss(runtime, terminal_session_id)
+                logger.exception(
+                    "Terminal session lease renewal failed",
+                    extra={"terminal_session_id": terminal_session_id},
+                )
+                continue
+
+            if renewed:
+                continue
+            if runtime is None:
+                self._owned_session_ids.discard(terminal_session_id)
+                continue
+            await self._stop_runtime_after_lease_loss(runtime, terminal_session_id)
+
+        self._last_lease_renewal_at = now
+
+    async def _stop_runtime_after_lease_loss(
+        self,
+        runtime: _TerminalSessionRuntime | None,
+        terminal_session_id: str,
+    ) -> None:
+        if runtime is None:
+            return
+        runtime.request_stop(t(ERR_TERMINAL_SESSION_LEASE_LOST), lease_lost=True)
+        try:
+            await runtime.force_close()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "Terminal session lease-loss cleanup failed",
+                extra={"terminal_session_id": terminal_session_id},
+            )
+
+    async def _run_periodic_maintenance(self, now: float) -> None:
+        idle_cleanup_task = self._idle_cleanup_task
+        if idle_cleanup_task is not None and idle_cleanup_task.done():
+            self._idle_cleanup_task = None
+            idle_cleanup_task.result()
+
+        if now - self._last_final_claim_cleanup_at >= TERMINAL_FINAL_CLAIM_CLEANUP_INTERVAL_SECONDS:
+            async with AsyncSessionLocal() as db:
+                await terminal_session_crud.cleanup_expired_final_claims(db)
+            self._last_final_claim_cleanup_at = now
+
+        if self._idle_cleanup_task is not None:
+            return
+        if now - self._last_idle_cleanup_at < TERMINAL_SESSION_IDLE_CLEANUP_INTERVAL_SECONDS:
+            return
+        self._idle_cleanup_task = asyncio.create_task(self._cleanup_inactive_sessions())
+        self._idle_cleanup_task.add_done_callback(lambda _task: self._inbox.wake())
+        self._last_idle_cleanup_at = now
+
+    def _next_wait_seconds(self, next_reconcile_at: float) -> float:
+        loop = asyncio.get_running_loop()
+        deadlines = [
+            next_reconcile_at,
+            self._last_final_claim_cleanup_at + TERMINAL_FINAL_CLAIM_CLEANUP_INTERVAL_SECONDS,
+        ]
+        if self._idle_cleanup_task is None:
+            deadlines.append(self._last_idle_cleanup_at + TERMINAL_SESSION_IDLE_CLEANUP_INTERVAL_SECONDS)
+        if self._owned_session_ids:
+            deadlines.append(self._last_lease_renewal_at + TERMINAL_SESSION_LEASE_RENEW_INTERVAL_SECONDS)
+        return max(0.0, min(deadlines) - loop.time())
 
     async def _cleanup_inactive_sessions(self) -> None:
         before = get_local_time() - timedelta(seconds=TERMINAL_SESSION_IDLE_TIMEOUT_SECONDS)
@@ -251,6 +331,8 @@ class TerminalWorkerCoordinator:
             self._runtime_tasks.pop(terminal_session_id, None)
 
     async def _recover_session(self, terminal_session: TerminalSession) -> None:
+        from app.core.background_tasks.terminal_watch_coordinator import persist_terminal_loss
+
         cleanup_result = await cleanup_terminal_process_identity(terminal_session.process_identity)
         if cleanup_result.errors:
             logger.error(
@@ -290,6 +372,11 @@ class TerminalWorkerCoordinator:
                 failure_reason,
                 worker_id=self._worker_id,
                 commit=False,
+            )
+            await persist_terminal_loss(
+                db,
+                terminal_session_id=terminal_session.terminal_session_id,
+                worker_id=self._worker_id,
             )
             await terminal_session_crud.release_claim(
                 db,

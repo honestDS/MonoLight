@@ -20,6 +20,7 @@ const lifecycleEventTypes = new Set([
   'reply_activity',
   'reasoning',
   'content',
+  'response_retracted',
   'turn_end',
   'tool_start',
   'tool_end',
@@ -207,6 +208,7 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
   const handleWsMessage = (data, options = {}) => {
     const {
       onContent,
+      onResponseRetracted,
       onReasoning,
       onToolStart,
       onToolEnd,
@@ -313,6 +315,12 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
       if (scrollToBottom) {
         scrollToBottom()
       }
+      return
+    }
+
+    if (type === 'response_retracted') {
+      onResponseRetracted?.(data, requestId)
+      scrollToBottom?.()
       return
     }
 

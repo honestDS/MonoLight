@@ -70,11 +70,6 @@
           </el-form-item>
         </div>
         <div class="model-entry-field">
-          <el-form-item :label="$t('channels.max_tokens')">
-            <el-input-number v-model="props.entry.max_tokens" :min="0" controls-position="right" :disabled="props.locked" @change="emit('test-config-change')" />
-          </el-form-item>
-        </div>
-        <div class="model-entry-field">
           <el-form-item :label="$t('channels.context_window_k')">
             <el-input-number v-model="props.entry.context_window_k" :min="1" controls-position="right" :disabled="props.locked" />
           </el-form-item>
@@ -188,17 +183,26 @@
             <span>{{ $t('channels.advanced_settings') }}</span>
           </div>
         </template>
-        <el-form-item v-if="props.entry.usage === 'CHAT' && props.entry.protocol === 'OPENAI'">
-          <template #label>
-            {{ $t('channels.tool_call_placeholder') }}
-            <HelpTooltip :content="$t('channels.tool_call_placeholder_hint')" />
-          </template>
-          <el-switch
-            :model-value="props.entry.advanced_settings.tool_call_placeholder === true"
-            :aria-label="$t('channels.tool_call_placeholder')"
-            :disabled="props.locked"
-            @update:model-value="handleToolCallPlaceholderChange" />
-        </el-form-item>
+        <div class="model-entry-advanced-options">
+          <el-form-item v-if="props.entry.usage === 'CHAT'">
+            <template #label>
+              {{ $t('channels.max_tokens') }}
+              <HelpTooltip :content="$t('channels.max_tokens_hint')" />
+            </template>
+            <el-input-number v-model="props.entry.max_tokens" :min="0" :value-on-clear="0" controls-position="right" :disabled="props.locked" @change="emit('test-config-change')" />
+          </el-form-item>
+          <el-form-item v-if="props.entry.usage === 'CHAT' && props.entry.protocol === 'OPENAI'">
+            <template #label>
+              {{ $t('channels.tool_call_placeholder') }}
+              <HelpTooltip :content="$t('channels.tool_call_placeholder_hint')" />
+            </template>
+            <el-switch
+              :model-value="props.entry.advanced_settings.tool_call_placeholder === true"
+              :aria-label="$t('channels.tool_call_placeholder')"
+              :disabled="props.locked"
+              @update:model-value="handleToolCallPlaceholderChange" />
+          </el-form-item>
+        </div>
         <div class="custom-request-headers-heading">
           <span class="custom-request-headers-title">{{ $t('channels.custom_request_headers') }}</span>
           <el-button size="small" type="primary" plain :disabled="props.locked" @click="emit('fill-headers-template')">

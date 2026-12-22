@@ -10,11 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.api.v1.setup as setup_api
 import app.core.setup.service as setup_service
+import app.core.tools as setup_tools
+from app.core.channel.router import select_channel
 from app.core.constants import (
     CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     CONTEXT_WINDOW_TOKENS_PER_K,
     ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
     ERR_CHANNEL_NAME_EXISTS,
+    ERR_MODEL_ID_FORMAT,
     ERR_SETUP_ALREADY_COMPLETED,
     ERR_SETUP_CONFLICT,
     ERR_SETUP_NOT_ALLOWED,
@@ -36,7 +39,7 @@ from app.core.i18n.context import reset_current_locale, set_current_locale
 from app.core.prompts import DEFAULT_PROMPT_CONTENT
 from app.core.security import verify_password
 from app.core.system_secrets import SystemSecrets, SystemSecretsError
-from app.models.channel import ENCRYPTED_API_KEY_PREFIX, ModelChannel, ModelProtocol, ModelUsage
+from app.models.channel import ENCRYPTED_API_KEY_PREFIX, ChannelConfig, ModelChannel, ModelProtocol, ModelUsage
 from app.models.user import User
 from tests.integration.system import test_setup_api as setup_api_tests
 from tests.integration.system.test_setup_api import (
@@ -167,6 +170,145 @@ async def test_setup_complete_persists_multiple_models_and_binds_profile_to_firs
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("reasoning_efforts", "expected_reasoning_effort"),
+    [
+        pytest.param(["high", "low"], "high", id="first-reasoning-effort-high"),
+        pytest.param([], None, id="no-reasoning-efforts"),
+        pytest.param(None, None, id="reasoning-efforts-omitted"),
+    ],
+)
+async def test_setup_complete_persists_default_profile_configuration(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    reasoning_efforts: list[str] | None,
+    expected_reasoning_effort: str | None,
+) -> None:
+    model = {
+        "model_id": TEST_MODEL_ID,
+        "protocol": "OPENAI",
+        "context_window_k": 64,
+    }
+    if reasoning_efforts is not None:
+        model["reasoning_efforts"] = reasoning_efforts
+    assert "reasoning_effort" not in model
+
+    payload = _setup_payload()
+    payload["channel"] = {
+        "name": "setup-default-config-channel",
+        "base_url": "https://api.example.test/v1",
+        "api_key": TEST_API_KEY,
+        "model_ids": [model],
+    }
+
+    test_tool_name = "setup_future_test_tool"
+    test_tool_schema = {
+        "type": "function",
+        "function": {
+            "name": test_tool_name,
+            "description": "Test tool registration",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }
+    monkeypatch.setattr(
+        setup_tools,
+        "CONFIGURABLE_TOOL_SCHEMAS",
+        [*setup_tools.CONFIGURABLE_TOOL_SCHEMAS, test_tool_schema],
+    )
+
+    response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload)
+    _assert_standard_response(response, 200)
+    database = await _read_setup_data(setup_session_factory)
+
+    channel = database["channels"][0]
+    persisted_model = channel.model_ids[0]
+    assert persisted_model["model_id"] == TEST_MODEL_ID
+    assert persisted_model["reasoning_efforts"] == (reasoning_efforts or [])
+    assert persisted_model["reasoning_effort"] is None
+
+    profile = database["profiles"][0]
+    assert profile.configs["session"]["goal_mode"] is True
+    assert profile.configs["other"]["context_summary_threshold_percent"] == 50
+
+    expected_enabled_tools = []
+    for schema in setup_tools.CONFIGURABLE_TOOL_SCHEMAS:
+        expected_enabled_tools.append(schema["function"]["name"])
+    for schema in setup_tools.CONFIGURABLE_CONDITIONAL_TOOL_SCHEMAS:
+        expected_enabled_tools.append(schema["function"]["name"])
+    enabled_tools = profile.configs["tool"]["enabled_tools"]
+    assert set(enabled_tools) == set(expected_enabled_tools)
+    assert test_tool_name in enabled_tools
+
+    for channel_name in ("chat_channel", "subagent_channel", "context_summary_channel"):
+        rules = profile.configs["channel"][channel_name]["rules"]
+        assert len(rules) == 1
+        assert rules[0]["channel_id"] == channel.id
+        assert rules[0]["model_id"] == TEST_MODEL_ID
+        assert rules[0]["reasoning_effort"] == expected_reasoning_effort
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_effort", ["low", None], ids=["explicit-low", "explicit-null"])
+async def test_setup_complete_persists_explicit_profile_reasoning_effort_separately(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    reasoning_effort: str | None,
+) -> None:
+    reasoning_efforts = ["high", "medium", "low"]
+    payload = _setup_payload()
+    payload["channel"] = {
+        "name": "setup-explicit-reasoning-channel",
+        "base_url": "https://api.example.test/v1",
+        "api_key": TEST_API_KEY,
+        "model_ids": [
+            {
+                "model_id": TEST_MODEL_ID,
+                "protocol": "OPENAI",
+                "context_window_k": 64,
+                "reasoning_effort": "high",
+                "reasoning_efforts": reasoning_efforts,
+            }
+        ],
+    }
+    payload["profile"]["reasoning_effort"] = reasoning_effort
+
+    response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload)
+    _assert_standard_response(response, 200)
+    database = await _read_setup_data(setup_session_factory)
+
+    channel = database["channels"][0]
+    assert channel.model_ids[0]["reasoning_efforts"] == reasoning_efforts
+    assert channel.model_ids[0]["reasoning_effort"] is None
+
+    profile = database["profiles"][0]
+    for channel_name in ("chat_channel", "subagent_channel", "context_summary_channel"):
+        rules = profile.configs["channel"][channel_name]["rules"]
+        assert len(rules) == 1
+        assert rules[0]["channel_id"] == channel.id
+        assert rules[0]["model_id"] == TEST_MODEL_ID
+        assert rules[0]["reasoning_effort"] == reasoning_effort
+
+        channel_config = ChannelConfig.model_validate({"rules": rules})
+        async with setup_session_factory() as session:
+            selection = await select_channel(
+                session,
+                channel_config,
+                "CHAT",
+                cursor_key=None,
+                log_selection=False,
+            )
+
+        assert selection is not None
+        selected_channel, model_entry, selected_rule = selection
+        assert selected_channel.id == channel.id
+        assert selected_rule.reasoning_effort == reasoning_effort
+        assert model_entry["model_id"] == TEST_MODEL_ID
+        assert model_entry["reasoning_efforts"] == reasoning_efforts
+        assert model_entry["reasoning_effort"] == reasoning_effort
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "invalid_model_ids",
     [
         [],
@@ -212,15 +354,65 @@ async def test_setup_complete_rejects_invalid_model_arrays_without_creating_reco
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("locale", ["zh", "en"])
+@pytest.mark.parametrize("invalid_model_id", ["{", "model name", "模型"], ids=["brace", "space", "non-ascii"])
+async def test_setup_complete_rejects_invalid_model_ids_and_retries_with_same_cookie(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    locale: str,
+    invalid_model_id: str,
+) -> None:
+    locale_token = set_current_locale(locale)
+    try:
+        status_response = await _request(setup_app, "GET", "/api/v1/setup/status", bootstrap=False)
+        _assert_standard_response(status_response, 200)
+        cookies = {SETUP_SESSION_COOKIE_NAME: _setup_cookie_value(status_response)}
+        before = await _read_setup_data(setup_session_factory)
+
+        payload = _setup_payload()
+        model = {"model_id": invalid_model_id, "protocol": "OPENAI", "context_window_k": 64, "max_tokens": 0}
+        payload["channel"] = {
+            "name": "setup-model-id-channel",
+            "base_url": "https://api.example.test/v1",
+            "api_key": TEST_API_KEY,
+            "model_ids": [model.copy(), model.copy()],
+        }
+        failed_response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload, bootstrap=False, cookies=cookies)
+        failed_body = _assert_standard_response(failed_response, 422)
+        assert failed_body["data"] is None
+        assert failed_body["message"].count(t(ERR_MODEL_ID_FORMAT)) == 2
+        assert "channel.model_ids.0" in failed_body["message"]
+        assert "channel.model_ids.1" in failed_body["message"]
+        assert "input should" not in failed_response.text.lower()
+        assert "pydantic" not in failed_response.text.lower()
+
+        failed_database = await _read_setup_data(setup_session_factory)
+        assert failed_database["settings"] == before["settings"]
+        assert failed_database["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_PENDING
+        assert _business_record_counts(failed_database) == _business_record_counts(before) == {"users": 0, "channels": 0, "prompts": 0, "profiles": 0}
+
+        valid_model_id = "Provider/Model_2.5:free"
+        payload["channel"]["model_ids"] = [{**model, "model_id": valid_model_id}]
+        retry_response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload, bootstrap=False, cookies=cookies)
+        _assert_standard_response(retry_response, 200)
+
+        database = await _read_setup_data(setup_session_factory)
+        assert database["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_COMPLETED
+        assert _business_record_counts(database) == {"users": 1, "channels": 1, "prompts": 1, "profiles": 1}
+        assert len(database["channels"][0].model_ids) == 1
+        assert database["channels"][0].model_ids[0]["model_id"] == valid_model_id
+    finally:
+        reset_current_locale(locale_token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locale", ["zh", "en"])
 @pytest.mark.parametrize(
-    ("model_style", "context_window_k", "max_tokens", "include_max_tokens", "model_index", "expected_max_tokens"),
+    ("model_style", "context_window_k", "max_tokens", "include_max_tokens", "model_index"),
     [
-        pytest.param("flat", 1, 20480, True, 0, 20480, id="flat-context1-max20480"),
-        pytest.param("flat", 1, 744, True, 0, 744, id="flat-context1-max744"),
-        pytest.param("flat", 1, 745, True, 0, 745, id="flat-context1-max745"),
-        pytest.param("flat", 1, None, False, 0, 20480, id="flat-context1-max-omitted"),
-        pytest.param("flat", 1, None, True, 0, 20480, id="flat-context1-max-none"),
-        pytest.param("list", 12, 20480, True, 1, 20480, id="list-context12-second-max20480"),
+        pytest.param("flat", 1, 20480, True, 0, id="flat-context1-max20480"),
+        pytest.param("flat", 1, 744, True, 0, id="flat-context1-max744"),
+        pytest.param("flat", 1, 745, True, 0, id="flat-context1-max745"),
+        pytest.param("list", 12, 20480, True, 1, id="list-context12-second-max20480"),
     ],
 )
 async def test_setup_complete_rejects_model_token_budget_without_writes(
@@ -232,7 +424,6 @@ async def test_setup_complete_rejects_model_token_budget_without_writes(
     max_tokens: int | None,
     include_max_tokens: bool,
     model_index: int,
-    expected_max_tokens: int,
 ) -> None:
     locale_token = set_current_locale(locale)
     try:
@@ -280,13 +471,12 @@ async def test_setup_complete_rejects_model_token_budget_without_writes(
         assert body["data"] is None
         expected_reason = t(
             ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-            max_tokens=expected_max_tokens,
-            safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
-            context_window_k=context_window_k,
-            context_window_tokens=context_window_k * CONTEXT_WINDOW_TOKENS_PER_K,
+            max_tokens_limit=context_window_k * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
         )
         assert f"channel.model_ids.{model_index}" in body["message"]
         assert expected_reason in body["message"]
+        assert str(context_window_k * CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS) in body["message"]
+        assert "{" not in body["message"] and "}" not in body["message"]
         response_text = response.text.lower()
         assert TEST_PASSWORD not in response.text
         assert "setup-budget-api-key" not in response.text
@@ -299,6 +489,137 @@ async def test_setup_complete_rejects_model_token_budget_without_writes(
         assert after["settings"] == before["settings"]
         assert after["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_PENDING
         assert _business_record_counts(after) == _business_record_counts(before)
+    finally:
+        reset_current_locale(locale_token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [{}, {"max_tokens": 0}, {"max_tokens": 1}])
+async def test_setup_complete_accepts_unlimited_model_tokens_with_small_context(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    case: dict[str, Any],
+) -> None:
+    payload = _setup_payload()
+    payload["channel"].update({"context_window_k": 1, **case})
+
+    response = await _request(setup_app, "POST", "/api/v1/setup/complete", json=payload)
+    _assert_standard_response(response, 200)
+
+    database = await _read_setup_data(setup_session_factory)
+    assert database["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_COMPLETED
+    assert _business_record_counts(database) == {"users": 1, "channels": 1, "prompts": 1, "profiles": 1}
+    model = database["channels"][0].model_ids[0]
+    assert model["context_window_k"] == 1
+    assert model.get("max_tokens") == case.get("max_tokens", 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locale", ["zh", "en"])
+@pytest.mark.parametrize(
+    ("invalid_max_tokens", "expected_reason"),
+    [
+        pytest.param(
+            None,
+            {"zh": "必须是整数", "en": "Must be an integer"},
+            id="null",
+        ),
+        pytest.param(
+            -1,
+            {"zh": "必须大于或等于 0", "en": "Must be greater than or equal to 0"},
+            id="negative",
+        ),
+        pytest.param(
+            "",
+            {"zh": "必须是整数", "en": "Must be an integer"},
+            id="empty-string",
+        ),
+        pytest.param(
+            "1",
+            {"zh": "必须是整数", "en": "Must be an integer"},
+            id="numeric-string",
+        ),
+        pytest.param(
+            True,
+            {"zh": "必须是整数", "en": "Must be an integer"},
+            id="boolean",
+        ),
+        pytest.param(
+            0.0,
+            {"zh": "必须是整数", "en": "Must be an integer"},
+            id="float",
+        ),
+    ],
+)
+async def test_setup_rejects_invalid_model_max_tokens_and_retries_with_same_cookie(
+    setup_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    locale: str,
+    invalid_max_tokens: object,
+    expected_reason: dict[str, str],
+) -> None:
+    async def _reject_unexpected_chat_request(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Invalid max_tokens must be rejected before calling the model")
+
+    monkeypatch.setattr(setup_api, "test_channel_chat", _reject_unexpected_chat_request)
+    locale_token = set_current_locale(locale)
+    try:
+        sensitive_password = "setup-invalid-max-token-password"
+        sensitive_api_key = "setup-invalid-max-token-api-key"
+        payload = _setup_payload(password=sensitive_password, api_key=sensitive_api_key)
+        payload["channel"]["max_tokens"] = invalid_max_tokens
+        chat_test_payload = {
+            "prompt": "ping",
+            "api_key": sensitive_api_key,
+            "max_tokens": invalid_max_tokens,
+        }
+        expected_label = {"zh": "最大输出 Token 数", "en": "Maximum output tokens"}[locale]
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=setup_app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            status_response = await client.get("/api/v1/setup/status")
+            _assert_standard_response(status_response, 200)
+            setup_token = _setup_cookie_value(status_response)
+            assert client.cookies.get(SETUP_SESSION_COOKIE_NAME) == setup_token
+            before = await _read_setup_data(setup_session_factory)
+
+            chat_test_response = await client.post("/api/v1/setup/test-chat", json=chat_test_payload)
+            complete_response = await client.post("/api/v1/setup/complete", json=payload)
+
+            for response in (chat_test_response, complete_response):
+                body = _assert_standard_response(response, 422)
+                assert body["data"] is None
+                assert expected_label in body["message"]
+                assert expected_reason[locale] in body["message"]
+                response_text = response.text.lower()
+                assert "input should" not in response_text
+                assert "pydantic" not in response_text
+                assert "value_error" not in response_text
+                assert "value error" not in response_text
+                assert sensitive_password not in response.text
+                assert sensitive_api_key not in response.text
+
+            failed_database = await _read_setup_data(setup_session_factory)
+            assert failed_database["settings"] == before["settings"]
+            assert failed_database["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_PENDING
+            assert _business_record_counts(failed_database) == {
+                "users": 0,
+                "channels": 0,
+                "prompts": 0,
+                "profiles": 0,
+            }
+
+            payload["channel"]["max_tokens"] = 0
+            retry_response = await client.post("/api/v1/setup/complete", json=payload)
+            _assert_standard_response(retry_response, 200)
+
+        database = await _read_setup_data(setup_session_factory)
+        assert database["settings"][SETUP_STATUS_KEY] == SETUP_STATUS_COMPLETED
+        assert _business_record_counts(database) == {"users": 1, "channels": 1, "prompts": 1, "profiles": 1}
+        assert database["channels"][0].model_ids[0]["max_tokens"] == 0
     finally:
         reset_current_locale(locale_token)
 
@@ -357,13 +678,12 @@ async def test_setup_complete_can_retry_invalid_model_token_budget_with_same_coo
             assert failed_body["data"] is None
             expected_reason = t(
                 ERR_CHANNEL_MODEL_MAX_TOKENS_EXCEEDS_CONTEXT_WINDOW,
-                max_tokens=744,
-                safety_margin_tokens=CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
-                context_window_k=1,
-                context_window_tokens=CONTEXT_WINDOW_TOKENS_PER_K,
+                max_tokens_limit=CONTEXT_WINDOW_TOKENS_PER_K - CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
             )
             assert f"channel.model_ids.{model_index}" in failed_body["message"]
             assert expected_reason in failed_body["message"]
+            assert "744" in failed_body["message"]
+            assert "{" not in failed_body["message"] and "}" not in failed_body["message"]
             failed_response_text = failed_response.text.lower()
             assert TEST_PASSWORD not in failed_response.text
             assert "setup-retry-api-key" not in failed_response.text

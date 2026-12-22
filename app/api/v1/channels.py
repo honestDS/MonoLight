@@ -22,6 +22,7 @@ from app.core.channel.model_protection import (
     prepare_channel_model_update,
 )
 from app.core.constants import (
+    DEFAULT_CHAT_MAX_TOKENS,
     ERR_CHANNEL_CHAT_TEST_EMPTY_RESPONSE,
     ERR_CHANNEL_CHAT_TEST_NO_MODEL_ID,
     ERR_CHANNEL_CHAT_TEST_PROMPT_REQUIRED,
@@ -74,6 +75,7 @@ from app.models.channel import (
     ChannelCreate,
     ChannelListResponse,
     ChannelModelAdvancedSettings,
+    ChannelModelId,
     ChannelModelIdsNormalizationError,
     ChannelResponse,
     ChannelUpdate,
@@ -132,11 +134,11 @@ class ChannelChatTestRequest(ChannelAPIKeyRequest):
     prompt: str
     protocol: ModelProtocol | None = None
     base_url: str | None = None
-    model_id: str | None = None
+    model_id: ChannelModelId | None = None
     temperature: float | None = PydanticField(None, ge=0, le=2.0)
     top_p: float | None = PydanticField(None, ge=0, le=1.0)
     reasoning_effort: str | None = PydanticField(None, min_length=1, max_length=64)
-    max_tokens: int | None = PydanticField(None, ge=0)
+    max_tokens: int = PydanticField(DEFAULT_CHAT_MAX_TOKENS, ge=0, strict=True)
     timeout: float = PydanticField(60.0, gt=0, le=600)
     advanced_settings: ChannelModelAdvancedSettings = PydanticField(default_factory=ChannelModelAdvancedSettings)
     test_mode: ChannelChatTestMode = ChannelChatTestMode.NON_STREAM
@@ -153,7 +155,7 @@ class ChannelChatTestRequest(ChannelAPIKeyRequest):
 class ChannelImageGenerationTestRequest(ChannelAPIKeyRequest):
     protocol: ModelProtocol | None = None
     base_url: str | None = None
-    model_id: str | None = None
+    model_id: ChannelModelId | None = None
     size: ImageGenerationSize = ImageGenerationSize.SIZE_1024X1024
     quality: ImageGenerationQuality | None = ImageGenerationQuality.AUTO
     timeout: float = PydanticField(60.0, gt=0, le=600)
@@ -170,6 +172,11 @@ def _clean_channel_model_ids_for_usage(model_ids: list[dict] | None) -> list[dic
     normalized_model_ids = []
     for item in model_ids or []:
         normalized_item = copy.deepcopy(item)
+        model_id = normalized_item.get("model_id")
+        if isinstance(model_id, str):
+            normalized_item["model_id"] = model_id.strip()
+        if str(normalized_item.get("usage")) == ModelUsage.CHAT.value:
+            normalized_item.setdefault("max_tokens", DEFAULT_CHAT_MAX_TOKENS)
         if str(normalized_item.get("usage")) != ModelUsage.IMAGE_GENERATION.value:
             normalized_item.pop("size", None)
             normalized_item.pop("quality", None)

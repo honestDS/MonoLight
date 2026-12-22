@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from math import isfinite
 from types import MappingProxyType
@@ -93,15 +93,16 @@ class _PtyOutputBlock:
 class BoundedPtyOutputBuffer:
     """Retain the newest bytes of a monotonically growing PTY output stream."""
 
-    __slots__ = ("_blocks", "_capacity_bytes", "_next_offset", "_next_sequence")
+    __slots__ = ("_blocks", "_capacity_bytes", "_next_offset", "_next_sequence", "_on_output")
 
-    def __init__(self, capacity_bytes: int) -> None:
+    def __init__(self, capacity_bytes: int, *, on_output: Callable[[], None] | None = None) -> None:
         if not _is_valid_int(capacity_bytes, minimum=1):
             raise ValueError(t(ERR_TERMINAL_PTY_CONFIG_INVALID, field="capacity_bytes"))
         self._capacity_bytes = capacity_bytes
         self._blocks: deque[_PtyOutputBlock] = deque()
         self._next_offset = 0
         self._next_sequence = 1
+        self._on_output = on_output
 
     @property
     def retained_bytes(self) -> int:
@@ -142,6 +143,8 @@ class BoundedPtyOutputBuffer:
         self._next_offset += len(data_copy)
         self._next_sequence += 1
         self._discard_excess_bytes()
+        if self._on_output is not None:
+            self._on_output()
 
     def read(self, offset: int, max_bytes: int, eof: bool = False) -> PtyOutputRead:
         """Read at most ``max_bytes`` beginning at an absolute offset."""
@@ -222,7 +225,16 @@ class PtyDriver(ABC):
 
     def __init__(self, config: PtyProcessConfig) -> None:
         self.config = config
-        self._output_buffer = BoundedPtyOutputBuffer(config.output_capacity_bytes)
+        self._output_callback: Callable[[], None] | None = None
+        self._output_buffer = BoundedPtyOutputBuffer(config.output_capacity_bytes, on_output=self._notify_output)
+
+    def set_output_callback(self, callback: Callable[[], None] | None) -> None:
+        """Set or clear the callback invoked after PTY output is appended."""
+        self._output_callback = callback
+
+    def _notify_output(self) -> None:
+        if self._output_callback is not None:
+            self._output_callback()
 
     @abstractmethod
     async def start(self) -> None:

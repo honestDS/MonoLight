@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import time
 from pathlib import Path
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.constants import ERR_TERMINAL_PTY_DIMENSIONS_INVALID, ERR_TERMINAL_PTY_INPUT_INVALID, ERR_TOOL_NOT_ENABLED
+from app.core.constants import ERR_TERMINAL_PTY_DIMENSIONS_INVALID, ERR_TERMINAL_WRITE_INPUT_INVALID, ERR_TOOL_NOT_ENABLED
 from app.core.i18n import get_current_locale, set_current_locale, t
 from app.core.i18n.context import reset_current_locale
 from app.core.tools import (
@@ -374,13 +375,22 @@ def test_prevalidate_tool_round_rejects_terminal_tool_missing_required_arguments
     "arguments",
     [
         {"operation": "write", "terminal_session_id": "t" * 32},
+        {"operation": "write", "terminal_session_id": "t" * 32, "data": "input", "lines": ["input"]},
+        {"operation": "write", "terminal_session_id": "t" * 32, "data": None, "lines": ["input"]},
+        {"operation": "write", "terminal_session_id": "t" * 32, "lines": None, "data": "input"},
         {"operation": "write", "terminal_session_id": "t" * 32, "data": ""},
+        {"operation": "write", "terminal_session_id": "t" * 32, "lines": []},
+        {"operation": "write", "terminal_session_id": "t" * 32, "lines": "input"},
+        {"operation": "write", "terminal_session_id": "t" * 32, "lines": ["first", 2]},
+        {"operation": "write", "terminal_session_id": "t" * 32, "lines": ["first\r\nsecond"]},
         {"operation": "write", "terminal_session_id": "t" * 32, "data": 123},
+        {"operation": "write", "terminal_session_id": "t" * 32, "data": "x" * 65_537},
     ],
 )
 def test_prevalidate_tool_round_rejects_terminal_write_without_valid_data(arguments):
     cfg = ProfileConfig.model_validate({"tool": {"enabled_tools": ["execute_shell"]}})
     tool_call = SimpleNamespace(id="terminal-write-invalid", name="terminal_tool", arguments=arguments)
+    original_arguments = copy.deepcopy(tool_call.arguments)
 
     errors = process_single_tool_module.prevalidate_tool_round(
         [tool_call],
@@ -391,6 +401,36 @@ def test_prevalidate_tool_round_rejects_terminal_write_without_valid_data(argume
     payload = json.loads(errors[tool_call.id])
     assert payload["status"] == "failed"
     assert payload["tool_name"] == "terminal_tool"
+    assert t(ERR_TERMINAL_WRITE_INPUT_INVALID) in payload["error"]
+    assert tool_call.arguments == original_arguments
+
+
+@pytest.mark.parametrize(
+    "write_arguments",
+    [
+        {"lines": ["你好", "", "世界"]},
+        {"data": "\x03\x1b[A\r\n"},
+    ],
+)
+def test_prevalidate_tool_round_accepts_valid_terminal_write_input(write_arguments):
+    cfg = ProfileConfig.model_validate({"tool": {"enabled_tools": ["execute_shell"]}})
+    tool_call = SimpleNamespace(
+        id="terminal-write-valid",
+        name="terminal_tool",
+        arguments={
+            "operation": "write",
+            "terminal_session_id": "t" * 32,
+            **write_arguments,
+        },
+    )
+
+    errors = process_single_tool_module.prevalidate_tool_round(
+        [tool_call],
+        cfg,
+        tool_schemas=SHELL_COMPANION_TOOL_SCHEMAS,
+    )
+
+    assert errors == {}
 
 
 @pytest.mark.parametrize(
@@ -422,8 +462,8 @@ def test_prevalidate_tool_round_rejects_terminal_resize_without_valid_dimensions
 @pytest.mark.parametrize(
     ("locale", "operation", "error_key", "error_params"),
     [
-        ("zh", "write", ERR_TERMINAL_PTY_INPUT_INVALID, {"field": "data"}),
-        ("en", "write", ERR_TERMINAL_PTY_INPUT_INVALID, {"field": "data"}),
+        ("zh", "write", ERR_TERMINAL_WRITE_INPUT_INVALID, {}),
+        ("en", "write", ERR_TERMINAL_WRITE_INPUT_INVALID, {}),
         ("zh", "resize", ERR_TERMINAL_PTY_DIMENSIONS_INVALID, {}),
         ("en", "resize", ERR_TERMINAL_PTY_DIMENSIONS_INVALID, {}),
     ],

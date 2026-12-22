@@ -203,6 +203,7 @@ async def test_cleanup_terminal_items_respects_retention_capacity_and_cleans_orp
     }
 
 
+@pytest.mark.parametrize("release_only", [False, True])
 @pytest.mark.parametrize(
     ("scenario", "retain_candidate"),
     [
@@ -222,6 +223,7 @@ async def test_cleanup_terminal_items_preserves_recoverable_completed_replies(
     subagent_database,
     scenario,
     retain_candidate,
+    release_only,
 ):
     crud = CRUDSessionReplyWorkItem()
     audit_record_id = None
@@ -430,8 +432,41 @@ async def test_cleanup_terminal_items_preserves_recoverable_completed_replies(
 
         await db.commit()
 
+        expected_work_ids = set()
+        if retain_candidate:
+            expected_work_ids.add(candidate_id)
+
+        if release_only:
+
+            async def _row_dumps(model):
+                rows = await db.execute(select(model).order_by(model.id).execution_options(populate_existing=True))
+                return [row.model_dump() for row in rows.scalars().all()]
+
+            preserved_rows = {
+                model: await _row_dumps(model)
+                for model in (
+                    SessionReplyWorkItem,
+                    Message,
+                    SessionReplyStreamEvent,
+                    AuditRecord,
+                    BackgroundTask,
+                    SessionReplyCheckpointMessage,
+                )
+            }
+            released_count = await crud.release_completed_checkpoints(db)
+            await db.commit()
+
+            assert released_count == len(checkpoint_payloads) - len(expected_work_ids)
+            assert {row.work_id for row in (await db.execute(select(SessionReplyWorkCheckpoint))).scalars().all()} == expected_work_ids
+            assert {(row.work_id, row.message_id) for row in (await db.execute(select(SessionReplyCheckpointMessageReference))).scalars().all()} == {(work_id, checkpoint_message_ids[work_id]) for work_id in expected_work_ids}
+            assert {model: await _row_dumps(model) for model in preserved_rows} == preserved_rows
+            assert {row.id for row in (await db.execute(select(SessionReplyCheckpointMessage))).scalars().all()} == set(checkpoint_message_ids.values())
+            expected_checkpoints = {work_id: checkpoint_payloads[work_id] for work_id in expected_work_ids}
+            for work_id in checkpoint_payloads:
+                assert await crud.get_checkpoint(db, work_id) == expected_checkpoints.get(work_id)
+            return
+
         result = await crud.cleanup_terminal_items(db, retention_limit=0)
-        expected_work_ids = {candidate_id} if retain_candidate else set()
         if control is not None:
             assert control.id is not None
         deleted_count = len(checkpoint_payloads) - len(expected_work_ids)

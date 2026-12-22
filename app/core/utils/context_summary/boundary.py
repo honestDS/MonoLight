@@ -64,11 +64,12 @@ async def resolve_context_summary_boundary(
     expected_summary_message_id: int | None,
     trigger_mode: ContextSummaryTriggerMode,
     fixed_upper_message_id: int,
+    allow_existing_summary: bool = False,
     page_size: int = 200,
 ) -> ContextSummaryBoundary:
     if fixed_upper_message_id <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="fixed_upper_message_id"))
-    if expected_summary_message_id is not None and fixed_upper_message_id <= expected_summary_message_id:
+    if not allow_existing_summary and expected_summary_message_id is not None and fixed_upper_message_id <= expected_summary_message_id:
         raise ValueError(t(ERR_CONTEXT_SUMMARY_UPPER_NOT_NEWER))
 
     fixed_upper = await _get_fixed_upper_message(
@@ -90,6 +91,15 @@ async def resolve_context_summary_boundary(
         scan_before_id = fixed_upper_message_id + 1
     else:
         raise ValueError(t(ERR_CONTEXT_SUMMARY_TRIGGER_MODE_UNSUPPORTED, trigger_mode=trigger_mode))
+
+    if allow_existing_summary and expected_summary_message_id is not None and fixed_upper_message_id <= expected_summary_message_id:
+        return ContextSummaryBoundary(
+            trigger_mode=trigger_mode,
+            fixed_upper_message_id=fixed_upper_message_id,
+            target_message_id=expected_summary_message_id,
+            covered_user_message_id=None,
+            covered_user_message_content=None,
+        )
 
     page_after_id = expected_summary_message_id
     state = StoredToolCallState(session_id, uid)
@@ -147,8 +157,12 @@ async def resolve_context_summary_boundary(
                 late_cancelled_tool_results.append(accepted)
 
     target_message_id = None
-    if not state.pending:
-        target_message_id = last_scanned_message_id if trigger_mode == ContextSummaryTriggerMode.USER_MESSAGE else fixed_upper_message_id
+    if not state.pending and trigger_mode == ContextSummaryTriggerMode.USER_MESSAGE and last_scanned_message_id is not None:
+        target_message_id = last_scanned_message_id
+    if not state.pending and trigger_mode == ContextSummaryTriggerMode.USER_MESSAGE and last_scanned_message_id is None and allow_existing_summary and expected_summary_message_id is not None:
+        target_message_id = expected_summary_message_id
+    if not state.pending and trigger_mode == ContextSummaryTriggerMode.TOOL_RESULT:
+        target_message_id = fixed_upper_message_id
 
     return ContextSummaryBoundary(
         trigger_mode=trigger_mode,

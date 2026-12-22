@@ -5,7 +5,6 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from urllib.parse import quote
 
-import anyio
 import httpx
 import pytest
 import pytest_asyncio
@@ -496,17 +495,21 @@ async def test_sent_download_reports_unavailable_if_source_is_removed_after_stat
 
     auth_state: dict[str, str | bool] = {"uid": "user-1", "username": "user_one", "is_superuser": False}
     app = _build_app(db_session, auth_state)
-    original_open_file = anyio.open_file
+    original_set_stat_headers = files_module._SentFileResponse.set_stat_headers
     removed = False
 
-    async def remove_source_before_open(path, mode="r", *args, **kwargs):
+    def _remove_source_after_stat(
+        response: files_module._SentFileResponse,
+        stat_result: os.stat_result,
+    ) -> None:
         nonlocal removed
-        if not removed and Path(path) == source_path and mode == "rb":
-            source_path.unlink()
-            removed = True
-        return await original_open_file(path, mode, *args, **kwargs)
+        original_set_stat_headers(response, stat_result)
+        if removed:
+            return
+        source_path.unlink()
+        removed = True
 
-    monkeypatch.setattr(anyio, "open_file", remove_source_before_open)
+    monkeypatch.setattr(files_module._SentFileResponse, "set_stat_headers", _remove_source_after_stat)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -519,6 +522,98 @@ async def test_sent_download_reports_unavailable_if_source_is_removed_after_stat
     assert response.status_code == 404
     assert payload["message"] == t(ERR_FILE_NOT_FOUND)
     assert payload["data"]["reason"] == "file_unavailable"
+
+
+@pytest.mark.parametrize("source_error_type", [FileNotFoundError, NotADirectoryError])
+@pytest.mark.parametrize("source_attribute", ["__cause__", "__context__"])
+@pytest.mark.parametrize("body_started", [False, True])
+@pytest.mark.asyncio
+async def test_sent_download_converts_wrapped_missing_file_only_before_response(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_error_type: type[FileNotFoundError] | type[NotADirectoryError],
+    source_attribute: str,
+    body_started: bool,
+) -> None:
+    source_path = tmp_path / "wrapped-missing-source.txt"
+    source_path.write_bytes(b"source content")
+    token = send_file_to_user_module._encode_token({"path": str(source_path), "uid": "user-1", "id": "wrapped-missing-source-id"})
+    simulated_error = RuntimeError("simulated file open failure")
+    setattr(simulated_error, source_attribute, source_error_type("source unavailable"))
+
+    auth_state: dict[str, str | bool] = {"uid": "user-1", "username": "user_one", "is_superuser": False}
+    app = _build_app(db_session, auth_state)
+
+    async def _raise_file_response_error(response, scope, receive, send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": response.raw_headers})
+        if body_started:
+            await send({"type": "http.response.body", "body": b"part", "more_body": True})
+        raise simulated_error
+
+    monkeypatch.setattr(files_module.FileResponse, "__call__", _raise_file_response_error)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        if body_started:
+            with pytest.raises(RuntimeError) as exc_info:
+                await client.get("/api/v1/download-sent", params={"token": token})
+            assert exc_info.value is simulated_error
+            return
+
+        response = await client.get("/api/v1/download-sent", params={"token": token})
+
+    payload = response.json()
+    assert response.status_code == 404
+    assert payload["message"] == t(ERR_FILE_NOT_FOUND)
+    assert payload["data"]["reason"] == "file_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("cause_type", "context_type"),
+    [
+        (None, None),
+        (ValueError, None),
+        (None, ValueError),
+        (PermissionError, None),
+        (ValueError, FileNotFoundError),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sent_download_preserves_unrelated_runtime_errors(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cause_type: type[BaseException] | None,
+    context_type: type[BaseException] | None,
+) -> None:
+    source_path = tmp_path / "unrelated-runtime-error.txt"
+    source_path.write_bytes(b"source content")
+    token = send_file_to_user_module._encode_token({"path": str(source_path), "uid": "user-1", "id": "unrelated-runtime-error-id"})
+    simulated_error = RuntimeError("unexpected download failure")
+    if cause_type is not None:
+        simulated_error.__cause__ = cause_type("unexpected cause")
+    if context_type is not None:
+        simulated_error.__context__ = context_type("unexpected context")
+
+    auth_state: dict[str, str | bool] = {"uid": "user-1", "username": "user_one", "is_superuser": False}
+    app = _build_app(db_session, auth_state)
+
+    async def _raise_file_response_error(response, scope, receive, send) -> None:
+        raise simulated_error
+
+    monkeypatch.setattr(files_module.FileResponse, "__call__", _raise_file_response_error)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        with pytest.raises(RuntimeError) as exc_info:
+            await client.get("/api/v1/download-sent", params={"token": token})
+
+    assert exc_info.value is simulated_error
 
 
 @pytest.mark.asyncio

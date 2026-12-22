@@ -285,10 +285,12 @@ async def test_empty_snapshot_is_submittable_without_auto_organize_and_freezes_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("max_tokens", [0, 20000])
 async def test_snapshot_filters_ready_records_sorts_and_isolates_uid(
     db_session: AsyncSession,
+    max_tokens: int,
 ) -> None:
-    _, store = await _create_ready_setup(db_session, uid="snapshot-user")
+    _, store = await _create_ready_setup(db_session, uid="snapshot-user", max_tokens=max_tokens)
     valid_first = await _create_record(
         db_session,
         uid=store.uid,
@@ -379,6 +381,11 @@ async def test_snapshot_filters_ready_records_sorts_and_isolates_uid(
             "pinned": False,
         },
     ]
+    request = build_organization_execution_request(submission.job.payload)
+    assert request.organization_model.max_tokens == max_tokens
+    assert request.snapshot.count == 2
+    assert request.budget.max_output_tokens == 512
+    assert request.budget.exceeds_hard_window is False
 
 
 @pytest.mark.asyncio

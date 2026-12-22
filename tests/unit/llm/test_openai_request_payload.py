@@ -113,8 +113,9 @@ async def test_responses_generate_passes_normalized_http_proxy_kwargs(monkeypatc
     assert post_kwargs["headers"]["accept-language"] == "en-US"
 
 
+@pytest.mark.parametrize("max_tokens", (None, 40960))
 @pytest.mark.asyncio
-async def test_chat_completions_generate_passes_reasoning_effort(monkeypatch) -> None:
+async def test_chat_completions_generate_passes_reasoning_effort(monkeypatch, max_tokens) -> None:
     response = _FakeAiohttpResponse(
         text=json.dumps(
             {
@@ -133,8 +134,11 @@ async def test_chat_completions_generate_passes_reasoning_effort(monkeypatch) ->
 
     monkeypatch.setattr(openai_base_module.aiohttp, "ClientSession", fake_client_session)
 
+    model_entry: dict[str, Any] = {"reasoning_effort": "high"}
+    if max_tokens is not None:
+        model_entry["max_tokens"] = max_tokens
     generation_params = build_session_title_generation_params(
-        model_entry={"reasoning_effort": "high"},
+        model_entry=model_entry,
         protocol="openai",
     )
     await LLMClient.generate(
@@ -149,8 +153,10 @@ async def test_chat_completions_generate_passes_reasoning_effort(monkeypatch) ->
     assert payload["reasoning_effort"] == "high"
     assert "temperature" not in payload
     assert "top_p" not in payload
-    assert payload["max_tokens"] == generation_params["max_tokens"]
-    assert payload["max_tokens"] > 0
+    if max_tokens is None:
+        assert "max_tokens" not in payload
+        return
+    assert payload["max_tokens"] == max_tokens
 
 
 @pytest.mark.asyncio
@@ -461,10 +467,10 @@ async def test_memory_recall_precheck_stream_does_not_backfill_sampling_params(m
     assert "top_p" not in payload
     if protocol == "openai":
         assert payload["reasoning_effort"] == "high"
-        assert payload["max_tokens"] == generation_params["max_tokens"] > 0
+        assert "max_tokens" not in payload
     else:
         assert payload["reasoning"] == {"effort": "high", "summary": "auto"}
-        assert payload["max_output_tokens"] == generation_params["max_tokens"] > 0
+        assert "max_output_tokens" not in payload
 
 
 @pytest.mark.asyncio

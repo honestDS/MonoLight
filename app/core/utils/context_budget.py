@@ -56,10 +56,11 @@ def calculate_context_input_capacity_tokens(
 def calculate_context_summary_trigger_tokens(
     *,
     context_window_k: int,
-    max_tokens: int,
     threshold_percent: int,
+    max_tokens: int = 0,
     safety_margin_tokens: int = CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
 ) -> int:
+    """Calculate the summary threshold with a safety margin and any explicit output reserve."""
     if not 1 <= threshold_percent <= 100:
         raise ValueError(
             t(
@@ -154,7 +155,6 @@ def measure_context_request_usage(
         required_input_tokens=required_input_tokens,
         summary_trigger_tokens=calculate_context_summary_trigger_tokens(
             context_window_k=context_window_k,
-            max_tokens=max_tokens,
             threshold_percent=threshold_percent,
             safety_margin_tokens=safety_margin_tokens,
         ),

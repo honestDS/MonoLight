@@ -329,6 +329,62 @@ test('tool call placeholder saves and reloads independently from custom headers'
   )
 })
 
+test('max tokens normalize missing values to zero and preserve explicit values', async t => {
+  const cases = [
+    { name: 'missing', hasValue: false, value: undefined, expected: 0 },
+    { name: 'null', hasValue: true, value: null, expected: 0 },
+    { name: 'undefined', hasValue: true, value: undefined, expected: 0 },
+    { name: 'zero', hasValue: true, value: 0, expected: 0 },
+    { name: 'positive', hasValue: true, value: 1024, expected: 1024 },
+  ]
+
+  const stableChatParameters = model => {
+    const { max_tokens, size, quality, ...otherParameters } = model
+    return otherParameters
+  }
+
+  for (const testCase of cases) {
+    const channel = createEditChannel()
+    const sourceModel = channel.model_ids[0]
+    delete sourceModel.max_tokens
+    if (testCase.hasValue) sourceModel.max_tokens = testCase.value
+    const originalChannel = structuredClone(channel)
+
+    const harness = await createTrackedHarness(t, { channel })
+    const loadedModel = harness.module.form.model_ids[0]
+    assert.equal(loadedModel.max_tokens, testCase.expected, `${testCase.name}: loaded value`)
+
+    await harness.module.submitForm()
+
+    assert.equal(harness.updates.length, 1, `${testCase.name}: update count`)
+    const savedModels = harness.updates[0].payload.model_ids
+    const savedModel = savedModels[0]
+    assert.equal(savedModel.max_tokens, testCase.expected, `${testCase.name}: saved value`)
+    assert.deepEqual(
+      stableChatParameters(toHost(savedModel)),
+      stableChatParameters(toHost(loadedModel)),
+      `${testCase.name}: submit preserves other model parameters`,
+    )
+    assert.deepEqual(toHost(channel), toHost(originalChannel), `${testCase.name}: source channel is unchanged`)
+    assert.equal(
+      Object.hasOwn(channel.model_ids[0], 'max_tokens'),
+      testCase.hasValue,
+      `${testCase.name}: source max_tokens presence is unchanged`,
+    )
+
+    const reloaded = await createTrackedHarness(t, {
+      channel: { ...channel, model_ids: savedModels },
+    })
+    const reloadedModel = reloaded.module.form.model_ids[0]
+    assert.equal(reloadedModel.max_tokens, testCase.expected, `${testCase.name}: reloaded value`)
+    assert.deepEqual(
+      stableChatParameters(toHost(reloadedModel)),
+      stableChatParameters(toHost(savedModel)),
+      `${testCase.name}: reload preserves other model parameters`,
+    )
+  }
+})
+
 const impactCases = [
   { field: 'synced_memory_organization_settings', messageKey: 'memory_organization_synced' },
   { field: 'retained_memory_organization_settings', messageKey: 'memory_organization_retained' },

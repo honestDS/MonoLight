@@ -15,6 +15,7 @@ from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.session import session_crud
 from app.core.exceptions import ParameterException, ResourceNotFoundException
 from app.core.i18n import get_current_locale, t
+from app.core.utils.time import to_timestamp
 from app.models.agent_work import AgentWorkReportTarget, AgentWorkSpec
 from app.models.message import (
     InternalMessage,
@@ -237,7 +238,7 @@ class SessionReplyEnqueue:
                 content=decode_message_content(message_row.content, message_row.content_format),
                 attachments=message_row.attachments,
                 guidance_prompt=message_row.guidance_prompt,
-                created_at=message_row.created_at.timestamp(),
+                created_at=to_timestamp(message_row.created_at),
             ),
             work,
         )

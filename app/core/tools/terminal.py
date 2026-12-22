@@ -14,12 +14,14 @@ from app.core.constants import (
     TERMINAL_READ_MAX_BYTES,
     TERMINAL_TOOL_NAME,
     TERMINAL_TOOL_OPERATIONS,
+    TERMINAL_WRITE_MAX_CHARS,
 )
 from app.core.crud.session.external_work import external_work_crud
 from app.core.crud.session.terminal_watch import terminal_watch_reply_crud
 from app.core.crud.task.background import background_task_crud
 from app.core.exceptions import ParameterException, ResourceNotFoundException
 from app.core.i18n import t
+from app.core.terminal.input import normalize_terminal_write_input
 from app.core.terminal.manager import terminal_session_manager
 from app.core.terminal.schemas import (
     TerminalAction,
@@ -37,7 +39,7 @@ from app.core.terminal.schemas import (
 from app.providers.database import AsyncSessionLocal
 
 from .base import BaseExecutor
-from .terminal_watch import TERMINAL_WATCH_TOOL_SCHEMA, ensure_terminal_auto_watch
+from .terminal_watch import TERMINAL_WATCH_TOOL_SCHEMA
 
 _TERMINAL_SESSION_ID_SCHEMA = {
     "type": "string",
@@ -61,17 +63,16 @@ TERMINAL_TOOL_SCHEMA = {
         "description": (
             "Perform actions on an interactive terminal session: read output/status, write input, resize, or close. "
             "Set operation to 'read', 'write', 'resize', or 'close'. "
-            "For 'read': read one page of retained merged output by absolute byte offset. "
-            "This does not paginate automatically; continue with next_offset, and next_offset < latest_offset means output remains unread. "
-            "eof only means the terminal has ended. When request_id is provided, write_request reports only the original WRITE submission/receipt status, "
-            "not CLI task completion. Set read_output=false to query database status and optional write_request without enqueueing a read command, waiting for the Worker, "
-            "or registering an automatic watch. Pagination is available only while the terminal is running; after the process ends, only bounded final output is delivered by this tool or an observation result, "
-            "and a reclaimed terminal cannot be read again. "
-            "For 'write': wait only for the PTY write and a successful receipt; do not wait for output, CLI processing, or task completion. "
-            "Use '\\n' to submit a line; the service handles platform-specific newline conversion. Read output separately with operation='read' from read_offset. "
-            "On the first submission, request_id may be omitted for automatic ID derivation. A timeout means the write result is unknown; "
-            "first query operation='read' with the original request_id and read_output=false. To retry the same operation, reuse that original request_id; "
-            "never use a new ID or automatically resubmit. "
+            "For 'read': read using the requested offset and max_bytes; use next_offset to paginate while next_offset < latest_offset. "
+            "With no new output, the tool automatically observes for changes. Use read_output=false to check status without output; "
+            "if the status has not changed, the call waits for an update. eof only means the program has exited. "
+            "For 'write': provide exactly one of data or lines. Use lines=['first','second'] for line-by-line input; each item is followed by Enter. "
+            "Use lines=[''] to send exactly one Enter. Use data for control characters or input without adding Enter; literal backslash-n stays literal. "
+            "Use actual newline characters only when intended; terminal line-ending handling remains platform-specific. "
+            f"The normalized input must be at most {TERMINAL_WRITE_MAX_CHARS:,} characters. "
+            "A successful receipt confirms only that input was sent, not that the CLI processed it; read separately with operation='read' from read_offset. "
+            "request_id may be omitted for the first submission. If the result is uncertain, first query with the original request_id "
+            "using operation='read' and read_output=false, then retry only with that same ID. "
             "For 'resize': resize terminal dimensions (columns and rows). "
             "For 'close': close the session, optionally forcing process termination, reclaim all resources, and return the final bounded output."
         ),
@@ -87,8 +88,17 @@ TERMINAL_TOOL_SCHEMA = {
                 "data": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 65_536,
-                    "description": "write only. Input data to send to the terminal PTY. Use '\\n' to submit a line.",
+                    "maxLength": TERMINAL_WRITE_MAX_CHARS,
+                    "description": "write only. Input without an added Enter or escape decoding; use lines to submit complete lines.",
+                },
+                "lines": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "string",
+                        "pattern": r"^(?![\s\S]*[\r\n])[\s\S]*$",
+                    },
+                    "description": "write only. Each string is one line and automatically followed by Enter; an empty string sends Enter once.",
                 },
                 "request_id": {
                     **_TERMINAL_REQUEST_ID_SCHEMA,
@@ -384,15 +394,6 @@ class TerminalToolExecutor(_TerminalExecutor):
         output_offset_before_write = write_result.get("output_offset_before_write")
         if not isinstance(output_offset_before_write, int) or isinstance(output_offset_before_write, bool) or output_offset_before_write < 0:
             output_offset_before_write = latest_snapshot.output_buffer.next_offset
-        await ensure_terminal_auto_watch(
-            self.db,
-            uid=self.uid,
-            session_id=session_id,
-            profile_id=getattr(self.profile, "id", None),
-            terminal_session_id=terminal_session_id,
-            after_offset=output_offset_before_write,
-            session_status=latest_snapshot.status,
-        )
         result = TerminalWriteResult(
             terminal_session_id=terminal_session_id,
             request_id=request_id,
@@ -434,7 +435,6 @@ class TerminalToolExecutor(_TerminalExecutor):
         operation: str,
         terminal_session_id: str,
         *,
-        data: str | None = None,
         offset: int = 0,
         max_bytes: int = TERMINAL_READ_MAX_BYTES,
         request_id: str | None = None,
@@ -452,15 +452,13 @@ class TerminalToolExecutor(_TerminalExecutor):
                 request_id=request_id,
                 read_output=read_output,
             )
-        elif operation == "write":
-            if data is None:
-                raise ParameterException(ERR_TOOL_MISSING_REQUIRED_ARGUMENTS, fields="data")
+        if operation == "write":
             return await self._execute_write(
                 terminal_session_id=terminal_session_id,
-                data=data,
+                data=normalize_terminal_write_input(kwargs),
                 request_id=request_id,
             )
-        elif operation == "resize":
+        if operation == "resize":
             missing_fields = [field for field, value in (("columns", columns), ("rows", rows)) if value is None]
             if missing_fields:
                 raise ParameterException(
@@ -472,13 +470,12 @@ class TerminalToolExecutor(_TerminalExecutor):
                 columns=columns,
                 rows=rows,
             )
-        elif operation == "close":
+        if operation == "close":
             return await self._execute_close(
                 terminal_session_id=terminal_session_id,
                 force=force,
             )
-        else:
-            raise ParameterException(ERR_TERMINAL_TOOL_OPERATION_INVALID, operation=operation)
+        raise ParameterException(ERR_TERMINAL_TOOL_OPERATION_INVALID, operation=operation)
 
 
 __all__ = [

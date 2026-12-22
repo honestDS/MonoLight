@@ -438,9 +438,9 @@ async def test_consumer_cleanup_removes_idle_subagent_data_and_respects_hourly_s
         expired_parent_row = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id == expired_parent.id))).scalars().one()
         assert expired_parent_row.status == SessionReplyWorkStatus.SUCCEEDED
         parent_checkpoint = await crud.get_checkpoint(db, expired_parent.id)
-        assert parent_checkpoint == {"messages": [shared_payload]}
-        shared_checkpoint_row = (await db.execute(select(SessionReplyCheckpointMessage).where(SessionReplyCheckpointMessage.id == shared_checkpoint_message_id))).scalars().one()
-        assert shared_checkpoint_row.payload == shared_payload
+        assert parent_checkpoint is None
+        shared_checkpoint_row = (await db.execute(select(SessionReplyCheckpointMessage).where(SessionReplyCheckpointMessage.id == shared_checkpoint_message_id))).scalars().one_or_none()
+        assert shared_checkpoint_row is None
         assert (await db.execute(select(Message.content).where(Message.id == public_message.id))).scalar_one() == "public message"
 
         recent_subagent_row = (await db.execute(select(Subagent).where(Subagent.id == recent_subagent.id))).scalars().one()

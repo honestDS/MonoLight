@@ -525,6 +525,14 @@ export function useChatSessionEvents({
           eventId
         )
       },
+      onResponseRetracted: (data, requestIdParam) => {
+        if (!isCurrentStreamEvent(data)) return
+        messageProcessor.processStreamResponseRetraction(
+          chatState.messages,
+          data,
+          resolveRequestId(requestIdParam, data)
+        )
+      },
       onToolStart: (toolCall, _thinkingId, responseId, requestIdParam, workId) => {
         if (
           !isCurrentSession()

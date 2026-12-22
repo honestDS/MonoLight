@@ -8,7 +8,10 @@ from pydantic import (
     model_validator,
 )
 
-from app.core.constants import ERR_CHANNEL_MODEL_IDS_DUPLICATED
+from app.core.constants import (
+    DEFAULT_CHAT_MAX_TOKENS,
+    ERR_CHANNEL_MODEL_IDS_DUPLICATED,
+)
 from app.core.i18n import t
 from app.core.utils.http_proxy import normalize_http_proxy
 from app.core.validation import (
@@ -18,6 +21,7 @@ from app.core.validation import (
 from app.models.channel import (
     MODEL_PROTOCOLS_BY_USAGE,
     ChannelModelAdvancedSettings,
+    ChannelModelId,
     ChannelModelItem,
     ModelProtocol,
     ModelUsage,
@@ -34,7 +38,7 @@ class SetupAdminInput(UserCreate):
 class SetupModelInput(BaseModel):
     """初始化聊天模型输入。"""
 
-    model_id: str = Field(..., min_length=1, max_length=255, description="聊天模型标识符")
+    model_id: ChannelModelId = Field(..., min_length=1, max_length=255, description="聊天模型标识符")
     protocol: Annotated[
         ModelProtocol,
         WithJsonSchema(
@@ -55,7 +59,7 @@ class SetupModelInput(BaseModel):
         default_factory=list,
         description="思考等级候选数据，非默认值",
     )
-    max_tokens: int | None = Field(None, ge=0, description="最大生成 Token 数")
+    max_tokens: int = Field(DEFAULT_CHAT_MAX_TOKENS, ge=0, strict=True, description="最大生成 Token 数")
     description: str | None = Field(None, description="模型描述")
     advanced_settings: ChannelModelAdvancedSettings = Field(
         default_factory=ChannelModelAdvancedSettings,
@@ -122,6 +126,7 @@ class SetupProfileInput(BaseModel):
     """初始化 Profile 输入。"""
 
     name: str = Field(..., min_length=1, max_length=100, description="Profile 名称")
+    reasoning_effort: ReasoningEffort | None = Field(None, description="默认配置使用的思考等级")
 
 
 class SetupCompleteRequest(BaseModel):

@@ -73,7 +73,7 @@ app/workers/
 ├── message_platform.py     # 消息平台与定时任务角色实现与独立调试入口（默认由 general 合并运行）
 ├── notification.py         # 支持本机或共享部署的 TCP 通知中心入口
 ├── session_reply.py        # 会话回复角色实现与独立调试入口（默认由 general 合并运行）
-├── terminal.py             # 交互终端 Worker
+├── terminal.py             # 独立常驻的通知接入与交互终端托管
 └── signals.py              # Worker 进程信号支持
 ```
 
@@ -442,6 +442,8 @@ app/core/session_reply_queue/
 ```text
 app/core/terminal/
 ├── __init__.py             # 终端能力导出
+├── input.py                # 终端原样输入与按行输入的校验、转换
+├── read_progress.py        # 任务级终端输出已读范围与读取进度规则
 ├── schemas.py              # 终端协议数据结构
 ├── manager.py              # 终端管理兼容导出与组合入口
 ├── manager_common.py       # 管理常量与变更请求契约
@@ -450,13 +452,13 @@ app/core/terminal/
 ├── session_runtime.py      # 单会话运行时内部组合类型
 ├── session_runtime_commands.py # 运行时写入、调整与关闭命令
 ├── session_runtime_common.py # 输出缓冲与租约异常辅助
-├── session_runtime_core.py # PTY 启动、读取与状态转换
+├── session_runtime_core.py # PTY 启动、本地事件唤醒与状态同步
 ├── session_runtime_state.py # 会话运行状态、租约与进程身份同步
-├── worker_coordinator.py   # Worker 认领、续租与资源回收协调
+├── worker_coordinator.py   # 通知唤醒下的会话领取、续期与回收协调
 ├── watcher.py              # 终端输出变化轮询观察器
 ├── watch_schema.py         # 终端观察请求数据结构
 ├── process_config.py       # 终端进程配置
-├── pty_base.py             # PTY 抽象
+├── pty_base.py             # PTY 抽象、有界输出与变化通知
 ├── pty_factory.py           # PTY 驱动创建
 ├── pty_unix.py              # Unix PTY 驱动
 ├── pty_windows.py           # Windows PTY 驱动
