@@ -1,6 +1,5 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -11,6 +10,7 @@ from app.core.crud.session.reply_work_item import CRUDSessionReplyWorkItem, sess
 from app.core.session_reply_queue.manager import SessionReplyQueueManager
 from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.models.message import InternalMessage, Message, MessageRole
+from app.models.profile import Profile
 from app.models.session_reply_work_item import (
     SessionReplyWorkItem,
     SessionReplyWorkStatus,
@@ -942,7 +942,7 @@ async def test_foreground_merge_stops_at_different_actor_boundary(
             db_session,
             uid="user-1",
             session_id="session-1",
-            profile=SimpleNamespace(id=1),
+            profile=await db_session.get(Profile, 1),
             message=content,
             attachments=None,
             source="http",

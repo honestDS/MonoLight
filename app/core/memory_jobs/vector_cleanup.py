@@ -25,13 +25,14 @@ from app.core.memory_jobs.executor import (
     MemoryJobLeaseLostError,
     MemoryJobRetryableError,
 )
+from app.core.retrieval.collection_index import async_delete_collection_items
 from app.models.memory import (
     LongTermMemoryMutationJob,
     LongTermMemoryMutationOperation,
     LongTermMemoryMutationStatus,
 )
 from app.providers.database.time import get_database_time
-from app.providers.vector import async_delete_collection_items, async_validate_collection
+from app.providers.vector import async_validate_collection
 
 _STAGED_VECTOR_KEY = "_staged_vector"
 _VECTOR_CLEANUP_PAYLOAD_FIELDS = frozenset(

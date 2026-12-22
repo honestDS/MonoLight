@@ -12,6 +12,12 @@ from sqlmodel import SQLModel
 
 from app.models.audit import AuditRecord
 from app.models.background_task import BackgroundTask
+from app.models.knowledge_base import KnowledgeBase
+from app.models.memory import LongTermMemoryStore
+from app.models.message import Message
+from app.models.profile import Profile
+from app.models.retrieval import ChatHistorySearchToken, ChatHistorySearchWindow, CollectionSearchToken, SparseSearchCollection
+from app.models.session import ChatSession
 from app.models.session_reply_work_item import (
     SessionReplyCheckpointMessage,
     SessionReplyCheckpointMessageReference,
@@ -30,6 +36,21 @@ def _resolve_tables(tables: Iterable[Table] | None) -> tuple[tuple[str, ...], tu
         return tuple(sorted(table.key for table in resolved)), None
 
     resolved = list(tables)
+    dependencies = ()
+    if Message.__table__ in resolved or Profile.__table__ in resolved:
+        dependencies = (
+            Message.__table__,
+            ChatSession.__table__,
+            Profile.__table__,
+            ChatHistorySearchToken.__table__,
+            ChatHistorySearchWindow.__table__,
+            SessionReplyWorkItem.__table__,
+        )
+    if KnowledgeBase.__table__ in resolved or LongTermMemoryStore.__table__ in resolved:
+        dependencies += (SparseSearchCollection.__table__, CollectionSearchToken.__table__)
+    for dependency in dependencies:
+        if dependency not in resolved:
+            resolved.append(dependency)
     if SessionReplyWorkItem.__table__ in resolved:
         for dependency in (
             AuditRecord.__table__,

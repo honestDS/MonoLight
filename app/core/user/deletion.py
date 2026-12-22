@@ -66,6 +66,7 @@ async def delete_user_data(db: AsyncSession, *, uid: str) -> list[str]:
             session_id=session_id,
             uid=uid,
             is_admin=False,
+            refresh_search_cache=False,
         )
 
     await session_crud.unlink_profile_references(db, profile_ids=profile_ids, excluded_uid=uid)

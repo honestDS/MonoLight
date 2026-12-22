@@ -22,12 +22,10 @@ from app.core.knowledge_jobs.executor import (
     KnowledgeJobExecutionResult,
     KnowledgeJobRetryableError,
 )
+from app.core.retrieval.collection_index import async_delete_collection_items
 from app.models.knowledge_base import KnowledgeJob, KnowledgeJobOperation, KnowledgeJobStatus
 from app.providers.database.time import get_database_time
-from app.providers.vector import (
-    async_delete_collection_items,
-    is_collection_not_found_error,
-)
+from app.providers.vector import is_collection_not_found_error
 
 _CLEANUP_REASONS = frozenset({"staged", "superseded"})
 _CLEANUP_PARENT_OPERATIONS = frozenset(

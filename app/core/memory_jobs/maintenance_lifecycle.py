@@ -27,6 +27,8 @@ from app.core.memory_jobs.maintenance_state import (
     validate_migration_payload,
     validate_reindex_payload,
 )
+from app.core.retrieval import collection_index
+from app.core.retrieval.collection_index import async_delete_collection
 from app.models.memory import (
     LongTermMemoryEmbeddingRevisionStatus,
     LongTermMemoryIndexStatus,
@@ -37,7 +39,7 @@ from app.models.memory import (
     LongTermMemoryOldCollectionCleanupStatus,
 )
 from app.providers.database.time import get_database_time
-from app.providers.vector import async_delete_collection, async_validate_collection
+from app.providers.vector import async_validate_collection
 
 
 async def cleanup_old_collection(
@@ -85,6 +87,7 @@ async def cleanup_old_collection(
         "finalized": True,
     }
     async with context.session_factory() as db:
+        await collection_index.reconcile_collection_token_cache(db, collection_name=old_collection_name, chunks=[], deleted=True)
         cleanup_at = await get_database_time(db)
         updated = await memory_maintenance_store_crud.update_old_collection_cleanup(
             db,
@@ -108,10 +111,10 @@ async def cleanup_old_collection(
     return MemoryJobExecutionResult(result=result, finalized=True)
 
 
-async def _delete_target_collection(target_collection: str) -> None:
+async def _delete_target_collection(target_collection: str, *, db: AsyncSession | None = None) -> None:
     validation = await async_validate_collection(target_collection)
     if getattr(validation, "exists", False):
-        await async_delete_collection(target_collection)
+        await async_delete_collection(target_collection, db=db)
 
 
 async def _mark_target_collection_cleanup_failure(
@@ -295,7 +298,7 @@ async def finalize_maintenance_terminal_state(
         if switched_matches:
             return
         try:
-            await _delete_target_collection(payload["target"]["collection"])
+            await _delete_target_collection(payload["target"]["collection"], db=db)
         except Exception:
             await _mark_target_collection_cleanup_failure(
                 db,
@@ -341,7 +344,7 @@ async def finalize_maintenance_terminal_state(
     if store.active_collection_name != payload["from"]["collection"]:
         return
     try:
-        await _delete_target_collection(payload["target"]["collection"])
+        await _delete_target_collection(payload["target"]["collection"], db=db)
     except Exception:
         await _mark_target_collection_cleanup_failure(
             db,

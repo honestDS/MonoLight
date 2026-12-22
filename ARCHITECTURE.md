@@ -69,7 +69,7 @@ app/workers/
 ├── general.py              # 共用通知接入下消息平台、通用后台任务和会话回复三个独立租约角色的合并进程入口
 ├── background_task.py      # 通用后台任务角色（含日志清理，默认由 general 合并运行，保留独立调试入口）
 ├── lease.py                # Worker 协调支持
-├── memory.py               # 共用通知接入下的长期记忆与知识作业 Worker
+├── memory.py               # 共用通知接入下的长期记忆与知识作业 Worker，按批补齐检索分词结果
 ├── message_platform.py     # 消息平台与定时任务角色实现与独立调试入口（默认由 general 合并运行）
 ├── notification.py         # 支持本机或共享部署的 TCP 通知中心入口
 ├── session_reply.py        # 会话回复角色实现与独立调试入口（默认由 general 合并运行）
@@ -148,7 +148,7 @@ app/core/
 ├── notifications/          # 通知协议、主题分发、客户端与进程接入；内存管理连接/订阅，不负责任务持久化、业务执行或数据库轮询
 ├── profile/                # Profile 配置与生命周期服务
 ├── rerank/                 # 知识库重排能力
-├── retrieval/              # 知识库检索能力
+├── retrieval/              # 知识库、聊天与集合检索能力
 ├── session/                # 会话支撑服务
 ├── session_reply_queue/    # 前台回复与独立任务工作队列
 ├── setup/                  # 系统初始化服务
@@ -193,6 +193,7 @@ app/core/profile/
 app/core/session/
 ├── __init__.py             # 会话领域包标识
 ├── cleanup.py              # 会话清理服务
+├── message_store.py        # 消息持久化与检索派生数据维护
 ├── notifier.py             # 会话事件通知
 ├── source.py               # 会话来源信息
 ├── subagent_board.py       # 会话子代理看板列表与详情查询
@@ -530,6 +531,7 @@ app/core/crud/
 ├── profile/
 │   ├── profile.py              # Profile 数据访问
 │   └── prompt.py               # Prompt 数据访问
+├── retrieval.py                # 聊天与集合分词缓存、工作窗口及版本数据访问
 ├── session/
 │   ├── message.py              # 主会话与独立工作消息读写、历史隔离与专属消息清理、无引用子代理通知清理
 │   ├── session.py              # 会话设置、上下文状态与累计用量访问
@@ -595,10 +597,14 @@ app/core/rerank/
 
 app/core/retrieval/
 ├── __init__.py             # 检索能力导出
+├── chat_cache.py           # 聊天分词缓存与来源更新
+├── collection_index.py     # 集合分词索引与来源更新
 ├── fusion.py               # 检索结果融合
 ├── hybrid.py               # 混合检索
+├── maintenance.py          # 检索分词结果有界维护
 ├── schemas.py              # 检索数据结构
 ├── sparse.py               # 稀疏检索
+├── token_cache.py          # 公共分词缓存与复用
 └── tokenizer.py            # 检索分词
 ```
 
@@ -757,6 +763,7 @@ app/models/
 ├── profile.py              # Profile 模型及对话、总结、辅助渠道与上下文压缩并发配置
 ├── prompt.py               # Prompt 模型
 ├── provider_usage.py       # 短期请求明细与长期每日汇总
+├── retrieval.py            # 聊天与集合分词缓存及工作窗口模型
 ├── scheduled_task.py       # 会话绑定、间隔/Cron 规则与执行状态
 ├── session.py              # 会话设置、上下文摘要与累计用量状态
 ├── session_event.py        # 会话事件模型

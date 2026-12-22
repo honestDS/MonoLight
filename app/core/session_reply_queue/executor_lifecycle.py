@@ -23,6 +23,8 @@ from app.core.crud.task.background import background_task_crud
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.notifier import send_session_event
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
+from app.core.session.message_store import promote_chat_message
 from app.core.session.tool_cancellation import complete_cancelled_tool_results_for_work
 from app.core.session_reply_queue.child_checkpoint import recover_child_work_wait
 from app.core.session_reply_queue.child_delivery import deliver_child_work_results, resume_child_work_for_parent
@@ -118,7 +120,7 @@ async def _promote_independent_work_message(db, work: SessionReplyWorkItem, mess
     elif work.work_type == SessionReplyWorkType.AGENT_WORK and load_agent_work_spec(work).report_target != AgentWorkReportTarget.SESSION:
         return False
     await ensure_session_reply_work_claim(db)
-    if message_id is None or not await message_crud.promote_work_message_to_session(db, message_id=message_id, work_id=message_work_id, commit=False):
+    if message_id is None or not await promote_chat_message(db, message_id=message_id, work_id=message_work_id, commit=False):
         raise RuntimeError(t(ERR_SESSION_REPLY_FINAL_MESSAGE_NOT_PERSISTED))
     return True
 
@@ -335,6 +337,7 @@ async def execute_session_reply_work(work_id: int, worker_id: str) -> None:
         if deliver_child_results:
             execution_state = actual.execution_state if isinstance(actual.execution_state, dict) else {}
             child_work_id = execution_state.get("child_work_id", actual.id)
+        await refresh_chat_history_cache(db, uid=actual.uid)
         await db.commit()
         if deliver_child_results:
             async with AsyncSessionLocal() as delivery_db:
@@ -441,6 +444,8 @@ async def fail_session_reply_work(
         if deliver_child_results:
             execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
             child_work_id = execution_state.get("child_work_id", work.id)
+        if updated:
+            await refresh_chat_history_cache(db, uid=work.uid)
         await db.commit()
         if deliver_child_results:
             async with AsyncSessionLocal() as delivery_db:

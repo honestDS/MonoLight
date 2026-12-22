@@ -270,7 +270,7 @@ async def test_enqueue_foreground_controls_tool_call_content_by_source(
             if getattr(instance, "id", None) is None:
                 instance.id = 11
 
-    async def persist(db, *, message, commit=True):
+    async def _persist(db, *, message, commit=True, update_session_activity=True, refresh_cache=True):
         db.add(message)
         await db.flush()
         return message
@@ -285,13 +285,16 @@ async def test_enqueue_foreground_controls_tool_call_content_by_source(
     async def activate_and_get_guidance_prompt(*args, **kwargs):
         return None
 
+    async def _retain_chat_search_window(*_args, **_kwargs):
+        return None
+
     monkeypatch.setattr(
         "app.core.session_reply_queue.manager_enqueue.session_crud.upsert_profile",
         upsert_profile,
     )
     monkeypatch.setattr(
-        "app.core.session_reply_queue.manager_enqueue.message_crud.persist",
-        persist,
+        "app.core.session_reply_queue.manager_enqueue.persist_chat_message",
+        _persist,
     )
     monkeypatch.setattr(
         "app.core.session_reply_queue.manager_enqueue.session_reply_work_item_crud.enqueue",
@@ -300,6 +303,10 @@ async def test_enqueue_foreground_controls_tool_call_content_by_source(
     monkeypatch.setattr(
         "app.core.session_reply_queue.manager_enqueue.message_crud.activate_and_get_guidance_prompt",
         activate_and_get_guidance_prompt,
+    )
+    monkeypatch.setattr(
+        "app.core.session_reply_queue.manager_enqueue._retain_chat_search_window",
+        _retain_chat_search_window,
     )
 
     _message, queued_work = await manager.enqueue_foreground_message(
@@ -346,7 +353,7 @@ async def test_http_foreground_can_request_summary_events_without_content_stream
             if getattr(instance, "id", None) is None:
                 instance.id = 11
 
-    async def persist(db, *, message, commit=True):
+    async def _persist(db, *, message, commit=True, update_session_activity=True, refresh_cache=True):
         db.add(message)
         await db.flush()
         return message
@@ -363,17 +370,24 @@ async def test_http_foreground_can_request_summary_events_without_content_stream
     async def enqueue(*args, **kwargs):
         return work, True
 
+    async def _retain_chat_search_window(*_args, **_kwargs):
+        return None
+
     monkeypatch.setattr(
         "app.core.session_reply_queue.manager_enqueue.session_crud.upsert_profile",
         upsert_profile,
     )
     monkeypatch.setattr(
-        "app.core.session_reply_queue.manager_enqueue.message_crud.persist",
-        persist,
+        "app.core.session_reply_queue.manager_enqueue.persist_chat_message",
+        _persist,
     )
     monkeypatch.setattr(
         "app.core.session_reply_queue.manager_enqueue.session_reply_work_item_crud.enqueue",
         enqueue,
+    )
+    monkeypatch.setattr(
+        "app.core.session_reply_queue.manager_enqueue._retain_chat_search_window",
+        _retain_chat_search_window,
     )
 
     _message, queued_work = await manager.enqueue_foreground_message(

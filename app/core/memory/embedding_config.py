@@ -31,6 +31,7 @@ from app.core.embedding.common import build_embedding_signature, detect_embeddin
 from app.core.exceptions import ParameterException, ResourceNotFoundException
 from app.core.memory.identifiers import build_memory_collection_name
 from app.core.memory_jobs.manager import memory_job_manager
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.utils.database_integrity import is_unique_constraint_violation
 from app.core.utils.time import get_local_time
 from app.models.memory import (
@@ -439,6 +440,7 @@ async def _confirm_embedding_selection(
             commit=False,
         )
 
+    await refresh_chat_history_cache(db, uid=uid)
     await db.commit()
     return profile, current_store
 

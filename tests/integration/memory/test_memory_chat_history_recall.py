@@ -1,12 +1,19 @@
 import json
 from datetime import datetime
+from hashlib import sha256
 
 import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import SPARSE_SEARCH_TOKENIZER_VERSION
+from app.core.crud.retrieval import search_token_crud
 from app.core.crud.session.message import message_crud
 from app.core.memory import chat_history as chat_history_module
+from app.core.retrieval import token_cache
 from app.models.message import Message, MessageContentFormat, MessageRole, MessageType
+from app.models.retrieval import ChatHistorySearchToken
 
 _MISSING = object()
 
@@ -41,6 +48,21 @@ def _message(
 async def _commit(db_session: AsyncSession, *messages: Message) -> None:
     db_session.add_all(messages)
     await db_session.commit()
+
+
+def _recall_signature(result: chat_history_module.ChatHistoryRecallResult) -> tuple[tuple[object, ...], ...]:
+    return tuple(
+        (
+            item.message_id,
+            item.content,
+            item.role,
+            item.sparse_rank,
+            item.sparse_score,
+            item.session_id,
+            item.created_at,
+        )
+        for item in result.items
+    )
 
 
 @pytest.mark.asyncio
@@ -279,3 +301,251 @@ async def test_list_recallable_chat_page_applies_id_bounds_and_limit(db_session:
     )
 
     assert [message.id for message in page] == [4, 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("candidate_k", "expected_message_ids"),
+    [(1, [20]), (17, [20, 4]), (20, [20, 4, 1])],
+)
+async def test_chat_history_recall_respects_candidate_window_with_cache_maintenance(
+    db_session: AsyncSession,
+    candidate_k: int,
+    expected_message_ids: list[int],
+):
+    matching_contents = {
+        1: "needle ancient",
+        4: "needle boundary",
+        20: "needle latest",
+    }
+    await _commit(
+        db_session,
+        *[_message(message_id, content=matching_contents.get(message_id, "unrelated filler")) for message_id in range(1, 21)],
+    )
+
+    result = await chat_history_module.chat_history_recall_service.recall(
+        db_session,
+        "user-1",
+        "needle",
+        top_k=3,
+        candidate_k=candidate_k,
+    )
+
+    assert [item.message_id for item in result.items] == expected_message_ids
+    assert [item.content for item in result.items] == [matching_contents[message_id] for message_id in expected_message_ids]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cache_failure", ["cache_read", "cache_write", "cache_prune"])
+async def test_chat_history_recall_falls_back_when_cache_sql_fails(database_factory, monkeypatch: pytest.MonkeyPatch, cache_failure: str):
+    async with database_factory() as factory:
+        async with factory() as db:
+            history_messages = [
+                _message(10, content="rareneedle old history outside candidate window"),
+                _message(20, content="older account history outside candidate window"),
+                _message(
+                    30,
+                    session_id="session-1",
+                    role=MessageRole.ASSISTANT,
+                    content="rareneedle brief account history",
+                    created_at=datetime(2026, 12, 22, 8, 0, 0),
+                ),
+                _message(
+                    40,
+                    session_id="session-2",
+                    content="rareneedle rareneedle repeated account history with extra words",
+                    created_at=datetime(2026, 12, 22, 8, 1, 0),
+                ),
+                _message(50, content="routine account history entry"),
+                _message(55, content="unrelated archived account note"),
+                _message(57, content="ordinary account context material"),
+            ]
+            boundary_message = _message(60, content="rareneedle current boundary message")
+            other_account_message = _message(70, uid="user-2", session_id="other-session", content="rareneedle private other account")
+            await _commit(db, *history_messages, boundary_message, other_account_message)
+
+            baseline = await chat_history_module.chat_history_recall_service.recall(
+                db,
+                "user-1",
+                "rareneedle",
+                top_k=10,
+                candidate_k=5,
+                before_message_id=boundary_message.id,
+            )
+            baseline_signature = _recall_signature(baseline)
+            assert len(baseline.items) >= 2
+            assert len({item.sparse_score for item in baseline.items}) > 1
+            assert {item.message_id for item in baseline.items} == {30, 40}
+            assert not {boundary_message.id, other_account_message.id} & {item.message_id for item in baseline.items}
+
+            await db.commit()
+            history_ids = {message.id for message in history_messages[-5:]}
+            account_message_ids = [message.id for message in [*history_messages, boundary_message]]
+            await search_token_crud.delete_chat_tokens(db, uid="user-1", message_ids=account_message_ids)
+            await db.commit()
+            if cache_failure == "cache_prune":
+                assert boundary_message.id is not None
+                assert isinstance(boundary_message.content, str)
+                await search_token_crud.put_chat_token(
+                    db,
+                    message=boundary_message,
+                    content_hash=sha256(boundary_message.content.encode("utf-8")).hexdigest(),
+                    tokenizer_version=SPARSE_SEARCH_TOKENIZER_VERSION,
+                    tokens=["rareneedle", "current", "boundary", "message"],
+                )
+                await db.commit()
+
+            tokenized_contents: list[str] = []
+            original_tokenize = token_cache.tokenize_for_sparse_search
+
+            def _track_tokenization(content: str) -> list[str]:
+                tokenized_contents.append(content)
+                return original_tokenize(content)
+
+            monkeypatch.setattr(token_cache, "tokenize_for_sparse_search", _track_tokenization)
+            invalid_sql_failures: list[str] = []
+
+            async def _fail_with_invalid_select(session: AsyncSession) -> None:
+                try:
+                    await session.execute(text("SELECT missing_cache_column FROM chat_history_search_token"))
+                except SQLAlchemyError:
+                    invalid_sql_failures.append(cache_failure)
+                    raise
+                raise AssertionError("The invalid cache SELECT unexpectedly succeeded")
+
+            operation_evidence: list[int] = []
+            if cache_failure == "cache_read":
+
+                async def _fail_cache_read(session: AsyncSession, *, uid: str, message_ids: list[int]) -> None:
+                    operation_evidence.extend(message_ids)
+                    await _fail_with_invalid_select(session)
+
+                monkeypatch.setattr(search_token_crud, "get_chat_tokens", _fail_cache_read)
+            if cache_failure == "cache_write":
+                original_put = search_token_crud.put_chat_token
+
+                async def _write_then_fail(
+                    session: AsyncSession,
+                    *,
+                    message: Message,
+                    content_hash: str,
+                    tokenizer_version: int,
+                    tokens: list[str],
+                ) -> None:
+                    await original_put(
+                        session,
+                        message=message,
+                        content_hash=content_hash,
+                        tokenizer_version=tokenizer_version,
+                        tokens=tokens,
+                    )
+                    assert message.id is not None
+                    written_id = await session.scalar(select(ChatHistorySearchToken.message_id).where(ChatHistorySearchToken.message_id == message.id))
+                    assert written_id == message.id
+                    operation_evidence.append(written_id)
+                    await _fail_with_invalid_select(session)
+
+                monkeypatch.setattr(search_token_crud, "put_chat_token", _write_then_fail)
+            if cache_failure == "cache_prune":
+                original_prune = search_token_crud.prune_chat_tokens
+
+                async def _prune_then_fail(session: AsyncSession, *, uid: str, keep_ids: set[int]) -> None:
+                    assert boundary_message.id is not None
+                    assert boundary_message.id not in keep_ids
+                    await original_prune(session, uid=uid, keep_ids=keep_ids)
+                    remaining_id = await session.scalar(
+                        select(ChatHistorySearchToken.message_id).where(
+                            ChatHistorySearchToken.uid == uid,
+                            ChatHistorySearchToken.message_id == boundary_message.id,
+                        )
+                    )
+                    assert remaining_id is None
+                    operation_evidence.append(boundary_message.id)
+                    await _fail_with_invalid_select(session)
+
+                monkeypatch.setattr(search_token_crud, "prune_chat_tokens", _prune_then_fail)
+
+            recalled = await chat_history_module.chat_history_recall_service.recall(
+                db,
+                "user-1",
+                "rareneedle",
+                top_k=10,
+                candidate_k=5,
+                before_message_id=boundary_message.id,
+            )
+            assert _recall_signature(recalled) == baseline_signature
+            assert not {boundary_message.id, other_account_message.id} & {item.message_id for item in recalled.items}
+            assert set(tokenized_contents) == {message.content for message in history_messages[-5:]}
+            assert operation_evidence
+            assert invalid_sql_failures
+
+            cached_ids_result = await db.execute(select(ChatHistorySearchToken.message_id).where(ChatHistorySearchToken.uid == "user-1"))
+            cached_ids = set(cached_ids_result.scalars().all())
+            expected_cached_ids = set()
+            if cache_failure == "cache_prune":
+                expected_cached_ids = history_ids | {boundary_message.id}
+            assert cached_ids == expected_cached_ids
+
+            ordinary_message = _message(100, session_id="session-1", content="ordinary message after cache failure")
+            await _commit(db, ordinary_message)
+            async with factory() as independent_db:
+                saved_message = await independent_db.get(Message, ordinary_message.id)
+                assert saved_message is not None
+                assert saved_message.content == ordinary_message.content
+
+
+@pytest.mark.asyncio
+async def test_chat_history_recall_cache_savepoint_does_not_commit_outer_transaction(database_factory):
+    history_messages = [
+        _message(1, content="first historical note contains needle"),
+        _message(2, session_id="session-2", role=MessageRole.ASSISTANT, content="second conversation mentions needle"),
+        _message(3, session_id="session-3", content="third stored history also contains needle"),
+    ]
+    original_contents = [message.content for message in history_messages]
+    history_message_ids = {message.id for message in history_messages}
+
+    async with database_factory() as factory:
+        async with factory() as setup_db:
+            await _commit(setup_db, *history_messages)
+
+        async with factory() as recall_db:
+            cached_before_recall = (await recall_db.scalars(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "user-1"))).all()
+            assert cached_before_recall == []
+
+            uncommitted_result = await chat_history_module.chat_history_recall_service.recall(
+                recall_db,
+                "user-1",
+                "needle",
+                top_k=10,
+            )
+            uncommitted_signature = _recall_signature(uncommitted_result)
+            assert {item.message_id for item in uncommitted_result.items} == history_message_ids
+
+            uncommitted_tokens = (await recall_db.scalars(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "user-1"))).all()
+            assert {token.message_id for token in uncommitted_tokens} == history_message_ids
+            assert all(token.tokens for token in uncommitted_tokens)
+
+            await recall_db.rollback()
+
+        async with factory() as independent_db:
+            rolled_back_tokens = (await independent_db.scalars(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "user-1"))).all()
+            assert rolled_back_tokens == []
+
+            persisted_messages = (await independent_db.scalars(select(Message).where(Message.uid == "user-1").order_by(Message.id))).all()
+            assert len(persisted_messages) == len(history_messages)
+            assert [message.content for message in persisted_messages] == original_contents
+
+        async with factory() as commit_db:
+            committed_result = await chat_history_module.chat_history_recall_service.recall(
+                commit_db,
+                "user-1",
+                "needle",
+                top_k=10,
+            )
+            assert _recall_signature(committed_result) == uncommitted_signature
+            await commit_db.commit()
+
+        async with factory() as independent_db:
+            committed_tokens = (await independent_db.scalars(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "user-1"))).all()
+            assert {token.message_id for token in committed_tokens} == history_message_ids
+            assert all(token.tokens for token in committed_tokens)

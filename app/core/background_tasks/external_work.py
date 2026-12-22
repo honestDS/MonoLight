@@ -26,6 +26,7 @@ from app.core.crud.task.interrupted import interrupt_background_tasks
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.prompts import EXTERNAL_WORK_RESUME_INSTRUCTION_PROMPT, PROMPT_TOOL_INTERRUPTED, TERMINAL_AUTO_WATCH_RESUME_INSTRUCTION_PROMPT
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.utils.background_task_result import build_background_task_failure_result
 from app.core.utils.dispatcher.save_message import save_message
 from app.core.utils.message_parser import parse_db_messages_to_internal
@@ -578,6 +579,7 @@ async def _resume_waiting(work_id: int, uid: str, session_id: str, identity: str
                     return False
                 await session_reply_work_item_crud.delete_checkpoint(db, work.id)
                 await session_event_crud.publish(db, dedupe_key=f"external-work-interrupted:{work.id}:{latest_marker_id}", uid=uid, session_id=session_id, event={"type": "work_ready", "session_id": session_id, "work_id": work.id}, commit=False)
+                await refresh_chat_history_cache(db, uid=uid)
                 await db.commit()
                 return True
 

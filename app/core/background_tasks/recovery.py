@@ -5,6 +5,7 @@ from app.core.crud.session.external_work import external_work_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.task.background import background_task_crud
 from app.core.i18n import t
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.session.tool_cancellation import complete_cancelled_tool_results
 from app.core.session_reply_queue.executor_audit import (
     _mark_audit_execution_unknown_reliably,
@@ -47,6 +48,8 @@ async def clear_background_tasks_on_startup() -> int:
             completion_scopes = sorted({(work.uid, work.session_id) for work in startup_work_items})
             for uid, session_id in completion_scopes:
                 await complete_cancelled_tool_results(db, uid=uid, session_id=session_id)
+        for uid in sorted({work.uid for work in startup_work_items}):
+            await refresh_chat_history_cache(db, uid=uid)
         await db.commit()
     return background_task_count + summary_count + external_work_count
 

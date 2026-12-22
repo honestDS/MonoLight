@@ -20,6 +20,8 @@ from app.core.knowledge_jobs.executor import (
     KnowledgeJobLeaseLostError,
     KnowledgeJobRetryableError,
 )
+from app.core.retrieval import collection_index
+from app.core.retrieval.schemas import RetrievalChunk
 from app.models.knowledge_base import (
     KnowledgeBaseIndexStatus,
     KnowledgeBaseMigrationSourceType,
@@ -160,6 +162,12 @@ async def _validate_migration(
         top_ids = query_ids[0] if query_ids and isinstance(query_ids[0], list) else []
         if not top_ids or top_ids[0] not in expected:
             raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
+
+    if context.job.dedupe_key.startswith(f"kb-repair:{context.job.knowledge_base_id}:"):
+        chunks = [RetrievalChunk(id=item_id, content=document) for item_id, (document, _) in expected.items()]
+        async with context.session_factory() as db:
+            await collection_index.reconcile_collection_token_cache(db, collection_name=target["collection"], chunks=chunks)
+            await db.commit()
     return _ValidationSnapshot(
         plans=tuple(plans),
         count=len(expected),

@@ -15,6 +15,7 @@ from sqlmodel import (
 
 from app.core.constants import END_SESSION_TOOL_NAME, ERR_VALUE_MUST_BE_BETWEEN, TOOL_CANCELLATION_SOURCE_MESSAGE_ID_KEY
 from app.core.crud.base import CRUDBase
+from app.core.crud.retrieval import run_search_cache_operation
 from app.core.crud.session.reply_stream_event import context_summary_running_expression
 from app.core.i18n import t
 from app.models.message import (
@@ -23,6 +24,7 @@ from app.models.message import (
     MessageRole,
     MessageType,
 )
+from app.models.retrieval import ChatHistorySearchToken
 from app.models.session import ChatSession
 from app.models.session_reply_work_item import (
     SESSION_REPLY_ACTIVE_STATUSES,
@@ -43,6 +45,12 @@ class SubagentNotificationCleanupResult:
 
 
 class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
+    async def _invalidate_chat_search_token(self, db: AsyncSession, *, message_id: int) -> None:
+        async def _delete_chat_search_token() -> None:
+            await db.execute(delete(ChatHistorySearchToken).where(ChatHistorySearchToken.message_id == message_id))
+
+        await run_search_cache_operation(db, _delete_chat_search_token, fallback=None)
+
     async def persist(
         self,
         db: AsyncSession,
@@ -256,6 +264,8 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         commit: bool = True,
     ) -> bool:
         result = await db.execute(update(Message).where(Message.id == message_id).values(content=content).execution_options(synchronize_session=False))
+        if result.rowcount == 1:
+            await self._invalidate_chat_search_token(db, message_id=message_id)
         if commit:
             await db.commit()
         else:
@@ -319,6 +329,8 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
             .values(**values)
             .execution_options(synchronize_session=False)
         )
+        if result.rowcount == 1:
+            await self._invalidate_chat_search_token(db, message_id=message_id)
         if commit:
             await db.commit()
         else:
@@ -503,7 +515,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         if before_message_id is not None:
             stmt = stmt.where(Message.id < before_message_id)
 
-        result = await db.execute(stmt.order_by(Message.id.desc()).limit(limit))
+        result = await db.execute(stmt.order_by(Message.id.desc()).limit(limit).execution_options(populate_existing=True))
         return list(result.scalars().all())
 
     async def get_history_backward_by_id(

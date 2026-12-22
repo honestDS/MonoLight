@@ -1,5 +1,6 @@
+import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -7,18 +8,21 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import func, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import select
 
 import app.core.knowledge.documents as knowledge_documents
+import app.core.retrieval.collection_index as collection_index
 from app.api.v1 import knowledge_base as knowledge_base_api
 from app.core.constants import (
     ERR_KB_CHUNK_COUNT_EXCEEDED,
     ERR_KB_CHUNK_TOTAL_CHARS_EXCEEDED,
     ERR_KB_CONTENT_TOO_LONG,
+    ERR_KB_DOC_SAVE_FAILED,
     ERR_KB_FILE_TOO_LARGE,
     ERR_KB_REQUEST_TOO_LARGE,
+    ERR_KB_VECTOR_WRITE_FAILED,
     KNOWLEDGE_CONTENT_MAX_BYTES,
     KNOWLEDGE_CONTENT_MAX_CHARS,
     KNOWLEDGE_DOCUMENT_MAX_CHUNKS,
@@ -27,6 +31,7 @@ from app.core.constants import (
     KNOWLEDGE_REQUEST_MAX_BYTES,
     MANAGED_KNOWLEDGE_CONTENT_MAX_TOKENS,
 )
+from app.core.exceptions import ServerException
 from app.core.i18n import t
 from app.core.security import get_current_user
 from app.core.utils.tokenizer import estimate_tokens
@@ -51,8 +56,10 @@ from app.models.knowledge_base import (
 )
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
+from app.models.retrieval import CollectionSearchToken, SparseSearchCollection
 from app.models.user import User
 from app.providers.database import get_db
+from app.providers.database.client import CancellationSafeAsyncSession
 
 _ENTRY_CREATE_PATH = "/api/v1/knowledge-base/entries/create"
 _ENTRY_PREVIEW_PATH = "/api/v1/knowledge-base/entries/preview-file"
@@ -69,6 +76,8 @@ _TABLES = (
     ManagedKnowledgeRevision.__table__,
     KnowledgeJob.__table__,
     KnowledgeBaseEmbeddingDelta.__table__,
+    SparseSearchCollection.__table__,
+    CollectionSearchToken.__table__,
 )
 
 
@@ -264,6 +273,49 @@ async def _row_counts(db_session: AsyncSession) -> dict[str, int]:
     for name, model in models.items():
         counts[name] = int(await db_session.scalar(select(func.count()).select_from(model)) or 0)
     return counts
+
+
+def _use_real_collection_index(monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession) -> async_sessionmaker[AsyncSession]:
+    upsert_vectors = knowledge_documents.async_upsert_collection_items
+    delete_vectors = knowledge_documents.async_delete_collection_items
+
+    async def _upsert_vectors(
+        name: str,
+        item_ids: Sequence[str],
+        documents: Sequence[str],
+        embeddings: Sequence[Sequence[float]],
+        metadatas: Sequence[dict[str, Any]],
+        batch_size: int,
+    ) -> int:
+        return await upsert_vectors(name, list(item_ids), list(documents), [list(embedding) for embedding in embeddings], list(metadatas), batch_size=batch_size)
+
+    async def _delete_vectors(name: str, item_ids: Sequence[str], batch_size: int) -> int:
+        return await delete_vectors(name, list(item_ids), batch_size=batch_size)
+
+    session_factory = async_sessionmaker(bind=db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr(collection_index, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", _upsert_vectors)
+    monkeypatch.setattr(collection_index.vector_backend, "async_delete_collection_items", _delete_vectors)
+    monkeypatch.setattr(knowledge_documents, "async_upsert_collection_items", collection_index.async_upsert_collection_items)
+    monkeypatch.setattr(knowledge_documents, "async_delete_collection_items", collection_index.async_delete_collection_items)
+    monkeypatch.setattr(knowledge_base_api, "async_delete_collection_items", collection_index.async_delete_collection_items)
+    return session_factory
+
+
+async def _fail_collection_cache_sql(db: AsyncSession) -> None:
+    await db.execute(text("SELECT missing_knowledge_cache_column"))
+    raise AssertionError("Invalid cache SQL unexpectedly succeeded")
+
+
+async def _import_test_document(api_client: AsyncClient, kb_id: int, filename: str, content: str) -> int:
+    response = await api_client.post(
+        "/api/v1/knowledge-base/documents/import",
+        params={"kb_id": kb_id},
+        data={"chunk_size": "100", "chunk_overlap": "0", "batch_size": "2"},
+        files={"file": (filename, content.encode("utf-8"), "text/plain")},
+    )
+    assert response.status_code == 200
+    return int(response.json()["data"]["id"])
 
 
 @pytest.mark.asyncio
@@ -1065,6 +1117,246 @@ async def test_database_save_failure_rolls_back_and_deletes_written_vectors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure_kind", ["cache_write", "cancel"])
+async def test_user_document_import_compensates_after_vector_write_failure(
+    db_session: AsyncSession,
+    knowledge_data: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failure_kind: str,
+) -> None:
+    user_kb = knowledge_data["user_base"]
+    assert user_kb.knowledge_base_type == KnowledgeBaseType.USER
+    assert user_kb.id is not None
+    knowledge_base_id = user_kb.id
+    collection_name = user_kb.collection_name
+    documents_before = set((await db_session.scalars(select(KnowledgeBaseDocument.id).where(KnowledgeBaseDocument.knowledge_base_id == knowledge_base_id))).all())
+    vectors: dict[str, dict[str, str]] = {collection_name: {"keep": "unrelated vector"}}
+    written_ids: set[str] = set()
+    deleted_ids: set[str] = set()
+    cache_error = RuntimeError("cache write failed")
+    cancellation = asyncio.CancelledError("vector write cancelled")
+    put_collection_tokens = collection_index.search_token_crud.put_collection_tokens
+    cache_write_failed = False
+
+    async def _embed_chunks(_db: AsyncSession, knowledge_base: KnowledgeBase, chunks: list[str], _batch_size: int, **_kwargs: Any) -> list[list[float]]:
+        dimensions = knowledge_base.active_embedding_dimensions or knowledge_base.embedding_dimensions or 1
+        return [[0.01] * dimensions for _ in chunks]
+
+    async def _get_or_create_collection(name: str) -> dict[str, str]:
+        return vectors.setdefault(name, {})
+
+    async def _upsert_collection_items(
+        name: str,
+        item_ids: list[str],
+        documents: list[str],
+        _embeddings: list[list[float]],
+        _metadatas: list[dict[str, Any]],
+        batch_size: int,
+    ) -> int:
+        assert batch_size > 0
+        collection = vectors.setdefault(name, {})
+        for item_id, document in zip(item_ids, documents, strict=True):
+            collection[item_id] = document
+            written_ids.add(item_id)
+        if failure_kind == "cancel":
+            raise cancellation
+        return len(item_ids)
+
+    async def _delete_collection_items(name: str, item_ids: list[str], _batch_size: int) -> int:
+        collection = vectors.get(name, {})
+        deleted_ids.update(item_ids)
+        deleted = 0
+        for item_id in item_ids:
+            if item_id in collection:
+                del collection[item_id]
+                deleted += 1
+        return deleted
+
+    async def _fail_cache_write_once(*args: Any, **kwargs: Any) -> None:
+        nonlocal cache_write_failed
+        await put_collection_tokens(*args, **kwargs)
+        if not cache_write_failed:
+            cache_write_failed = True
+            raise cache_error
+
+    monkeypatch.setattr(collection_index, "AsyncSessionLocal", async_sessionmaker(db_session.bind, expire_on_commit=False))
+    monkeypatch.setattr(knowledge_documents, "embed_chunks_with_knowledge_base_config", _embed_chunks)
+    monkeypatch.setattr(knowledge_documents, "async_get_or_create_collection", _get_or_create_collection)
+    monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", _upsert_collection_items)
+    monkeypatch.setattr(collection_index.vector_backend, "async_delete_collection_items", _delete_collection_items)
+    if failure_kind == "cache_write":
+        monkeypatch.setattr(collection_index.search_token_crud, "put_collection_tokens", _fail_cache_write_once)
+
+    expected_exception: type[BaseException] = ServerException
+    if failure_kind == "cancel":
+        expected_exception = asyncio.CancelledError
+    with pytest.raises(expected_exception) as exc_info:
+        await knowledge_documents.create_user_knowledge_document(
+            db_session,
+            knowledge_base=user_kb,
+            filename="failure.txt",
+            content="document rollback body",
+            chunk_size=100,
+            chunk_overlap=0,
+        )
+
+    if failure_kind == "cache_write":
+        assert isinstance(exc_info.value, ServerException)
+        assert exc_info.value.message == ERR_KB_VECTOR_WRITE_FAILED
+        assert exc_info.value.code == 500
+        assert exc_info.value.__cause__ is cache_error
+    if failure_kind == "cancel":
+        assert exc_info.value is cancellation
+    assert cache_write_failed == (failure_kind == "cache_write")
+    documents_after = set((await db_session.scalars(select(KnowledgeBaseDocument.id).where(KnowledgeBaseDocument.knowledge_base_id == knowledge_base_id))).all())
+    assert documents_after == documents_before
+    token_count = await db_session.scalar(select(func.count()).select_from(CollectionSearchToken).where(CollectionSearchToken.collection_name == collection_name))
+    assert token_count == 0
+    assert written_ids
+    assert deleted_ids == written_ids
+    assert vectors == {collection_name: {"keep": "unrelated vector"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "commit_succeeds",
+    [True, False],
+    ids=["commit-succeeded", "commit-failed"],
+)
+async def test_user_document_cancelled_during_commit_respects_commit_result(
+    db_session: AsyncSession,
+    knowledge_data: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    commit_succeeds: bool,
+) -> None:
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        class_=CancellationSafeAsyncSession,
+        expire_on_commit=False,
+    )
+    monkeypatch.setattr(collection_index, "AsyncSessionLocal", session_factory)
+
+    base_id = int(knowledge_data["user_base"].id)
+    collection_name = str(knowledge_data["user_base"].collection_name)
+    unrelated_vector_id = "unrelated-existing-vector"
+    unrelated_vector = {
+        "document": "unrelated content",
+        "embedding": [0.5],
+        "metadata": {"source": "existing"},
+    }
+    vectors: dict[str, dict[str, dict[str, Any]]] = {collection_name: {unrelated_vector_id: unrelated_vector}}
+
+    async def _embed_chunks(
+        _db: AsyncSession,
+        knowledge_base: KnowledgeBase,
+        chunks: list[str],
+        _batch_size: int,
+        **_kwargs: Any,
+    ) -> list[list[float]]:
+        dimensions = knowledge_base.active_embedding_dimensions or knowledge_base.embedding_dimensions or 1
+        return [[0.01] * dimensions for _ in chunks]
+
+    async def _get_or_create_collection(name: str) -> dict[str, dict[str, Any]]:
+        return vectors.setdefault(name, {})
+
+    async def _upsert_vectors(
+        name: str,
+        item_ids: list[str],
+        documents: list[str],
+        embeddings: list[list[float]],
+        metadatas: list[dict[str, Any]],
+        _batch_size: int,
+    ) -> int:
+        collection = vectors.setdefault(name, {})
+        for item_id, document, embedding, metadata in zip(item_ids, documents, embeddings, metadatas, strict=True):
+            collection[item_id] = {
+                "document": document,
+                "embedding": embedding,
+                "metadata": metadata,
+            }
+        return len(item_ids)
+
+    async def _delete_vectors(name: str, item_ids: list[str], _batch_size: int) -> int:
+        collection = vectors.setdefault(name, {})
+        deleted = 0
+        for item_id in item_ids:
+            if item_id in collection:
+                del collection[item_id]
+                deleted += 1
+        return deleted
+
+    monkeypatch.setattr(knowledge_documents, "embed_chunks_with_knowledge_base_config", _embed_chunks)
+    monkeypatch.setattr(knowledge_documents, "async_get_or_create_collection", _get_or_create_collection)
+    monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", _upsert_vectors)
+    monkeypatch.setattr(collection_index.vector_backend, "async_delete_collection_items", _delete_vectors)
+
+    filename = "cancelled-during-commit.txt"
+    content = "knowledge token cancellation " * 12
+    commit_started = asyncio.Event()
+    release_commit = asyncio.Event()
+    commit_error = RuntimeError("database commit failed")
+
+    async with session_factory() as ingestion_db:
+        knowledge_base = await ingestion_db.get(KnowledgeBase, base_id)
+        assert knowledge_base is not None
+        token_ids_before = set((await ingestion_db.scalars(select(CollectionSearchToken.item_id).where(CollectionSearchToken.collection_name == collection_name))).all())
+        original_commit = ingestion_db.commit
+
+        async def _gated_commit() -> None:
+            commit_started.set()
+            await release_commit.wait()
+            if commit_succeeds:
+                await original_commit()
+                return
+            raise commit_error
+
+        monkeypatch.setattr(ingestion_db, "commit", _gated_commit)
+        task = asyncio.create_task(
+            knowledge_documents.create_user_knowledge_document(
+                ingestion_db,
+                knowledge_base=knowledge_base,
+                filename=filename,
+                content=content,
+                chunk_size=48,
+                chunk_overlap=0,
+                batch_size=2,
+            )
+        )
+        try:
+            await asyncio.wait_for(commit_started.wait(), timeout=10)
+            assert task.cancel()
+        finally:
+            release_commit.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    async with session_factory() as verification_db:
+        saved_document = await verification_db.scalar(
+            select(KnowledgeBaseDocument).where(
+                KnowledgeBaseDocument.knowledge_base_id == base_id,
+                KnowledgeBaseDocument.filename == filename,
+            )
+        )
+        saved_tokens = list((await verification_db.scalars(select(CollectionSearchToken).where(CollectionSearchToken.collection_name == collection_name))).all())
+
+    saved_token_ids = {token.item_id for token in saved_tokens}
+    if commit_succeeds:
+        assert saved_document is not None
+        assert saved_document.content == content
+        assert saved_document.chunk_count == len(saved_document.chunk_ids) > 1
+        assert saved_token_ids == token_ids_before | set(saved_document.chunk_ids)
+        assert all(token.tokens for token in saved_tokens)
+        assert set(vectors[collection_name]) == {unrelated_vector_id, *saved_document.chunk_ids}
+        assert vectors[collection_name][unrelated_vector_id] == unrelated_vector
+        return
+
+    assert saved_document is None
+    assert saved_token_ids == token_ids_before
+    assert vectors == {collection_name: {unrelated_vector_id: unrelated_vector}}
+
+
+@pytest.mark.asyncio
 async def test_user_entry_during_building_migration_records_upsert_delta(
     api_client: AsyncClient,
     db_session: AsyncSession,
@@ -1102,3 +1394,257 @@ async def test_user_entry_during_building_migration_records_upsert_delta(
     assert delta.source_type == KnowledgeBaseMigrationSourceType.USER_DOCUMENT
     assert delta.source_id == document_id
     assert delta.action == KnowledgeBaseMigrationDeltaAction.UPSERT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit_saved", [True, False], ids=["saved", "not-saved"])
+@pytest.mark.parametrize("verification_fails", [True, False], ids=["sql-error", "verified"])
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError], ids=["runtime-error", "cancelled"])
+async def test_user_document_commit_acknowledgement_lost(
+    db_session: AsyncSession,
+    knowledge_data: dict[str, Any],
+    vector_backend: dict[str, dict[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    commit_saved: bool,
+    verification_fails: bool,
+    error_type: type[BaseException],
+) -> None:
+    session_factory = async_sessionmaker(bind=db_session.bind, class_=CancellationSafeAsyncSession, expire_on_commit=False)
+    base_id = int(knowledge_data["user_base"].id)
+    collection_name = str(knowledge_data["user_base"].collection_name)
+    unrelated_id = "unrelated-existing-vector"
+    unrelated_vector = {"document": "unrelated content", "embedding": [0.5], "metadata": {"source": "existing"}}
+    vector_backend[collection_name] = {unrelated_id: unrelated_vector}
+    written_ids: set[str] = set()
+    verification_ids: list[int] = []
+    commit_error = error_type("commit acknowledgement lost")
+    expected_exception: type[BaseException] | None = ServerException
+    if error_type is asyncio.CancelledError:
+        expected_exception = asyncio.CancelledError
+    if error_type is RuntimeError and commit_saved and not verification_fails:
+        expected_exception = None
+
+    created_document: KnowledgeBaseDocument | None = None
+    async with session_factory() as ingestion_db:
+        knowledge_base = await ingestion_db.get(KnowledgeBase, base_id)
+        assert knowledge_base is not None
+        original_commit = ingestion_db.commit
+
+        async def _fail_commit() -> None:
+            written_ids.update(set(vector_backend[collection_name]) - {unrelated_id})
+            if commit_saved:
+                await original_commit()
+            raise commit_error
+
+        async def _fail_verification(recovery_db: AsyncSession, *, knowledge_base_id: int, document_id: int) -> KnowledgeBaseDocument | None:
+            assert recovery_db is not ingestion_db
+            assert recovery_db.bind is db_session.bind
+            assert knowledge_base_id == base_id
+            verification_ids.append(document_id)
+            await recovery_db.execute(text("SELECT missing_knowledge_document_verification_column FROM knowledge_base_document"))
+            raise AssertionError("Verification SQL unexpectedly succeeded")
+
+        monkeypatch.setattr(ingestion_db, "commit", _fail_commit)
+        if verification_fails:
+            monkeypatch.setattr(knowledge_documents.knowledge_base_document_crud, "get_by_knowledge_base", _fail_verification)
+
+        creation = knowledge_documents.create_user_knowledge_document(
+            ingestion_db,
+            knowledge_base=knowledge_base,
+            filename="commit-acknowledgement.txt",
+            content="document commit confirmation",
+        )
+        if expected_exception is None:
+            created_document = await creation
+        if expected_exception is not None:
+            with pytest.raises(expected_exception) as exc_info:
+                await creation
+        if expected_exception is ServerException:
+            assert isinstance(exc_info.value, ServerException)
+            assert exc_info.value.message == ERR_KB_DOC_SAVE_FAILED
+            assert exc_info.value.code == 500
+            assert exc_info.value.__cause__ is commit_error
+
+    async with session_factory() as verification_db:
+        documents = list((await verification_db.scalars(select(KnowledgeBaseDocument).where(KnowledgeBaseDocument.knowledge_base_id == base_id))).all())
+
+    assert len(documents) == int(commit_saved)
+    assert len(verification_ids) == int(verification_fails)
+    assert written_ids
+    collection = vector_backend[collection_name]
+    assert collection[unrelated_id] == unrelated_vector
+    if commit_saved or verification_fails:
+        assert set(collection) == {unrelated_id, *written_ids}
+    if not commit_saved and not verification_fails:
+        assert collection == {unrelated_id: unrelated_vector}
+    if commit_saved:
+        document = documents[0]
+        assert document.filename == "commit-acknowledgement.txt"
+        assert document.content == "document commit confirmation"
+        assert document.chunk_count == len(document.chunk_ids) == len(written_ids)
+        assert set(document.chunk_ids) == written_ids
+        for chunk_id in written_ids:
+            assert collection[chunk_id]["metadata"]["document_uuid"] == document.metadata_["document_uuid"]
+    if expected_exception is None:
+        assert created_document is not None
+        assert created_document.id == documents[0].id
+        assert created_document.metadata_ == documents[0].metadata_
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["import", "delete"])
+@pytest.mark.parametrize("cache_method", ["advance_collection", "finish_collection_change"], ids=["prepare", "finish"])
+async def test_document_operation_succeeds_when_collection_cache_sql_fails(
+    api_client: AsyncClient,
+    db_session: AsyncSession,
+    knowledge_data: dict[str, Any],
+    vector_backend: dict[str, dict[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    cache_method: str,
+) -> None:
+    session_factory = _use_real_collection_index(monkeypatch, db_session)
+    kb_id = int(knowledge_data["user_base"].id)
+    collection_name = knowledge_data["user_base"].collection_name
+    unrelated_content = "unrelated document content " * 10
+    target_content = "target document content " * 12
+    unrelated_id = await _import_test_document(api_client, kb_id, "unrelated.txt", unrelated_content)
+    target_id: int | None = None
+    if operation == "delete":
+        target_id = await _import_test_document(api_client, kb_id, "target.txt", target_content)
+
+    async with session_factory() as verification_db:
+        unrelated = await verification_db.get(KnowledgeBaseDocument, unrelated_id)
+        assert unrelated is not None
+        assert unrelated.content == unrelated_content
+        unrelated_ids = set(unrelated.chunk_ids)
+        assert unrelated_ids
+        target_ids: set[str] = set()
+        if target_id is not None:
+            target = await verification_db.get(KnowledgeBaseDocument, target_id)
+            assert target is not None
+            target_ids = set(target.chunk_ids)
+            assert target_ids
+            assert unrelated_ids.isdisjoint(target_ids)
+
+    collection = vector_backend[collection_name]
+    assert set(collection) == unrelated_ids | target_ids
+    unrelated_vectors = {item_id: collection[item_id] for item_id in unrelated_ids}
+    failed_sessions: list[AsyncSession] = []
+    original_cache_operation = getattr(collection_index.search_token_crud, cache_method)
+
+    async def _fail_cache_once(db: AsyncSession, **kwargs: Any) -> Any:
+        if not failed_sessions:
+            failed_sessions.append(db)
+            await _fail_collection_cache_sql(db)
+        return await original_cache_operation(db, **kwargs)
+
+    monkeypatch.setattr(collection_index.search_token_crud, cache_method, _fail_cache_once)
+    if operation == "import":
+        target_id = await _import_test_document(api_client, kb_id, "target.txt", target_content)
+    if operation == "delete":
+        assert target_id is not None
+        response = await api_client.post(
+            "/api/v1/knowledge-base/documents/delete",
+            params={"kb_id": kb_id, "document_id": target_id},
+        )
+        assert response.status_code == 200
+        assert response.json()["data"] is True
+
+    assert len(failed_sessions) == 1
+    assert target_id is not None
+    async with session_factory() as verification_db:
+        document_ids = set((await verification_db.scalars(select(KnowledgeBaseDocument.id).where(KnowledgeBaseDocument.knowledge_base_id == kb_id))).all())
+        target = await verification_db.get(KnowledgeBaseDocument, target_id)
+        assert await verification_db.get(KnowledgeBaseDocument, unrelated_id) is not None
+        if operation == "import":
+            assert document_ids == {unrelated_id, target_id}
+            assert target is not None
+            assert target.content == target_content
+            target_ids = set(target.chunk_ids)
+            assert target_ids
+            assert unrelated_ids.isdisjoint(target_ids)
+            assert set(collection) == unrelated_ids | target_ids
+            assert {item_id: collection[item_id] for item_id in unrelated_ids} == unrelated_vectors
+        if operation == "delete":
+            assert document_ids == {unrelated_id}
+            assert target is None
+            assert collection == unrelated_vectors
+
+
+@pytest.mark.asyncio
+async def test_partial_vector_write_is_compensated_when_collection_cache_sql_keeps_failing(
+    api_client: AsyncClient,
+    db_session: AsyncSession,
+    knowledge_data: dict[str, Any],
+    vector_backend: dict[str, dict[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory = _use_real_collection_index(monkeypatch, db_session)
+    knowledge_base = knowledge_data["user_base"]
+    kb_id = int(knowledge_base.id)
+    collection_name = knowledge_base.collection_name
+    unrelated_id = await _import_test_document(api_client, kb_id, "unrelated.txt", "unrelated document content " * 10)
+    async with session_factory() as verification_db:
+        unrelated = await verification_db.get(KnowledgeBaseDocument, unrelated_id)
+        assert unrelated is not None
+        assert unrelated.chunk_ids
+        assert set(vector_backend[collection_name]) == set(unrelated.chunk_ids)
+
+    unrelated_vectors = dict(vector_backend[collection_name])
+    upsert_vectors = collection_index.vector_backend.async_upsert_collection_items
+    delete_vectors = collection_index.vector_backend.async_delete_collection_items
+    vector_error = RuntimeError("partial vector write failed")
+    attempted_ids: list[str] = []
+    delete_calls: list[tuple[str, list[str]]] = []
+    failed_sessions: list[AsyncSession] = []
+
+    async def _fail_cache_state(db: AsyncSession, *, collection_name: str) -> None:
+        failed_sessions.append(db)
+        await _fail_collection_cache_sql(db)
+
+    async def _partial_upsert(
+        name: str,
+        item_ids: Sequence[str],
+        documents: Sequence[str],
+        embeddings: Sequence[Sequence[float]],
+        metadatas: Sequence[dict[str, Any]],
+        batch_size: int,
+    ) -> int:
+        assert len(item_ids) > 1
+        attempted_ids.extend(item_ids)
+        await upsert_vectors(name, item_ids[:1], documents[:1], embeddings[:1], metadatas[:1], batch_size)
+        assert set(vector_backend[name]) == set(unrelated_vectors) | {item_ids[0]}
+        monkeypatch.setattr(collection_index.search_token_crud, "get_collection_state", _fail_cache_state)
+        raise vector_error
+
+    async def _record_delete(name: str, item_ids: Sequence[str], batch_size: int) -> int:
+        delete_calls.append((name, list(item_ids)))
+        return await delete_vectors(name, item_ids, batch_size)
+
+    monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", _partial_upsert)
+    monkeypatch.setattr(collection_index.vector_backend, "async_delete_collection_items", _record_delete)
+    with pytest.raises(ServerException) as exc_info:
+        await knowledge_documents.create_user_knowledge_document(
+            db_session,
+            knowledge_base=knowledge_base,
+            filename="failed.txt",
+            content="failed document content " * 12,
+            chunk_size=100,
+            chunk_overlap=0,
+            batch_size=2,
+        )
+
+    assert exc_info.value.message == ERR_KB_VECTOR_WRITE_FAILED
+    assert exc_info.value.code == 500
+    assert exc_info.value.__cause__ is vector_error
+    assert attempted_ids
+    assert delete_calls == [(collection_name, attempted_ids)]
+    assert len(failed_sessions) == 2
+    assert all(session is not db_session for session in failed_sessions)
+    assert vector_backend[collection_name] == unrelated_vectors
+    async with session_factory() as verification_db:
+        documents = list((await verification_db.scalars(select(KnowledgeBaseDocument).where(KnowledgeBaseDocument.knowledge_base_id == kb_id))).all())
+        assert len(documents) == 1
+        assert documents[0].id == unrelated_id
+        assert documents[0].filename == "unrelated.txt"

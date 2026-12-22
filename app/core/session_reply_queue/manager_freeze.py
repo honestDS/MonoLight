@@ -8,6 +8,7 @@ from app.core.constants import (
 )
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.i18n import t
+from app.core.retrieval.chat_cache import merge_chat_search_windows
 from app.core.utils.context_messages import merge_user_message_contents
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
 from app.core.utils.time import to_timestamp
@@ -131,6 +132,13 @@ class SessionReplyFreeze:
         if not updated:
             await db.rollback()
             raise RuntimeError(t(ERR_SESSION_REPLY_LEASE_LOST_FREEZING_INPUT))
+        await merge_chat_search_windows(
+            db,
+            uid=work.uid,
+            work_id=work.id,
+            source_work_ids=merged_ids,
+            before_message_id=max(message_ids),
+        )
         await db.commit()
         work.input_message_ids = message_ids
         work.execution_state = execution_state
@@ -243,6 +251,13 @@ class SessionReplyFreeze:
             await db.rollback()
             return None
 
+        await merge_chat_search_windows(
+            db,
+            uid=work.uid,
+            work_id=work.id,
+            source_work_ids=merged_work_ids,
+            before_message_id=max(message_ids),
+        )
         await db.commit()
         work.input_message_ids = [*frozen_message_ids, *message_ids]
         work.execution_state = execution_state

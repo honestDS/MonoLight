@@ -27,11 +27,15 @@ from app.models.memory import (
     LongTermMemoryRecord,
     LongTermMemoryStore,
 )
+from app.models.message import Message
 from app.models.profile import (
     LongTermMemoryConfig,
     Profile,
     ProfileConfig,
 )
+from app.models.retrieval import ChatHistorySearchToken, ChatHistorySearchWindow
+from app.models.session import ChatSession
+from app.models.session_reply_work_item import SessionReplyWorkItem
 from app.models.user import User
 from app.providers.database import get_db
 
@@ -46,6 +50,11 @@ API_TABLES = [
     LongTermMemoryEmbeddingRevision.__table__,
     LongTermMemoryMutationJob.__table__,
     LongTermMemoryRecord.__table__,
+    Message.__table__,
+    ChatSession.__table__,
+    SessionReplyWorkItem.__table__,
+    ChatHistorySearchToken.__table__,
+    ChatHistorySearchWindow.__table__,
 ]
 
 

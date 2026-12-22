@@ -34,14 +34,16 @@ from app.core.memory_jobs.maintenance_state import (
     record_snapshot,
     retryable,
 )
+from app.core.retrieval.collection_index import (
+    async_delete_collection,
+    async_delete_orphan_items,
+    async_upsert_collection_items,
+)
 from app.core.retrieval.hybrid import hybrid_query_collection
 from app.models.memory import LongTermMemoryRecord
 from app.providers.vector import (
-    async_delete_collection,
-    async_delete_orphan_items,
     async_get_collection_items,
     async_get_or_create_collection,
-    async_upsert_collection_items,
     async_validate_collection,
 )
 

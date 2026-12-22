@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import KNOWLEDGE_COLLECTION_CLEANUP_BATCH_LIMIT
 from app.core.crud.knowledge.base import knowledge_base_collection_owner_crud
-from app.providers.vector import async_delete_collection_if_exists
+from app.core.retrieval.collection_index import async_delete_collection_if_exists
 
 __all__ = [
     "CollectionCleanupBatchResult",
