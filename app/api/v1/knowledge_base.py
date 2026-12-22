@@ -65,6 +65,7 @@ from app.core.knowledge.organization_run import (
     submit_knowledge_organization,
 )
 from app.core.knowledge_jobs.manager import knowledge_job_manager
+from app.core.retrieval.collection_index import async_delete_collection, async_delete_collection_items
 from app.core.security import get_current_user
 from app.models.channel import ModelUsage
 from app.models.knowledge_base import (
@@ -108,11 +109,7 @@ from app.models.knowledge_base import (
     ManagedKnowledgeUpdateRequest,
 )
 from app.providers.database import get_db
-from app.providers.vector import (
-    async_create_collection,
-    async_delete_collection,
-    async_delete_collection_items,
-)
+from app.providers.vector import async_create_collection
 from app.schemas.response import StandardResponse
 
 router = APIRouter(prefix="/knowledge-base", tags=["KnowledgeBase"], dependencies=[Depends(get_current_user)], route_class=KnowledgeInputRoute)
@@ -1039,6 +1036,7 @@ async def delete_document(
         await async_delete_collection_items(
             active_embedding.collection_name,
             document.chunk_ids or [],
+            db=db,
         )
         await db.commit()
     except Exception as e:

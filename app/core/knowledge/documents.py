@@ -1,6 +1,8 @@
+import asyncio
 import uuid
 
-from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
     ERR_KB_CHUNK_OVERLAP_ERROR,
@@ -20,6 +22,8 @@ from app.core.embedding.knowledge_base_runtime import resolve_active_knowledge_b
 from app.core.exceptions import ParameterException, ResourceNotFoundException, ServerException
 from app.core.knowledge.input_limits import validate_knowledge_content
 from app.core.knowledge.migration import record_knowledge_base_migration_change
+from app.core.log import get_logger
+from app.core.retrieval.collection_index import async_delete_collection_items, async_upsert_collection_items
 from app.core.utils.text_splitter import TextSplitter
 from app.models.knowledge_base import (
     KnowledgeBase,
@@ -29,10 +33,69 @@ from app.models.knowledge_base import (
     KnowledgeBaseType,
 )
 from app.providers.vector import (
-    async_delete_collection_items,
     async_get_or_create_collection,
-    async_upsert_collection_items,
 )
+
+logger = get_logger(__name__)
+
+
+async def _wait_for_commit_task(task: asyncio.Task[None] | None) -> bool:
+    if task is None:
+        return False
+
+    gathered = asyncio.gather(task, return_exceptions=True)
+    while True:
+        try:
+            result = await asyncio.shield(gathered)
+        except asyncio.CancelledError:
+            continue
+        return not isinstance(result[0], BaseException)
+
+
+async def _recover_or_compensate_document_write(
+    db: AsyncSession,
+    *,
+    knowledge_base_uid: str,
+    knowledge_base_id: int,
+    document_uuid: str,
+    collection_name: str,
+    chunk_ids: list[str],
+    document_id: int | None = None,
+) -> KnowledgeBaseDocument | None:
+    await db.rollback()
+
+    document = None
+    if document_id is not None:
+        try:
+            async with AsyncSession(bind=db.bind, expire_on_commit=False) as recovery_db:
+                await knowledge_base_crud.lock_owned_by_id(recovery_db, uid=knowledge_base_uid, knowledge_base_id=knowledge_base_id)
+                document = await knowledge_base_document_crud.get_by_knowledge_base(
+                    recovery_db,
+                    knowledge_base_id=knowledge_base_id,
+                    document_id=document_id,
+                )
+        except SQLAlchemyError as exc:
+            logger.bind(
+                knowledge_base_id=knowledge_base_id,
+                document_id=document_id,
+                collection_name=collection_name,
+                exception_type=type(exc).__name__,
+            ).warning("Failed to verify knowledge document; keeping vectors")
+            return None
+
+    if document is not None and (document.metadata_ or {}).get("document_uuid") == document_uuid:
+        return document
+
+    try:
+        await async_delete_collection_items(collection_name, chunk_ids)
+    except Exception as exc:
+        logger.bind(
+            knowledge_base_id=knowledge_base_id,
+            document_id=document_id,
+            collection_name=collection_name,
+            exception_type=type(exc).__name__,
+        ).warning("Failed to compensate knowledge document vectors")
+    return None
 
 
 def decode_knowledge_document(raw_content: bytes) -> str:
@@ -128,7 +191,9 @@ async def create_user_knowledge_document(
         chunks=chunks,
         batch_size=batch_size,
     )
+    knowledge_base_uid = locked_kb.uid
     active_embedding = resolve_active_knowledge_base_embedding(locked_kb)
+    collection_name = active_embedding.collection_name
     document_uuid = uuid.uuid4().hex
     chunk_ids = [f"kb_{knowledge_base_id}_doc_{document_uuid}_chunk_{index}" for index in range(len(chunks))]
     metadatas = [
@@ -142,21 +207,33 @@ async def create_user_knowledge_document(
     ]
 
     try:
-        await async_get_or_create_collection(active_embedding.collection_name)
+        await async_get_or_create_collection(collection_name)
         await async_upsert_collection_items(
-            active_embedding.collection_name,
+            collection_name,
             chunk_ids,
             chunks,
             embeddings,
             metadatas,
             batch_size=batch_size,
+            db=db,
         )
-    except Exception as exc:
-        await db.rollback()
+    except BaseException as exc:
+        await _recover_or_compensate_document_write(
+            db,
+            knowledge_base_uid=knowledge_base_uid,
+            knowledge_base_id=knowledge_base_id,
+            document_uuid=document_uuid,
+            collection_name=collection_name,
+            chunk_ids=chunk_ids,
+        )
+        if not isinstance(exc, Exception):
+            raise
         raise ServerException(ERR_KB_VECTOR_WRITE_FAILED, params={"message": str(exc)}) from exc
 
     document_metadata = dict(metadata or {})
     document_metadata["document_uuid"] = document_uuid
+    document_id: int | None = None
+    commit_task: asyncio.Task[None] | None = None
     try:
         db_document = await knowledge_base_document_crud.create(
             db,
@@ -173,20 +250,36 @@ async def create_user_knowledge_document(
             },
             commit=False,
         )
+        document_id = db_document.id
         await record_knowledge_base_migration_change(
             db,
             knowledge_base=locked_kb,
             source_type=KnowledgeBaseMigrationSourceType.USER_DOCUMENT,
-            source_id=db_document.id,
+            source_id=document_id,
             action=KnowledgeBaseMigrationDeltaAction.UPSERT,
         )
-        await db.commit()
-    except Exception as exc:
-        await db.rollback()
-        try:
-            await async_delete_collection_items(active_embedding.collection_name, chunk_ids)
-        except Exception:
-            pass
+        commit_task = asyncio.create_task(db.commit())
+        await asyncio.shield(commit_task)
+    except BaseException as exc:
+        commit_succeeded = await _wait_for_commit_task(commit_task)
+        recovered_document = None
+        recovery_document_id = None
+        if commit_task is not None:
+            recovery_document_id = document_id
+        if not commit_succeeded:
+            recovered_document = await _recover_or_compensate_document_write(
+                db,
+                knowledge_base_uid=knowledge_base_uid,
+                knowledge_base_id=knowledge_base_id,
+                document_uuid=document_uuid,
+                collection_name=collection_name,
+                chunk_ids=chunk_ids,
+                document_id=recovery_document_id,
+            )
+        if not isinstance(exc, Exception):
+            raise
+        if recovered_document is not None:
+            return recovered_document
         raise ServerException(ERR_KB_DOC_SAVE_FAILED, params={"message": str(exc)}) from exc
 
     return db_document

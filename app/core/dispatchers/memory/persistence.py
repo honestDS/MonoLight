@@ -8,6 +8,7 @@ from app.core.constants import (
     ERR_MEMORY_RECALL_TOOL_DEDUPE_RECORD_INVALID,
     ERR_MEMORY_RECALL_TOOL_DEDUPE_RECORD_MISMATCHED,
     ERR_MEMORY_RECALL_TOOL_DEDUPE_RECORD_ORPHAN,
+    SESSION_REPLY_WORK_CLAIM_INFO_KEY,
 )
 from app.core.crud.session.message import message_crud
 from app.core.i18n import t
@@ -232,6 +233,7 @@ async def save_and_execute_recall(
         protocol=protocol,
         context_summary_boundary_message_id=context.upper_message_id,
         source_message_id=context.current_user_boundary_message_id,
+        session_reply_work_claim=context.db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY),
     )
     stored_tool_result = await save_tool_response(
         context.db,

@@ -10,10 +10,8 @@ from sqlalchemy.ext.asyncio import (
 
 from app.core.audit.integrity import canonical_json_dumps
 from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY
-from app.core.crud.session.message import (
-    message_crud,
-)
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim, session_reply_work_item_crud
+from app.core.session.message_store import create_chat_message
 from app.core.utils.time import to_timestamp
 from app.models.message import (
     InternalMessage,
@@ -128,19 +126,7 @@ async def save_message(
     if created_at is not None:
         obj_in_data["created_at"] = created_at
 
-    if dedupe_key is None:
-        db_obj = await message_crud.create(
-            db,
-            obj_in=obj_in_data,
-            commit=commit,
-        )
-    else:
-        db_obj = await message_crud.create_idempotent(
-            db,
-            obj_in=obj_in_data,
-            dedupe_key=dedupe_key,
-            commit=commit,
-        )
+    db_obj = await create_chat_message(db, obj_in=obj_in_data, dedupe_key=dedupe_key, commit=commit)
     message_kwargs = {
         "id": db_obj.id,
         "type": db_obj.type,

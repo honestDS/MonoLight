@@ -34,6 +34,8 @@ from app.core.notifications.protocol import (
 )
 from app.core.notifications.runtime import NotificationRuntime
 from app.core.notifications.server import NotificationServer
+from app.core.retrieval import maintenance
+from app.core.retrieval.maintenance import rebuild_search_token_cache
 from app.models.channel import ModelChannel
 from app.models.knowledge_base import (
     KnowledgeBase,
@@ -1021,6 +1023,12 @@ async def test_memory_worker_executes_both_job_domains_and_releases_notification
     async def _create_database_tables() -> None:
         pass
 
+    async def _rebuild_search_cache(stop_event: asyncio.Event) -> None:
+        await rebuild_search_token_cache(stop_event, session_factory=worker_factory)
+
+    async def _get_collection_items(*_args, **_kwargs) -> dict:
+        return {"ids": [], "documents": [], "metadatas": []}
+
     def _capture_stop_event(stop_event: asyncio.Event) -> None:
         captured_stop_events.append(stop_event)
 
@@ -1107,6 +1115,8 @@ async def test_memory_worker_executes_both_job_domains_and_releases_notification
     monkeypatch.setattr(memory_worker_module, "create_notification_runtime", _create_notification_runtime)
     monkeypatch.setattr(memory_worker_module, "create_memory_job_consumer", _create_memory_consumer)
     monkeypatch.setattr(memory_worker_module, "create_knowledge_job_consumer", _create_knowledge_consumer)
+    monkeypatch.setattr(memory_worker_module, "rebuild_search_token_cache", _rebuild_search_cache)
+    monkeypatch.setattr(maintenance.vector_backend, "async_get_collection_items", _get_collection_items)
 
     worker_task = asyncio.create_task(memory_worker_module.run_memory_worker())
     try:

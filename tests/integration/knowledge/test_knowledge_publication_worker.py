@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 
 import pytest
 from sqlalchemy import select
@@ -14,6 +15,9 @@ from app.core.knowledge.organization_types import (
 )
 from app.core.knowledge_jobs.consumer import KnowledgeJobConsumer
 from app.core.knowledge_jobs.handlers import create_default_knowledge_job_executor
+from app.core.retrieval.schemas import RetrievalChunk
+from app.core.retrieval.sparse import bm25_search
+from app.core.retrieval.tokenizer import tokenize_for_sparse_search
 from app.models.channel import ModelChannel
 from app.models.knowledge_base import (
     KnowledgeBase,
@@ -23,6 +27,7 @@ from app.models.knowledge_base import (
     KnowledgeJobStatus,
     ManagedKnowledgeItem,
 )
+from app.models.retrieval import CollectionSearchToken
 from app.providers.database.time import get_database_time
 from tests.integration.knowledge.knowledge_publication_support import (
     _add_item,
@@ -39,6 +44,7 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
     monkeypatch,
 ):
     import app.core.knowledge.organization_run as organization_run
+    import app.core.retrieval.collection_index as collection_index
 
     parent_owner = "knowledge_organization_publication-real-worker-parent"
     mutation_owner = "knowledge_organization_publication-real-worker-mutation"
@@ -104,7 +110,7 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
 
     organization_run_calls: list[dict[str, int | str]] = []
 
-    async def fake_organization_run(*_args, **kwargs):
+    async def _fake_organization_run(*_args, **kwargs):
         organization_run_calls.append(
             {
                 "uid": kwargs["uid"],
@@ -125,10 +131,10 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
     embedding_calls: list[tuple[EmbeddingRuntimeConfig, list[str]]] = []
     upsert_calls: list[tuple[str, list[str], list[str], list[list[float]], list[dict]]] = []
 
-    async def fake_get_or_create_collection(collection_name: str, **_kwargs):
+    async def _fake_get_or_create_collection(collection_name: str, **_kwargs):
         return {"name": collection_name}
 
-    async def fake_embed(
+    async def _fake_embed(
         config: EmbeddingRuntimeConfig,
         texts: list[str],
         **kwargs,
@@ -139,12 +145,13 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
         embedding_calls.append((config, list(texts)))
         return [[0.1] * 1536 for _ in texts]
 
-    async def fake_upsert(
+    async def _fake_upsert(
         collection_name: str,
         item_ids: list[str],
         documents: list[str],
         embeddings: list[list[float]],
         metadatas: list[dict],
+        batch_size: int,
         **_kwargs,
     ) -> int:
         upsert_calls.append(
@@ -158,10 +165,11 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
         )
         return len(item_ids)
 
-    monkeypatch.setattr(organization_run, "_execute_knowledge_organization_run", fake_organization_run)
-    monkeypatch.setattr("app.core.knowledge_jobs.handlers.async_get_or_create_collection", fake_get_or_create_collection)
-    monkeypatch.setattr("app.core.knowledge_jobs.handlers.embed_texts_with_config", fake_embed)
-    monkeypatch.setattr("app.core.knowledge_jobs.handlers.async_upsert_collection_items", fake_upsert)
+    monkeypatch.setattr(organization_run, "_execute_knowledge_organization_run", _fake_organization_run)
+    monkeypatch.setattr("app.core.knowledge_jobs.handlers.async_get_or_create_collection", _fake_get_or_create_collection)
+    monkeypatch.setattr("app.core.knowledge_jobs.handlers.embed_texts_with_config", _fake_embed)
+    monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", _fake_upsert)
+    monkeypatch.setattr(collection_index, "AsyncSessionLocal", session_factory)
 
     executor = create_default_knowledge_job_executor(session_factory=session_factory)
     consumer = KnowledgeJobConsumer(
@@ -170,8 +178,8 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
         poll_interval_seconds=0.01,
     )
 
-    async def wait_for_children(expected_count: int) -> list[KnowledgeJob]:
-        async def poll() -> list[KnowledgeJob]:
+    async def _wait_for_children(expected_count: int) -> list[KnowledgeJob]:
+        async def _poll() -> list[KnowledgeJob]:
             while True:
                 async with session_factory() as db:
                     children = await knowledge_job_crud.list_children(
@@ -183,11 +191,11 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
                     return children
                 await asyncio.sleep(0.01)
 
-        return await asyncio.wait_for(poll(), timeout=2.0)
+        return await asyncio.wait_for(_poll(), timeout=2.0)
 
     parent_task = asyncio.create_task(consumer._execute(parent, parent_owner))
     try:
-        children = await wait_for_children(1)
+        children = await _wait_for_children(1)
         assert organization_run_calls == [
             {
                 "uid": "user-1",
@@ -311,6 +319,22 @@ async def test_real_worker_publishes_update_and_completes_organization_parent(
     assert documents == [target_content]
     assert len(vector_ids) == len(embeddings) == len(metadatas)
     assert all(len(vector) == 1536 for vector in embeddings)
+
+    async with session_factory() as db:
+        token_rows = list((await db.execute(select(CollectionSearchToken).where(CollectionSearchToken.collection_name == collection_name).order_by(CollectionSearchToken.item_id))).scalars())
+        assert [row.item_id for row in token_rows] == target.vector_item_ids
+        expected_tokens = tokenize_for_sparse_search(target_content)
+        expected_hash = hashlib.sha256(target_content.encode("utf-8")).hexdigest()
+        for row in token_rows:
+            assert row.tokens == expected_tokens
+            assert row.content_hash == expected_hash
+
+        chunks = [RetrievalChunk(id=item_id, content=target.content) for item_id in target.vector_item_ids]
+        generation = await collection_index.collection_cache_generation(collection_name, db=db)
+        assert generation is not None
+        corpus = await collection_index.load_collection_token_corpus(collection_name, chunks, generation=generation, db=db)
+        hits = bm25_search(target_content, chunks, top_k=1, tokenized_corpus=corpus)
+        assert [(hit.id, hit.content) for hit in hits] == [(target.vector_item_ids[0], target_content)]
 
 
 @pytest.mark.asyncio

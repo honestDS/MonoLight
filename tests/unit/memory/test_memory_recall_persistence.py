@@ -17,6 +17,7 @@ from tests.memory_recall_support import memory_recall_payload
 
 class _FakeDb:
     def __init__(self):
+        self.info = {}
         self.commit_count = 0
         self.order = []
 

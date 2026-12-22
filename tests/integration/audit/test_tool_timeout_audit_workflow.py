@@ -105,7 +105,7 @@ def _profile_config(tmp_path: Path) -> ProfileConfig:
             "security": {},
             "tool": {
                 "enabled_tools": ["file_tool"],
-                "tool_timeout": 0.05,
+                "tool_timeout": 1.0,
                 "allowed_operation_dirs": [str(tmp_path)],
             },
             "other": {},

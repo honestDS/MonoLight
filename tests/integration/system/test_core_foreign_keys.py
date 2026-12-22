@@ -233,6 +233,10 @@ EXPECTED_FOREIGN_KEY_CONSTRAINTS = {
         ("id",),
         "CASCADE",
     ),
+    # search token cache
+    ("chat_history_search_token", ("message_id",), "message", ("id",), "CASCADE"),
+    ("chat_history_search_window", ("work_id",), "session_reply_work_item", ("id",), "CASCADE"),
+    ("collection_search_token", ("collection_name",), "sparse_search_collection", ("collection_name",), "CASCADE"),
 }
 
 

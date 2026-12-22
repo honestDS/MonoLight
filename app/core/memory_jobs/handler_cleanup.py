@@ -27,14 +27,12 @@ from app.core.memory_jobs.executor import (
     MemoryJobExecutionResult,
     MemoryJobLeaseLostError,
 )
+from app.core.retrieval.collection_index import async_delete_collection_items
 from app.models.memory import (
     LongTermMemoryMutationOperation,
     LongTermMemorySource,
 )
-from app.providers.vector import (
-    async_delete_collection_items,
-    async_validate_collection,
-)
+from app.providers.vector import async_validate_collection
 
 from .handler_contracts import (
     _deterministic,

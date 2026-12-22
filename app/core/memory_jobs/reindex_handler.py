@@ -56,6 +56,9 @@ from app.core.memory_jobs.maintenance_vector import (
     upsert_records,
     validate_sample_query,
 )
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
+from app.core.retrieval.collection_index import reconcile_collection_token_cache
+from app.core.retrieval.schemas import RetrievalChunk
 from app.models.memory import LongTermMemoryIndexStatus
 
 
@@ -186,6 +189,11 @@ async def _reindex_validation(
         snapshot=snapshot,
         config=build_reindex_target_config(source, target),
     )
+    chunks = [RetrievalChunk(id=record.vector_item_id, content=record.content) for record in records]
+    async with context.session_factory() as db:
+        await refresh_chat_history_cache(db, uid=context.job.uid, strict=True)
+        await reconcile_collection_token_cache(db, collection_name=payload["target"]["collection"], chunks=chunks)
+        await db.commit()
     return snapshot
 
 

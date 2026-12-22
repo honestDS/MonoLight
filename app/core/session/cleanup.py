@@ -12,6 +12,7 @@ from app.core.crud.task.background import background_task_crud
 from app.core.crud.task.scheduled import scheduled_task_crud
 from app.core.crud.terminal.session import terminal_session_crud
 from app.core.exceptions import ServerException
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.terminal.manager import cleanup_terminal_sessions_by_chat_session
 
 
@@ -21,6 +22,7 @@ async def delete_session_data(
     session_id: str,
     uid: str | None,
     is_admin: bool,
+    refresh_search_cache: bool = True,
 ) -> bool:
     session = await session_crud.get_by_session_id(db, session_id)
     if session is None or (not is_admin and session.uid != uid):
@@ -104,4 +106,6 @@ async def delete_session_data(
         is_admin=True,
         commit=False,
     )
+    if refresh_search_cache:
+        await refresh_chat_history_cache(db, uid=session.uid)
     return True

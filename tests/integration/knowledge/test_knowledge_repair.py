@@ -1,18 +1,29 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
+from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.api.v1.knowledge_base as knowledge_base_api
+import app.core.knowledge_jobs.migration_build as migration_build_module
+import app.core.knowledge_jobs.migration_switch as migration_switch_module
+import app.core.retrieval.collection_index as collection_index
+import app.providers.vector as vector_backend
+from app.core.constants import SPARSE_SEARCH_TOKENIZER_VERSION
 from app.core.crud.knowledge.job import knowledge_job_crud
+from app.core.crud.retrieval import search_token_crud
 from app.core.knowledge_jobs.handlers import create_default_knowledge_job_executor
+from app.core.retrieval.tokenizer import tokenize_for_sparse_search
 from app.core.security import get_current_user
 from app.handler import register_handlers
 from app.models.channel import ModelChannel
@@ -21,7 +32,9 @@ from app.models.knowledge_base import (
     KnowledgeBaseDocument,
     KnowledgeBaseEmbeddingDelta,
     KnowledgeBaseIndexStatus,
+    KnowledgeBaseMigrationSourceType,
     KnowledgeBaseMigrationStatus,
+    KnowledgeBaseOldCollectionCleanupStatus,
     KnowledgeBaseProfileBinding,
     KnowledgeBaseType,
     KnowledgeJob,
@@ -32,9 +45,10 @@ from app.models.knowledge_base import (
 )
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
+from app.models.retrieval import CollectionSearchToken, SparseSearchCollection
 from app.models.user import User
 from app.providers.database import get_db
-from tests.integration.knowledge.test_knowledge_migration import _patch_migration_backend, _VectorBackend
+from tests.integration.knowledge.test_knowledge_migration import _claim, _patch_migration_backend, _VectorBackend
 
 _TABLES = (
     PromptLibrary.__table__,
@@ -646,3 +660,430 @@ async def test_knowledge_base_list_counts_index_failures_independent_of_page_and
     )
     assert decreased_response.status_code == 200
     assert decreased_response.json()["data"]["repair_required_count"] == 2
+
+
+def _repair_content_hash(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def _repair_managed_item(
+    knowledge_base: KnowledgeBase,
+    *,
+    key: str,
+    content: str,
+    version: int,
+    indexed_version: int,
+    is_recallable: bool,
+    vector_item_ids: list[str],
+    deleted_at: datetime | None = None,
+    llm_maintainable: bool = False,
+) -> ManagedKnowledgeItem:
+    return ManagedKnowledgeItem(
+        knowledge_base_id=knowledge_base.id,
+        uid=knowledge_base.uid,
+        knowledge_key=key,
+        content=content,
+        content_hash=_repair_content_hash(content),
+        content_token_count=len(content.split()),
+        version=version,
+        indexed_version=indexed_version,
+        is_recallable=is_recallable,
+        vector_item_ids=vector_item_ids,
+        deleted_at=deleted_at,
+        llm_maintainable=llm_maintainable,
+    )
+
+
+async def _seed_repair_cache(
+    session_factory: async_sessionmaker[AsyncSession],
+    collection_name: str,
+    contents: dict[str, str],
+) -> None:
+    async with session_factory() as db:
+        db.add(SparseSearchCollection(collection_name=collection_name, generation=7, deleted=False))
+        await db.flush()
+        for item_id, content in contents.items():
+            db.add(
+                CollectionSearchToken(
+                    collection_name=collection_name,
+                    item_id=item_id,
+                    content_hash=_repair_content_hash(content),
+                    tokenizer_version=SPARSE_SEARCH_TOKENIZER_VERSION - 1,
+                    tokens=["stale"],
+                )
+            )
+        await db.commit()
+
+
+async def _read_repair_cache(
+    db: AsyncSession,
+    collection_name: str,
+) -> tuple[
+    int,
+    bool,
+    dict[str, tuple[str, int, tuple[str, ...]]],
+]:
+    state = await db.get(SparseSearchCollection, collection_name)
+    assert state is not None
+    tokens = (await db.scalars(select(CollectionSearchToken).where(CollectionSearchToken.collection_name == collection_name))).all()
+    return state.generation, state.deleted, {token.item_id: (token.content_hash, token.tokenizer_version, tuple(token.tokens)) for token in tokens}
+
+
+async def _poison_rebuilt_repair_cache(
+    session_factory: async_sessionmaker[AsyncSession],
+    collection_name: str,
+    page: dict,
+) -> int:
+    async with session_factory() as db:
+        state = await db.get(SparseSearchCollection, collection_name)
+        assert state is not None
+        generation = state.generation
+        for index, (item_id, content) in enumerate(zip(page["ids"], page["documents"], strict=True)):
+            token = await db.get(CollectionSearchToken, (collection_name, item_id))
+            assert token is not None
+            token.content_hash = "0" * 64
+            token.tokenizer_version = SPARSE_SEARCH_TOKENIZER_VERSION
+            token.tokens = ["stale"]
+            if index % 2:
+                token.content_hash = _repair_content_hash(content)
+                token.tokenizer_version = SPARSE_SEARCH_TOKENIZER_VERSION - 1
+        await db.commit()
+        return generation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("knowledge_base_type", [KnowledgeBaseType.USER, KnowledgeBaseType.LLM_MANAGED])
+@pytest.mark.parametrize("failure_scope", ["none", "target_cache", "old_cache"])
+async def test_repair_reconciles_target_and_old_collection_caches(
+    api_client: AsyncClient,
+    db_session: AsyncSession,
+    repair_database: async_sessionmaker[AsyncSession],
+    embedding_channel: ModelChannel,
+    monkeypatch: pytest.MonkeyPatch,
+    knowledge_base_type: KnowledgeBaseType,
+    failure_scope: str,
+) -> None:
+    backend = _VectorBackend()
+    _patch_migration_backend(monkeypatch, backend)
+    # Keep the real cache-aware vector operations; replace only their external backend.
+    monkeypatch.setattr(collection_index, "AsyncSessionLocal", repair_database)
+    monkeypatch.setattr(vector_backend, "async_upsert_collection_items", backend.upsert)
+    monkeypatch.setattr(vector_backend, "async_delete_collection_items", backend.delete_items)
+    monkeypatch.setattr(migration_build_module, "async_upsert_collection_items", collection_index.async_upsert_collection_items)
+    monkeypatch.setattr(migration_build_module, "async_delete_collection_items", collection_index.async_delete_collection_items)
+
+    selected = await _create_knowledge_base(db_session, embedding_channel, uid="repair-owner", name="cache-selected", knowledge_base_type=knowledge_base_type)
+    sibling = await _create_knowledge_base(db_session, embedding_channel, uid="repair-owner", name="cache-sibling")
+    foreign = await _create_knowledge_base(db_session, embedding_channel, uid="repair-other", name="cache-foreign")
+    assert selected.id is not None and selected.active_collection_name
+    old_collection = selected.active_collection_name
+    selected.index_status = KnowledgeBaseIndexStatus.FAILED
+
+    documents: list[KnowledgeBaseDocument] = []
+    managed_items: list[ManagedKnowledgeItem] = []
+    source_type = KnowledgeBaseMigrationSourceType.USER_DOCUMENT
+    if knowledge_base_type == KnowledgeBaseType.USER:
+        documents = [
+            KnowledgeBaseDocument(
+                knowledge_base_id=selected.id,
+                filename="first.txt",
+                content="Alpha bravo charlie delta echo foxtrot golf hotel.",
+                chunk_size=28,
+                chunk_overlap=4,
+                batch_size=2,
+                chunk_count=2,
+                chunk_ids=["missing-doc-a-1", "missing-doc-a-2"],
+                metadata_={"document_uuid": "repair-cache-first"},
+            ),
+            KnowledgeBaseDocument(
+                knowledge_base_id=selected.id,
+                filename="second.txt",
+                content="India juliet kilo.",
+                chunk_size=28,
+                chunk_overlap=4,
+                batch_size=2,
+                chunk_count=1,
+                chunk_ids=["missing-doc-b"],
+                metadata_={"document_uuid": "repair-cache-second"},
+            ),
+        ]
+    if knowledge_base_type == KnowledgeBaseType.LLM_MANAGED:
+        source_type = KnowledgeBaseMigrationSourceType.MANAGED_KNOWLEDGE
+        managed_items = [
+            _repair_managed_item(
+                selected,
+                key="published-a",
+                content="Alpha published knowledge.",
+                version=2,
+                indexed_version=2,
+                is_recallable=True,
+                vector_item_ids=["missing-managed-a"],
+                llm_maintainable=True,
+            ),
+            _repair_managed_item(
+                selected,
+                key="published-b",
+                content="Bravo published knowledge.",
+                version=3,
+                indexed_version=3,
+                is_recallable=True,
+                vector_item_ids=["missing-managed-b"],
+            ),
+            _repair_managed_item(
+                selected,
+                key="unpublished",
+                content="Unpublished knowledge must stay hidden.",
+                version=1,
+                indexed_version=0,
+                is_recallable=False,
+                vector_item_ids=[],
+            ),
+            _repair_managed_item(
+                selected,
+                key="deleted",
+                content="Deleted knowledge must stay deleted.",
+                version=2,
+                indexed_version=1,
+                is_recallable=False,
+                vector_item_ids=["missing-deleted"],
+                deleted_at=datetime(2026, 1, 1),
+            ),
+        ]
+    db_session.add_all(documents + managed_items)
+    for other in (sibling, foreign):
+        db_session.add(
+            KnowledgeBaseDocument(
+                knowledge_base_id=other.id,
+                filename="untouched.txt",
+                content=f"Untouched {other.name}.",
+                chunk_size=100,
+                chunk_overlap=10,
+                batch_size=2,
+                chunk_count=1,
+                chunk_ids=["shared-ghost"],
+                metadata_={},
+            )
+        )
+    await db_session.commit()
+
+    document_snapshots = {}
+    managed_snapshots = {}
+    original_managed_vectors = {}
+    expected_sources = {}
+    expected_versions = {}
+    old_cache_contents = {"shared-ghost": "Orphan vector without a source."}
+    for document in documents:
+        await db_session.refresh(document)
+        document_snapshots[document.id] = document.model_dump(exclude={"chunk_ids", "chunk_count", "updated_at"})
+        expected_sources[document.id] = document.content
+        for item_id in document.chunk_ids:
+            old_cache_contents[item_id] = document.content
+    for item in managed_items:
+        await db_session.refresh(item)
+        managed_snapshots[item.id] = item.model_dump(exclude={"vector_item_ids", "updated_at"})
+        original_managed_vectors[item.id] = list(item.vector_item_ids)
+        for item_id in item.vector_item_ids:
+            old_cache_contents[item_id] = item.content
+    for item in managed_items[:2]:
+        expected_sources[item.id] = item.content
+        expected_versions[item.id] = item.version
+    await db_session.commit()
+
+    await backend.upsert(old_collection, ["shared-ghost"], [old_cache_contents["shared-ghost"]], [[1.0, 2.0]], [{"knowledge_base_id": selected.id}])
+    await _seed_repair_cache(repair_database, old_collection, old_cache_contents)
+    for other in (sibling, foreign):
+        content = f"Untouched {other.name}."
+        await backend.upsert(other.active_collection_name, ["shared-ghost"], [content], [[1.0, 2.0]], [{"knowledge_base_id": other.id}])
+        await _seed_repair_cache(repair_database, other.active_collection_name, {"shared-ghost": content})
+
+    async with repair_database() as db:
+        old_cache_before = await _read_repair_cache(db, old_collection)
+        other_caches = {}
+        other_bases = {}
+        for other in (sibling, foreign):
+            other_caches[other.active_collection_name] = await _read_repair_cache(db, other.active_collection_name)
+            stored = await db.get(KnowledgeBase, other.id)
+            assert stored is not None
+            other_bases[other.id] = stored.model_dump()
+    other_vectors = {other.active_collection_name: deepcopy(backend.collections[other.active_collection_name]) for other in (sibling, foreign)}
+
+    response = await api_client.post(f"/api/v1/knowledge-base/repair?kb_id={selected.id}", json={"dedupe_key": "repair-cache-regression"})
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["total"] == 1
+    repair = data["items"][0]
+    assert repair["id"] == selected.id
+    target_collection = repair["target_collection_name"]
+    migration_job_id = repair["migration_job_id"]
+    assert target_collection and target_collection != old_collection
+    assert migration_job_id is not None
+    await db_session.commit()
+    await _seed_repair_cache(repair_database, target_collection, {"shared-ghost": "Target ghost without a source."})
+
+    seed_generation = None
+
+    async def _get_target_items(name: str, **kwargs):
+        nonlocal seed_generation
+        page = await backend.list_items(name, **kwargs)
+        if name == target_collection and seed_generation is None:
+            # Upserts refresh the cache, so introduce stale entries just before validation reconciles it.
+            assert len(page["ids"]) >= 2
+            seed_generation = await _poison_rebuilt_repair_cache(repair_database, name, page)
+        return page
+
+    monkeypatch.setattr(migration_switch_module, "async_get_collection_items", _get_target_items)
+    original_put = search_token_crud.put_collection_tokens
+    original_delete = search_token_crud.delete_collection_tokens
+    faults = []
+
+    async def _fail_target_put(db: AsyncSession, *, collection_name: str, entries: list[dict]) -> None:
+        if collection_name == target_collection and seed_generation is not None:
+            faults.append("target_cache")
+            await db.execute(text("SELECT * FROM repair_missing_cache_table"))
+        await original_put(db, collection_name=collection_name, entries=entries)
+
+    async def _fail_old_delete(db: AsyncSession, *, collection_name: str, **kwargs) -> None:
+        if collection_name == old_collection:
+            faults.append("old_cache")
+            await db.execute(text("SELECT * FROM repair_missing_cache_table"))
+        await original_delete(db, collection_name=collection_name, **kwargs)
+
+    if failure_scope == "target_cache":
+        monkeypatch.setattr(search_token_crud, "put_collection_tokens", _fail_target_put)
+    if failure_scope == "old_cache":
+        monkeypatch.setattr(search_token_crud, "delete_collection_tokens", _fail_old_delete)
+
+    worker_id = "repair-cache-migration-worker"
+    claimed = await _claim(repair_database, uid=selected.uid, job_id=migration_job_id, owner=worker_id)
+    executor = create_default_knowledge_job_executor(session_factory=repair_database)
+    if failure_scope == "target_cache":
+        with pytest.raises(SQLAlchemyError, match="repair_missing_cache_table"):
+            await executor.execute_claimed(claimed, worker_id)
+        assert faults == ["target_cache"]
+        async with repair_database() as db:
+            current = await db.get(KnowledgeBase, selected.id)
+            job = await db.get(KnowledgeJob, migration_job_id)
+            assert current is not None and current.active_collection_name == old_collection
+            assert current.migration_status == KnowledgeBaseMigrationStatus.VALIDATING
+            assert current.index_status == KnowledgeBaseIndexStatus.FAILED
+            assert current.old_collection_name is None
+            assert current.old_collection_cleanup_status == KnowledgeBaseOldCollectionCleanupStatus.NONE
+            assert job is not None and job.status == KnowledgeJobStatus.RUNNING
+            assert job.locked_by == worker_id and job.attempt_count == 1
+            assert await db.scalar(select(func.count()).select_from(KnowledgeJob)) == 1
+            assert await _read_repair_cache(db, old_collection) == old_cache_before
+            failed_cache = await _read_repair_cache(db, target_collection)
+            assert failed_cache[0] == seed_generation and failed_cache[1] is False
+            assert set(failed_cache[2]) == set(backend.collections[target_collection]["items"]) | {"shared-ghost"}
+            assert all(token[2] == ("stale",) for token in failed_cache[2].values())
+            for document in documents:
+                stored = await db.get(KnowledgeBaseDocument, document.id)
+                assert stored is not None and stored.chunk_ids == document.chunk_ids
+            for item in managed_items:
+                stored = await db.get(ManagedKnowledgeItem, item.id)
+                assert stored is not None and stored.vector_item_ids == original_managed_vectors[item.id]
+        assert old_collection in backend.collections
+        monkeypatch.setattr(search_token_crud, "put_collection_tokens", original_put)
+
+    execution = await executor.execute_claimed(claimed, worker_id)
+    assert execution.finalized is True
+    assert seed_generation is not None
+    target_items = backend.collections[target_collection]["items"]
+    assert isinstance(target_items, dict)
+    rebuilt_by_source = {}
+    expected_cache = {}
+    for item_id, vector in target_items.items():
+        metadata = vector["metadata"]
+        source_id = metadata["migration_source_id"]
+        assert metadata["migration_source_type"] == source_type.value
+        assert source_id in expected_sources
+        assert vector["document"] in expected_sources[source_id]
+        assert len(vector["embedding"]) == 2
+        if source_type == KnowledgeBaseMigrationSourceType.MANAGED_KNOWLEDGE:
+            assert metadata["managed_knowledge_version"] == expected_versions[source_id]
+        rebuilt_by_source.setdefault(source_id, []).append(item_id)
+        content = vector["document"]
+        expected_cache[item_id] = (_repair_content_hash(content), SPARSE_SEARCH_TOKENIZER_VERSION, tuple(tokenize_for_sparse_search(content)))
+    assert set(rebuilt_by_source) == set(expected_sources)
+    assert "shared-ghost" not in target_items
+
+    async with repair_database() as db:
+        current = await db.get(KnowledgeBase, selected.id)
+        job = await db.get(KnowledgeJob, migration_job_id)
+        cleanup = await db.scalar(
+            select(KnowledgeJob).where(
+                KnowledgeJob.parent_job_id == migration_job_id,
+                KnowledgeJob.operation == KnowledgeJobOperation.OLD_COLLECTION_CLEANUP,
+            )
+        )
+        assert current is not None and current.active_collection_name == target_collection
+        assert current.migration_status == KnowledgeBaseMigrationStatus.SUCCEEDED
+        assert current.index_status == KnowledgeBaseIndexStatus.READY
+        assert current.old_collection_name == old_collection
+        assert current.old_collection_cleanup_status == KnowledgeBaseOldCollectionCleanupStatus.PENDING
+        assert job is not None and job.status == KnowledgeJobStatus.SUCCEEDED
+        assert cleanup is not None and cleanup.id is not None and cleanup.status == KnowledgeJobStatus.PENDING
+        assert current.old_collection_cleanup_job_id == cleanup.id
+        assert await db.scalar(select(func.count()).select_from(KnowledgeJob)) == 2
+        target_cache = await _read_repair_cache(db, target_collection)
+        assert target_cache[0] > seed_generation and target_cache[1] is False
+        assert target_cache[2] == expected_cache
+        assert await _read_repair_cache(db, old_collection) == old_cache_before
+        for document in documents:
+            migrated = await db.get(KnowledgeBaseDocument, document.id)
+            assert migrated is not None
+            assert migrated.model_dump(exclude={"chunk_ids", "chunk_count", "updated_at"}) == document_snapshots[document.id]
+            assert set(migrated.chunk_ids) == set(rebuilt_by_source[document.id])
+            assert migrated.chunk_count == len(migrated.chunk_ids)
+        for item in managed_items:
+            migrated = await db.get(ManagedKnowledgeItem, item.id)
+            assert migrated is not None
+            assert migrated.model_dump(exclude={"vector_item_ids", "updated_at"}) == managed_snapshots[item.id]
+            expected_ids = rebuilt_by_source.get(item.id, original_managed_vectors[item.id])
+            assert set(migrated.vector_item_ids) == set(expected_ids)
+
+    target_vectors = deepcopy(backend.collections[target_collection])
+    cleanup_worker = "repair-cache-cleanup-worker"
+    cleanup_claim = await _claim(repair_database, uid=selected.uid, job_id=cleanup.id, owner=cleanup_worker)
+    if failure_scope == "old_cache":
+        with pytest.raises(SQLAlchemyError, match="repair_missing_cache_table"):
+            await executor.execute_claimed(cleanup_claim, cleanup_worker)
+        assert faults == ["old_cache"]
+        async with repair_database() as db:
+            current = await db.get(KnowledgeBase, selected.id)
+            job = await db.get(KnowledgeJob, cleanup.id)
+            assert current is not None and current.active_collection_name == target_collection
+            assert current.migration_status == KnowledgeBaseMigrationStatus.SUCCEEDED
+            assert current.old_collection_cleanup_status == KnowledgeBaseOldCollectionCleanupStatus.RUNNING
+            assert current.old_collection_cleanup_at is None
+            assert job is not None and job.status == KnowledgeJobStatus.RUNNING
+            assert job.locked_by == cleanup_worker and job.attempt_count == 1
+            assert await db.scalar(select(func.count()).select_from(KnowledgeJob)) == 2
+            assert await _read_repair_cache(db, old_collection) == old_cache_before
+            assert await _read_repair_cache(db, target_collection) == target_cache
+        assert old_collection not in backend.collections
+        monkeypatch.setattr(search_token_crud, "delete_collection_tokens", original_delete)
+
+    cleanup_execution = await executor.execute_claimed(cleanup_claim, cleanup_worker)
+    assert cleanup_execution.finalized is True
+    assert old_collection not in backend.collections
+    assert backend.collections[target_collection] == target_vectors
+    if failure_scope == "none":
+        assert faults == []
+    async with repair_database() as db:
+        current = await db.get(KnowledgeBase, selected.id)
+        job = await db.get(KnowledgeJob, cleanup.id)
+        assert current is not None and current.active_collection_name == target_collection
+        assert current.old_collection_cleanup_status == KnowledgeBaseOldCollectionCleanupStatus.SUCCEEDED
+        assert current.old_collection_cleanup_at is not None
+        assert job is not None and job.status == KnowledgeJobStatus.SUCCEEDED
+        assert await db.scalar(select(func.count()).select_from(KnowledgeJob)) == 2
+        old_cache = await _read_repair_cache(db, old_collection)
+        assert old_cache[0] > old_cache_before[0] and old_cache[1] is True and old_cache[2] == {}
+        assert await _read_repair_cache(db, target_collection) == target_cache
+        for other in (sibling, foreign):
+            untouched = await db.get(KnowledgeBase, other.id)
+            assert untouched is not None and untouched.migration_job_id is None
+            assert untouched.model_dump() == other_bases[other.id]
+            assert await _read_repair_cache(db, other.active_collection_name) == other_caches[other.active_collection_name]
+            assert backend.collections[other.active_collection_name] == other_vectors[other.active_collection_name]

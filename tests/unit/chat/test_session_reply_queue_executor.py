@@ -145,6 +145,9 @@ def _isolate_confirmed_tool_runtime_dependencies(monkeypatch):
     async def persist_todo_snapshot(_db, *, uid, session_id, tool_results):
         return None
 
+    async def _no_op_refresh(_db, *, uid):
+        return None
+
     monkeypatch.setattr(
         executor_confirmed_module,
         "session_crud",
@@ -160,6 +163,7 @@ def _isolate_confirmed_tool_runtime_dependencies(monkeypatch):
         "persist_session_todo_snapshot_on_tool_results",
         persist_todo_snapshot,
     )
+    monkeypatch.setattr(executor_lifecycle_module, "refresh_chat_history_cache", _no_op_refresh)
 
 
 @pytest.fixture(autouse=True)

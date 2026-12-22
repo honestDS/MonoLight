@@ -12,10 +12,14 @@ from app.core.constants import (
 )
 from app.core.crud.session.message import message_crud
 from app.core.i18n import t
-from app.core.retrieval.schemas import RetrievalChunk, RetrievalHit
+from app.core.retrieval.chat_cache import (
+    build_chat_history_chunks,
+    load_chat_token_corpus,
+    refresh_chat_history_cache,
+    register_chat_search_window,
+)
+from app.core.retrieval.schemas import RetrievalHit
 from app.core.retrieval.sparse import bm25_search
-from app.core.utils.context_messages import message_token_text
-from app.core.utils.message_parser import parse_db_messages_to_internal
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +48,7 @@ class ChatHistoryRecallService:
         top_k: int = 5,
         candidate_k: int | None = None,
         before_message_id: int | None = None,
+        work_id: int | None = None,
     ) -> ChatHistoryRecallResult:
         normalized_uid = uid.strip() if isinstance(uid, str) else ""
         if not normalized_uid:
@@ -73,44 +78,27 @@ class ChatHistoryRecallService:
             limit=effective_candidate_k,
         )
 
-        raw_messages_by_id = {message.id: message for message in raw_messages if message.id is not None}
-        candidates: list[tuple[int, str, str, datetime | None, str | None]] = []
-        for internal_message in parse_db_messages_to_internal(raw_messages):
-            if internal_message.id is None:
-                continue
-            try:
-                content = message_token_text(internal_message).strip()
-            except Exception:
-                continue
-            if not content:
-                continue
-            role = internal_message.role.value if hasattr(internal_message.role, "value") else str(internal_message.role)
-            raw_message = raw_messages_by_id.get(internal_message.id)
-            candidates.append(
-                (
-                    internal_message.id,
-                    role,
-                    content,
-                    raw_message.created_at if raw_message is not None else None,
-                    raw_message.session_id if raw_message is not None else None,
-                )
-            )
-
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        chunks = [
-            RetrievalChunk(
-                id=str(message_id),
-                content=content,
-                metadata={
-                    "message_id": message_id,
-                    "role": role,
-                    "created_at": created_at,
-                    "session_id": session_id,
-                },
-            )
-            for message_id, role, content, created_at, session_id in candidates
-        ]
-        hits = await asyncio.to_thread(bm25_search, normalized_query, chunks, top_k)
+        chunks = build_chat_history_chunks(raw_messages)
+        await register_chat_search_window(
+            db,
+            uid=normalized_uid,
+            work_id=work_id,
+            before_message_id=before_message_id,
+            candidate_k=effective_candidate_k,
+        )
+        corpus = await load_chat_token_corpus(db, uid=normalized_uid, raw_messages=raw_messages, chunks=chunks)
+        await refresh_chat_history_cache(
+            db,
+            uid=normalized_uid,
+            extra_window=(before_message_id, effective_candidate_k),
+        )
+        hits = await asyncio.to_thread(
+            bm25_search,
+            normalized_query,
+            chunks,
+            top_k,
+            tokenized_corpus=corpus,
+        )
         return ChatHistoryRecallResult(items=self._build_items(hits))
 
     @staticmethod

@@ -305,9 +305,18 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
     captured_stop_event = None
     consumers = {}
     runtime_active_at_start = []
+    maintenance_started = asyncio.Event()
+    maintenance_stop_events = []
+    maintenance_completed = []
 
     async def create_tables():
         events.append("tables")
+
+    async def _rebuild_search_token_cache(stop_event):
+        maintenance_stop_events.append(stop_event)
+        maintenance_started.set()
+        await stop_event.wait()
+        maintenance_completed.append(True)
 
     def install_shutdown_signal_handlers(stop_event):
         nonlocal captured_stop_event
@@ -340,13 +349,14 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
 
     monkeypatch.setattr(memory_worker, "install_shutdown_signal_handlers", install_shutdown_signal_handlers)
     monkeypatch.setattr(memory_worker, "create_database_tables", create_tables)
+    monkeypatch.setattr(memory_worker, "rebuild_search_token_cache", _rebuild_search_token_cache)
     monkeypatch.setattr(memory_worker, "create_memory_job_consumer", create_memory_job_consumer)
     monkeypatch.setattr(memory_worker, "create_knowledge_job_consumer", create_knowledge_job_consumer)
 
     task = asyncio.create_task(memory_worker.run_memory_worker())
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    await asyncio.wait_for(maintenance_started.wait(), timeout=1)
     assert captured_stop_event is not None
+    assert not task.done()
     captured_stop_event.set()
     await task
 
@@ -359,6 +369,9 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
         "knowledge-stop",
         "memory-stop",
     ]
+    assert len(maintenance_stop_events) == 1
+    assert maintenance_stop_events[0] is captured_stop_event
+    assert maintenance_completed == [True]
     assert len(notification_runtimes) == 1
     runtime = notification_runtimes[0]
     subscriptions = runtime.subscriptions

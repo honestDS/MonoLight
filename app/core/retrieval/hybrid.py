@@ -2,10 +2,12 @@ import asyncio
 import time
 
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.constants import ERR_DENSE_RETRIEVAL_FAILED, ERR_KB_DENSE_RETRIEVAL_FAILED
 from app.core.i18n import t
 from app.core.log import get_logger
+from app.core.retrieval.collection_index import collection_cache_generation, load_collection_token_corpus
 from app.core.retrieval.fusion import reciprocal_rank_fusion
 from app.core.retrieval.schemas import RetrievalChunk, RetrievalHit
 from app.core.retrieval.sparse import bm25_search
@@ -70,10 +72,23 @@ def dense_search(collection_name: str, query_embedding: list[float], candidate_k
     return dense_hits
 
 
-def sparse_search(collection_name: str, query: str, candidate_k: int) -> list[RetrievalHit]:
-    collection_items = get_collection_items(collection_name, include=["documents", "metadatas"])
+async def sparse_search(collection_name: str, query: str, candidate_k: int) -> list[RetrievalHit]:
+    try:
+        generation = await collection_cache_generation(collection_name)
+    except SQLAlchemyError as exc:
+        logger.bind(collection_name=collection_name, retrieval_type="sparse", cache_stage="generation", exception_type=type(exc).__name__).warning("Sparse token cache unavailable; using fresh tokenization")
+        generation = None
+
+    collection_items = await asyncio.to_thread(get_collection_items, collection_name, include=["documents", "metadatas"])
     chunks = parse_chroma_collection_items(collection_items)
-    sparse_hits = bm25_search(query, chunks, candidate_k)
+    corpus = None
+    if generation is not None:
+        try:
+            corpus = await load_collection_token_corpus(collection_name, chunks, generation=generation)
+        except SQLAlchemyError as exc:
+            logger.bind(collection_name=collection_name, retrieval_type="sparse", cache_stage="corpus", exception_type=type(exc).__name__).warning("Sparse token cache unavailable; using fresh tokenization")
+
+    sparse_hits = await asyncio.to_thread(bm25_search, query, chunks, candidate_k, tokenized_corpus=corpus)
     return sparse_hits
 
 
@@ -96,7 +111,7 @@ async def hybrid_query_collection(
 
     dense_started = time.perf_counter()
     dense_task = asyncio.to_thread(dense_search, collection_name, query_embedding, dense_candidate_k)
-    sparse_task = asyncio.to_thread(sparse_search, collection_name, query, sparse_candidate_k)
+    sparse_task = sparse_search(collection_name, query, sparse_candidate_k)
     dense_result, sparse_result = await asyncio.gather(dense_task, sparse_task, return_exceptions=True)
     recall_latency_ms = (time.perf_counter() - dense_started) * 1000
 

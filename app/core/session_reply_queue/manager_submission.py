@@ -35,6 +35,7 @@ from app.core.crud.session.subagent import subagent_crud
 from app.core.crud.session.subagent_revision import bump_subagent_board_revisions
 from app.core.exceptions import ForbiddenException, ParameterException
 from app.core.i18n import get_current_locale, t
+from app.core.session.message_store import persist_chat_message
 from app.core.utils.dispatcher.frozen_context import serialize_frozen_context_messages
 from app.core.utils.time import to_timestamp
 from app.models.audit import AuditRecordStatus
@@ -172,7 +173,7 @@ class SessionReplySubmission:
                 await ensure_sqlite_outer_transaction(db)
                 try:
                     async with db.begin_nested():
-                        await message_crud.persist(db, message=message_row, commit=False)
+                        await persist_chat_message(db, message=message_row, commit=False, refresh_cache=False)
                 except IntegrityError:
                     message_row = await message_crud.get_by_dedupe_key(db, idempotent_dedupe_key)
                     if message_row is None:
@@ -267,7 +268,7 @@ class SessionReplySubmission:
                 message_row.attachments = None
                 message_row.profile_id = profile_id
                 message_row.is_processed = False
-            await message_crud.persist(db, message=message_row, commit=False)
+            await persist_chat_message(db, message=message_row, commit=False)
             await audit_crud.close_pending(
                 db,
                 audit_record_id=current_confirmation_id,
@@ -344,7 +345,7 @@ class SessionReplySubmission:
                 message_row.profile_id = profile_id
                 message_row.is_processed = False
             try:
-                await message_crud.persist(db, message=message_row, commit=False)
+                await persist_chat_message(db, message=message_row, commit=False, refresh_cache=False)
                 invalid_input_feedback = t(
                     ERR_AUDIT_HIGH_RISK_CONFIRMATION_INVALID_INPUT if requires_high_risk_override else ERR_AUDIT_CONFIRMATION_INVALID_INPUT,
                     locale=current_confirmation.language,
@@ -417,7 +418,7 @@ class SessionReplySubmission:
             message_row.attachments = None
             message_row.profile_id = profile_id
             message_row.is_processed = True
-        await message_crud.persist(db, message=message_row, commit=False)
+        await persist_chat_message(db, message=message_row, commit=False)
         claimed_record, claim_token = await audit_crud.claim_pending_for_execution(
             db,
             audit_record_id=current_confirmation_id,
@@ -468,7 +469,7 @@ class SessionReplySubmission:
                 message_row.attachments = attachments
                 message_row.profile_id = profile_id
                 message_row.is_processed = False
-                await message_crud.persist(db, message=message_row, commit=False)
+                await persist_chat_message(db, message=message_row, commit=False, refresh_cache=False)
             else:
                 message_row = None
             initial_message, work = await self._enqueue_foreground_message(

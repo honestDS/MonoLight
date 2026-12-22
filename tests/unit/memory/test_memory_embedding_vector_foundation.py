@@ -672,11 +672,11 @@ async def test_hybrid_query_collection_uses_generic_dense_error_when_dense_searc
     def raise_dense(*_args):
         raise RuntimeError("dense backend failed")
 
-    def empty_sparse(*_args):
+    async def _empty_sparse(*_args):
         return []
 
     monkeypatch.setattr(hybrid_module, "dense_search", raise_dense)
-    monkeypatch.setattr(hybrid_module, "sparse_search", empty_sparse)
+    monkeypatch.setattr(hybrid_module, "sparse_search", _empty_sparse)
 
     with pytest.raises(HTTPException) as exc_info:
         await hybrid_module.hybrid_query_collection(
@@ -695,11 +695,11 @@ async def test_hybrid_query_knowledge_base_preserves_legacy_dense_error(monkeypa
     def raise_dense(*_args):
         raise RuntimeError("dense backend failed")
 
-    def empty_sparse(*_args):
+    async def _empty_sparse(*_args):
         return []
 
     monkeypatch.setattr(hybrid_module, "dense_search", raise_dense)
-    monkeypatch.setattr(hybrid_module, "sparse_search", empty_sparse)
+    monkeypatch.setattr(hybrid_module, "sparse_search", _empty_sparse)
 
     with pytest.raises(HTTPException) as exc_info:
         await hybrid_module.hybrid_query_knowledge_base(

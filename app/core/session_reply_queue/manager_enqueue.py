@@ -15,6 +15,8 @@ from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.session import session_crud
 from app.core.exceptions import ParameterException, ResourceNotFoundException
 from app.core.i18n import get_current_locale, t
+from app.core.retrieval.chat_cache import refresh_chat_history_cache, register_chat_search_window
+from app.core.session.message_store import persist_chat_message
 from app.core.utils.time import to_timestamp
 from app.models.agent_work import AgentWorkReportTarget, AgentWorkSpec
 from app.models.message import (
@@ -25,7 +27,7 @@ from app.models.message import (
     MessageType,
     decode_message_content,
 )
-from app.models.profile import Profile
+from app.models.profile import Profile, ProfileConfig
 from app.models.session_reply_work_item import (
     SessionReplySourceType,
     SessionReplyWorkCategory,
@@ -44,6 +46,26 @@ from .manager_common import (
 __all__ = [
     "SessionReplyEnqueue",
 ]
+
+
+async def _retain_chat_search_window(
+    db: AsyncSession,
+    *,
+    uid: str,
+    profile: Profile,
+    work: SessionReplyWorkItem,
+    message_id: int | None,
+) -> None:
+    memory = ProfileConfig.model_validate(profile.configs or {}).memory
+    if memory.enabled:
+        await register_chat_search_window(
+            db,
+            uid=uid,
+            work_id=work.id,
+            before_message_id=message_id,
+            candidate_k=memory.chat_history.candidate_k,
+        )
+    await refresh_chat_history_cache(db, uid=uid)
 
 
 class SessionReplyEnqueue:
@@ -179,7 +201,7 @@ class SessionReplyEnqueue:
                 profile_id=profile_id,
                 is_processed=False,
             )
-            await message_crud.persist(db, message=message_row, commit=False)
+            await persist_chat_message(db, message=message_row, commit=False, refresh_cache=False)
         elif message_row.uid != uid or message_row.session_id != session_id or message_row.profile_id != profile_id:
             raise ValueError(t(ERR_PERSISTED_USER_MESSAGE_MISMATCH))
 
@@ -225,6 +247,8 @@ class SessionReplyEnqueue:
             state["additional_system_prompt"] = cleaned_additional_system_prompt
         work.execution_state = state
         db.add(work)
+        if profile_id > 0 and message_row.type == MessageType.TEXT:
+            await _retain_chat_search_window(db, uid=uid, profile=profile, work=work, message_id=message_row.id)
         if commit:
             await db.commit()
             await db.refresh(message_row)

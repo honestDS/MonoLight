@@ -21,7 +21,9 @@ from app.models.channel import ModelChannel
 from app.models.message import Message
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
+from app.models.retrieval import ChatHistorySearchToken, ChatHistorySearchWindow
 from app.models.session import ChatSession
+from app.models.session_reply_work_item import SessionReplyWorkItem
 from app.models.system_setting import SystemSetting
 from app.models.user import User
 from tests.database_support import clone_sqlite_schema
@@ -89,7 +91,14 @@ async def db_session() -> AsyncGenerator[AsyncSession]:
         await connection.run_sync(
             lambda sync_connection: SQLModel.metadata.create_all(
                 sync_connection,
-                tables=[Message.__table__, ChatSession.__table__],
+                tables=[
+                    Message.__table__,
+                    ChatSession.__table__,
+                    Profile.__table__,
+                    SessionReplyWorkItem.__table__,
+                    ChatHistorySearchToken.__table__,
+                    ChatHistorySearchWindow.__table__,
+                ],
             )
         )
 

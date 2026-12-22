@@ -18,6 +18,7 @@ from app.core.crud.session.terminal_watch import get_terminal_watch_deliveries, 
 from app.core.crud.task.background import background_task_crud
 from app.core.log import get_logger
 from app.core.prompts import TERMINAL_AUTO_WATCH_RESUME_INSTRUCTION_PROMPT
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.terminal.read_progress import (
     get_terminal_read_progress,
     record_terminal_output,
@@ -749,6 +750,7 @@ async def prepare_terminal_auto_watch_resume(
         )
         if not marked:
             raise RuntimeError("Terminal auto-watch work could not be completed")
+        await refresh_chat_history_cache(db, uid=work.uid)
         await db.commit()
         return False
 
