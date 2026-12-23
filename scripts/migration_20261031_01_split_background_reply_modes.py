@@ -61,22 +61,14 @@ _MESSAGE_TABLE = Table(
 def _table_columns(sync_connection) -> dict[str, set[str]]:
     inspector = inspect(sync_connection)
     names = set(inspector.get_table_names())
-    return {
-        table: {str(column["name"]) for column in inspector.get_columns(table)}
-        for table in (_BACKGROUND_TASK, _WORK_ITEM, _AUDIT_RECORD, _MESSAGE)
-        if table in names
-    }
+    return {table: {str(column["name"]) for column in inspector.get_columns(table)} for table in (_BACKGROUND_TASK, _WORK_ITEM, _AUDIT_RECORD, _MESSAGE) if table in names}
 
 
 def _table_index_names(sync_connection, table_name: str) -> set[str]:
     inspector = inspect(sync_connection)
     if table_name not in set(inspector.get_table_names()):
         return set()
-    return {
-        str(index["name"])
-        for index in inspector.get_indexes(table_name)
-        if index.get("name")
-    }
+    return {str(index["name"]) for index in inspector.get_indexes(table_name) if index.get("name")}
 
 
 def _positive_int(value: Any) -> bool:
@@ -95,14 +87,7 @@ async def _migrate_background_tasks(session: AsyncSession) -> set[int]:
     resume_agent_task_ids: set[int] = set()
     last_id = 0
     while True:
-        rows = (
-            await session.execute(
-                select(_TASK.c.id, _TASK.c.extra)
-                .where(_TASK.c.id > last_id)
-                .order_by(_TASK.c.id.asc())
-                .limit(_BATCH_SIZE)
-            )
-        ).mappings().all()
+        rows = (await session.execute(select(_TASK.c.id, _TASK.c.extra).where(_TASK.c.id > last_id).order_by(_TASK.c.id.asc()).limit(_BATCH_SIZE))).mappings().all()
         if not rows:
             return resume_agent_task_ids
         for row in rows:
@@ -141,22 +126,26 @@ async def _migrate_resume_work_items(session: AsyncSession, task_ids: set[int]) 
     }
     while True:
         rows = (
-            await session.execute(
-                select(
-                    _WORK.c.id,
-                    _WORK.c.source_id,
-                    _WORK.c.status,
-                    _WORK.c.execution_state,
+            (
+                await session.execute(
+                    select(
+                        _WORK.c.id,
+                        _WORK.c.source_id,
+                        _WORK.c.status,
+                        _WORK.c.execution_state,
+                    )
+                    .where(
+                        _WORK.c.id > last_id,
+                        _WORK.c.work_type == "background_tool_summary",
+                        _WORK.c.source_type == "background_task",
+                    )
+                    .order_by(_WORK.c.id.asc())
+                    .limit(_BATCH_SIZE)
                 )
-                .where(
-                    _WORK.c.id > last_id,
-                    _WORK.c.work_type == "background_tool_summary",
-                    _WORK.c.source_type == "background_task",
-                )
-                .order_by(_WORK.c.id.asc())
-                .limit(_BATCH_SIZE)
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         if not rows:
             return
         for row in rows:
@@ -168,13 +157,7 @@ async def _migrate_resume_work_items(session: AsyncSession, task_ids: set[int]) 
                 task_id = int(source_id)
             except (TypeError, ValueError):
                 task_id = None
-            should_resume = (
-                status in active_statuses
-                and (
-                    task_id in task_ids
-                    or any(key in state for key in interactive_state_keys)
-                )
-            )
+            should_resume = status in active_statuses and (task_id in task_ids or any(key in state for key in interactive_state_keys))
             if not should_resume or not _positive_int(work_id) or not _positive_int(task_id):
                 continue
             await session.execute(
@@ -193,11 +176,7 @@ async def _migrate_resume_work_items(session: AsyncSession, task_ids: set[int]) 
 
 def _work_result_dedupe_key(row: Any) -> str:
     created_at = row["created_at"]
-    created_text = (
-        created_at.replace(tzinfo=None).isoformat(timespec="microseconds")
-        if isinstance(created_at, datetime)
-        else str(created_at)
-    )
+    created_text = created_at.replace(tzinfo=None).isoformat(timespec="microseconds") if isinstance(created_at, datetime) else str(created_at)
     state = row["execution_state"] if isinstance(row["execution_state"], dict) else {}
     payload: dict[str, Any] = {
         "dedupe_key": row["dedupe_key"],
@@ -237,24 +216,28 @@ async def _migrate_scheduled_audit_scopes(
     last_id = 0
     while True:
         rows = (
-            await session.execute(
-                select(
-                    _WORK.c.id,
-                    _WORK.c.uid,
-                    _WORK.c.session_id,
-                    _WORK.c.profile_id,
-                    _WORK.c.dedupe_key,
-                    _WORK.c.execution_state,
-                    _WORK.c.created_at,
+            (
+                await session.execute(
+                    select(
+                        _WORK.c.id,
+                        _WORK.c.uid,
+                        _WORK.c.session_id,
+                        _WORK.c.profile_id,
+                        _WORK.c.dedupe_key,
+                        _WORK.c.execution_state,
+                        _WORK.c.created_at,
+                    )
+                    .where(
+                        _WORK.c.id > last_id,
+                        _WORK.c.work_type == "scheduled_task_summary",
+                    )
+                    .order_by(_WORK.c.id.asc())
+                    .limit(_BATCH_SIZE)
                 )
-                .where(
-                    _WORK.c.id > last_id,
-                    _WORK.c.work_type == "scheduled_task_summary",
-                )
-                .order_by(_WORK.c.id.asc())
-                .limit(_BATCH_SIZE)
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         if not rows:
             return
 
@@ -283,46 +266,38 @@ async def _migrate_scheduled_audit_scopes(
 
         if confirmation_work_by_key:
             message_rows = (
-                await session.execute(
-                    select(
-                        _MESSAGE_TABLE.c.uid,
-                        _MESSAGE_TABLE.c.session_id,
-                        _MESSAGE_TABLE.c.profile_id,
-                        _MESSAGE_TABLE.c.content,
-                        _MESSAGE_TABLE.c.dedupe_key,
-                    ).where(
-                        _MESSAGE_TABLE.c.type == "audit_confirmation",
-                        _MESSAGE_TABLE.c.dedupe_key.in_(list(confirmation_work_by_key)),
+                (
+                    await session.execute(
+                        select(
+                            _MESSAGE_TABLE.c.uid,
+                            _MESSAGE_TABLE.c.session_id,
+                            _MESSAGE_TABLE.c.profile_id,
+                            _MESSAGE_TABLE.c.content,
+                            _MESSAGE_TABLE.c.dedupe_key,
+                        ).where(
+                            _MESSAGE_TABLE.c.type == "audit_confirmation",
+                            _MESSAGE_TABLE.c.dedupe_key.in_(list(confirmation_work_by_key)),
+                        )
                     )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             for message_row in message_rows:
                 work_row = confirmation_work_by_key.get(message_row["dedupe_key"])
                 if work_row is None:
                     continue
-                if (
-                    message_row["uid"] != work_row["uid"]
-                    or message_row["session_id"] != work_row["session_id"]
-                    or message_row["profile_id"] != work_row["profile_id"]
-                ):
+                if message_row["uid"] != work_row["uid"] or message_row["session_id"] != work_row["session_id"] or message_row["profile_id"] != work_row["profile_id"]:
                     continue
                 audit_record_id = _confirmation_audit_record_id(message_row["content"])
                 bind_source_work(audit_record_id, work_row["id"])
 
         if audit_record_ids:
-            await session.execute(
-                update(_AUDIT)
-                .where(_AUDIT.c.id.in_(sorted(audit_record_ids)))
-                .values(execution_scope="task")
-            )
+            await session.execute(update(_AUDIT).where(_AUDIT.c.id.in_(sorted(audit_record_ids))).values(execution_scope="task"))
             for audit_record_id, source_work_id in source_work_by_audit_record_id.items():
                 if audit_record_id in conflicting_source_work_ids:
                     continue
-                await session.execute(
-                    update(_AUDIT)
-                    .where(_AUDIT.c.id == audit_record_id)
-                    .values(source_work_id=source_work_id)
-                )
+                await session.execute(update(_AUDIT).where(_AUDIT.c.id == audit_record_id).values(source_work_id=source_work_id))
         last_id = int(rows[-1]["id"])
 
 

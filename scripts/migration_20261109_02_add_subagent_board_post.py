@@ -12,6 +12,4 @@ async def migrate(session: AsyncSession) -> None:
     await ensure_sqlite_outer_transaction(session)
 
     connection = await session.connection()
-    await connection.run_sync(
-        lambda sync_connection, table=SubagentBoardPost.__table__: table.create(sync_connection, checkfirst=True)
-    )
+    await connection.run_sync(lambda sync_connection, table=SubagentBoardPost.__table__: table.create(sync_connection, checkfirst=True))
