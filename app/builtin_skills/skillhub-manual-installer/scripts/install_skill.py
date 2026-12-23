@@ -384,13 +384,7 @@ def normalize_skill_search_item(raw: dict[str, Any], *, max_desc_chars: int = 16
         price_info = str(pricing_type)
 
     display_name = raw.get("displayName") or raw.get("name") or slug
-    raw_desc = (
-        unpack_text_field(raw.get("description_zh"))
-        or unpack_text_field(raw.get("description"))
-        or unpack_text_field(raw.get("summary_zh"))
-        or unpack_text_field(raw.get("summary"))
-        or ""
-    )
+    raw_desc = unpack_text_field(raw.get("description_zh")) or unpack_text_field(raw.get("description")) or unpack_text_field(raw.get("summary_zh")) or unpack_text_field(raw.get("summary")) or ""
     # Collapse multiple whitespace
     raw_desc = re.sub(r"\s+", " ", raw_desc).strip()
     if max_desc_chars > 0 and len(raw_desc) > max_desc_chars:

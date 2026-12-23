@@ -117,13 +117,9 @@ async def test_subagent_board_post_crud_lifecycle(sqlite_db: AsyncSession) -> No
     await db.commit()
 
     # 初始状态无看板条目
-    empty_posts = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1"
-    )
+    empty_posts = await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1")
     assert empty_posts == []
-    assert await subagent_crud.get_latest_board_post(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1"
-    ) is None
+    assert await subagent_crud.get_latest_board_post(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1") is None
 
     # 验证当 child_work_id 不属于指定 subagent_id 时，写入被拒绝
     with pytest.raises(ValueError, match="SubagentWork round not found"):
@@ -260,101 +256,67 @@ async def test_subagent_board_post_crud_lifecycle(sqlite_db: AsyncSession) -> No
     assert post1.id < post2.id < post3.id
 
     # 查询 sub1 的全部看板进度（按 id 正序）
-    sub1_all = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1"
-    )
+    sub1_all = await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1")
     assert len(sub1_all) == 3
     assert [p.stage for p in sub1_all] == ["plan", "impl", "verify"]
     assert [p.content for p in sub1_all] == ["planning architecture", "writing code", "running checks"]
 
     # 按 child_work_id 过滤
-    sub1_round1 = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10
-    )
+    sub1_round1 = await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10)
     assert len(sub1_round1) == 2
     assert [p.stage for p in sub1_round1] == ["plan", "impl"]
 
-    sub1_round2 = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=20
-    )
+    sub1_round2 = await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=20)
     assert len(sub1_round2) == 1
     assert sub1_round2[0].stage == "verify"
 
     # 查询最新进度
-    latest_sub1 = await subagent_crud.get_latest_board_post(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1"
-    )
+    latest_sub1 = await subagent_crud.get_latest_board_post(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1")
     assert latest_sub1 is not None
     assert latest_sub1.id == post3.id
     assert latest_sub1.stage == "verify"
 
-    latest_sub1_round1 = await subagent_crud.get_latest_board_post(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10
-    )
+    latest_sub1_round1 = await subagent_crud.get_latest_board_post(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10)
     assert latest_sub1_round1 is not None
     assert latest_sub1_round1.id == post2.id
     assert latest_sub1_round1.stage == "impl"
 
     # 验证独立于插入顺序的显式 ORDER BY id ASC 排序
-    post_high = SubagentBoardPost(
-        id=200, uid="u1", session_id="s1", profile_id=1,
-        subagent_id="sub1", child_work_id=10, stage="later", content="higher id"
-    )
-    post_low = SubagentBoardPost(
-        id=150, uid="u1", session_id="s1", profile_id=1,
-        subagent_id="sub1", child_work_id=10, stage="earlier", content="lower id"
-    )
+    post_high = SubagentBoardPost(id=200, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10, stage="later", content="higher id")
+    post_low = SubagentBoardPost(id=150, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10, stage="earlier", content="lower id")
     db.add(post_high)
     await db.flush()
     db.add(post_low)
     await db.flush()
     await db.commit()
-    posts_with_custom_id = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10
-    )
+    posts_with_custom_id = await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1", child_work_id=10)
     custom_ids = [p.id for p in posts_with_custom_id if p.id in (150, 200)]
     assert custom_ids == [150, 200]
 
     # 权限与范围隔离：不同 uid、session_id 或 profile_id 无法查到
-    isolated_posts_by_uid = await subagent_crud.list_board_posts(
-        db, uid="u2", session_id="s1", profile_id=1, subagent_id="sub1"
-    )
+    isolated_posts_by_uid = await subagent_crud.list_board_posts(db, uid="u2", session_id="s1", profile_id=1, subagent_id="sub1")
     assert isolated_posts_by_uid == []
 
-    isolated_posts_by_session = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s2", profile_id=1, subagent_id="sub1"
-    )
+    isolated_posts_by_session = await subagent_crud.list_board_posts(db, uid="u1", session_id="s2", profile_id=1, subagent_id="sub1")
     assert isolated_posts_by_session == []
 
-    isolated_posts_by_profile = await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=2, subagent_id="sub1"
-    )
+    isolated_posts_by_profile = await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=2, subagent_id="sub1")
     assert isolated_posts_by_profile == []
 
-    isolated_latest_by_uid = await subagent_crud.get_latest_board_post(
-        db, uid="u2", session_id="s1", profile_id=1, subagent_id="sub1"
-    )
+    isolated_latest_by_uid = await subagent_crud.get_latest_board_post(db, uid="u2", session_id="s1", profile_id=1, subagent_id="sub1")
     assert isolated_latest_by_uid is None
 
-    isolated_latest_by_session = await subagent_crud.get_latest_board_post(
-        db, uid="u1", session_id="s2", profile_id=1, subagent_id="sub1"
-    )
+    isolated_latest_by_session = await subagent_crud.get_latest_board_post(db, uid="u1", session_id="s2", profile_id=1, subagent_id="sub1")
     assert isolated_latest_by_session is None
 
-    isolated_latest_by_profile = await subagent_crud.get_latest_board_post(
-        db, uid="u1", session_id="s1", profile_id=2, subagent_id="sub1"
-    )
+    isolated_latest_by_profile = await subagent_crud.get_latest_board_post(db, uid="u1", session_id="s1", profile_id=2, subagent_id="sub1")
     assert isolated_latest_by_profile is None
 
     await db.delete(session)
     await db.commit()
 
-    assert await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1"
-    ) == []
-    assert await subagent_crud.list_board_posts(
-        db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub2"
-    ) == []
+    assert await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub1") == []
+    assert await subagent_crud.list_board_posts(db, uid="u1", session_id="s1", profile_id=1, subagent_id="sub2") == []
 
 
 @pytest.mark.asyncio
@@ -367,9 +329,7 @@ async def test_subagent_board_post_migration_idempotent() -> None:
         connection = await session.connection()
         table_names = await connection.run_sync(lambda sync_conn: inspect(sync_conn).get_table_names())
         assert "subagent_board_post" in table_names
-        columns = await connection.run_sync(
-            lambda sync_conn: [col["name"] for col in inspect(sync_conn).get_columns("subagent_board_post")]
-        )
+        columns = await connection.run_sync(lambda sync_conn: [col["name"] for col in inspect(sync_conn).get_columns("subagent_board_post")])
         assert {"id", "uid", "session_id", "profile_id", "subagent_id", "child_work_id", "stage", "content", "created_at"}.issubset(set(columns))
         # 重复执行迁移，验证幂等
         await migrate_board_post(session)
