@@ -432,8 +432,10 @@
                     class="action-btn"
                     circle
                   >
-                    <span v-if="showStopReply" class="stop-reply-icon" aria-hidden="true"></span>
-                    <el-icon v-else class="send-reply-icon" aria-hidden="true"><Position /></el-icon>
+                    <template #icon>
+                      <span v-if="showStopReply" class="stop-reply-icon" aria-hidden="true"></span>
+                      <Position v-else class="send-reply-icon" aria-hidden="true" />
+                    </template>
                   </el-button>
                 </div>
               </div>
