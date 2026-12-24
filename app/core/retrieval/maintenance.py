@@ -1,6 +1,14 @@
 import asyncio
+import sqlite3
 
-from app.core.constants import SPARSE_SEARCH_CACHE_BATCH_SIZE, SPARSE_SEARCH_CACHE_RETRY_DELAY_SECONDS
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.constants import (
+    SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_ATTEMPTS,
+    SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS,
+    SPARSE_SEARCH_CACHE_BATCH_SIZE,
+    SPARSE_SEARCH_CACHE_RETRY_DELAY_SECONDS,
+)
 from app.core.crud.retrieval import search_token_crud
 from app.core.log import get_logger
 from app.core.retrieval.chat_cache import refresh_chat_history_cache
@@ -16,6 +24,31 @@ async def _rebuild_account(uid: str, *, session_factory) -> None:
     async with session_factory() as db:
         await refresh_chat_history_cache(db, uid=uid, strict=True)
         await db.commit()
+
+
+async def _rebuild_account_with_retry(uid: str, stop_event: asyncio.Event, *, session_factory) -> None:
+    retry_count = 0
+    while True:
+        try:
+            await _rebuild_account(uid, session_factory=session_factory)
+            return
+        except SQLAlchemyError as exc:
+            database_error = getattr(exc, "orig", exc)
+            sqlite_errorcode = getattr(database_error, "sqlite_errorcode", None)
+            if not isinstance(sqlite_errorcode, int) or (sqlite_errorcode & 0xFF) != sqlite3.SQLITE_BUSY:
+                raise
+            if retry_count >= SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_ATTEMPTS:
+                raise
+            retry_count += 1
+            try:
+                await asyncio.wait_for(
+                    stop_event.wait(),
+                    timeout=SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS,
+                )
+            except TimeoutError:
+                pass
+            if stop_event.is_set():
+                return
 
 
 async def _rebuild_collection(
@@ -107,7 +140,7 @@ async def _rebuild_search_token_cache_pass(
             if stop_event.is_set():
                 return True
             try:
-                await _rebuild_account(uid, session_factory=session_factory)
+                await _rebuild_account_with_retry(uid, stop_event, session_factory=session_factory)
             except Exception as exc:
                 database_error = getattr(exc, "orig", exc)
                 logger.bind(
@@ -118,6 +151,8 @@ async def _rebuild_search_token_cache_pass(
                     sqlite_errorname=getattr(database_error, "sqlite_errorname", None),
                 ).warning("Failed to rebuild account chat history search token cache")
                 pass_succeeded = False
+            if stop_event.is_set():
+                return True
         after_uid = account_uids[-1]
 
     after_collection = None
