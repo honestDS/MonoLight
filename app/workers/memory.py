@@ -8,6 +8,7 @@ from app.core.memory_jobs import create_memory_job_consumer
 from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.runtime import create_notification_runtime
 from app.core.paths import DEFAULT_LOG_FILE_PATH
+from app.core.retrieval.maintenance import rebuild_search_token_cache
 from app.providers.database import engine
 from app.providers.database.bootstrap import create_database_tables
 from app.workers.signals import install_shutdown_signal_handlers
@@ -15,6 +16,13 @@ from app.workers.signals import install_shutdown_signal_handlers
 logger = get_logger(__name__)
 
 MEMORY_WORKER_NAME = "memory"
+
+
+async def _rebuild_search_cache(stop_event: asyncio.Event) -> None:
+    try:
+        await rebuild_search_token_cache(stop_event)
+    except Exception:
+        logger.exception("Failed to rebuild search token cache")
 
 
 async def run_memory_worker() -> None:
@@ -33,10 +41,13 @@ async def run_memory_worker() -> None:
         knowledge_consumer = create_knowledge_job_consumer()
         memory_consumer.start(inbox=memory_inbox)
         knowledge_consumer.start(inbox=knowledge_inbox)
+        search_cache_task = asyncio.create_task(_rebuild_search_cache(stop_event))
         logger.info(f"{MEMORY_WORKER_NAME.capitalize()} worker started")
         try:
             await stop_event.wait()
         finally:
+            stop_event.set()
+            await search_cache_task
             await knowledge_consumer.stop()
             await memory_consumer.stop()
             logger.info(f"{MEMORY_WORKER_NAME.capitalize()} worker stopped")

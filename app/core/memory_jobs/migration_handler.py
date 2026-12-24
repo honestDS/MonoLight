@@ -66,6 +66,7 @@ from app.core.memory_jobs.maintenance_vector import (
     upsert_records,
     validate_sample_query,
 )
+from app.core.retrieval.collection_index import async_delete_collection_items
 from app.models.memory import (
     LongTermMemoryEmbeddingDeltaAction,
     LongTermMemoryEmbeddingDeltaStatus,
@@ -73,7 +74,6 @@ from app.models.memory import (
     LongTermMemoryMigrationStatus,
 )
 from app.providers.database.time import get_database_time
-from app.providers.vector import async_delete_collection_items
 
 
 async def _migration_revision_matches(

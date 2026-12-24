@@ -7,12 +7,14 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from PIL import Image
-from sqlalchemy import event
+from sqlalchemy import event, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import select
 
 import app.core.crud.channel.cursor as channel_cursor_module
 import app.core.dispatchers.dispatcher as dispatcher_module
+import app.core.knowledge.unified_recall as knowledge_unified_recall_module
 from app.core.crud.session.session import session_crud
 from app.core.dispatchers.memory import request as memory_request_module
 from app.core.dispatchers.memory.recall import run_memory_recall_precheck
@@ -37,7 +39,9 @@ from app.models.knowledge_base import (
     KnowledgeBase,
     KnowledgeBaseCollectionOwner,
     KnowledgeBaseDocument,
+    KnowledgeBaseIndexStatus,
     KnowledgeBaseProfileBinding,
+    KnowledgeBaseType,
     ManagedKnowledgeItem,
 )
 from app.models.memory import (
@@ -63,6 +67,7 @@ from app.models.message import (
 )
 from app.models.profile import Profile, ProfileConfig
 from app.models.prompt import PromptLibrary
+from app.models.retrieval import ChatHistorySearchToken
 from app.models.session import ChatSession
 from app.models.session_todo import SessionTodoPlan
 from app.models.user import User
@@ -2011,3 +2016,234 @@ async def test_memory_recall_precheck_skips_image_only_input(
     assert todo_plan_after.todos == session_todos_before
     assert cursor_rows_after == []
     assert memory_after.last_recalled_at is None
+
+
+@pytest.mark.parametrize("non_chat_source", ["memory", "knowledge"])
+@pytest.mark.asyncio
+async def test_shared_executor_final_recall_commit_preserves_all_sources(
+    memory_recall_session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    non_chat_source: str,
+) -> None:
+    profile, cfg, current_user_id, memory_id, vector_item_id = await _seed_memory_recall_workflow(memory_recall_session_factory)
+    assert current_user_id is not None
+    assert memory_id is not None
+    assert vector_item_id is not None
+
+    monkeypatch.setattr(longterm_memory_module, "AsyncSessionLocal", memory_recall_session_factory)
+
+    memory_content = "The user's preferred Python editor is VS Code."
+    history_user_content = "I prefer VS Code as my editor for Python projects."
+    history_assistant_content = "Noted your VS Code editor preference."
+    knowledge_base_name = "recall-user-kb"
+    knowledge_collection = "recall-user-kb-active"
+    knowledge_filename = "editor-guide.md"
+    knowledge_document_content = "The verified editor guide recommends VS Code for Python projects."
+    knowledge_vector_item_id = "recall-user-kb-document-0"
+
+    async with memory_recall_session_factory() as db:
+        knowledge_base = KnowledgeBase(
+            uid="owner",
+            name=knowledge_base_name,
+            embedding_channel_id=7,
+            embedding_model_id="memory-embedding-model",
+            embedding_dimensions=2,
+            collection_name="recall-user-kb-source",
+            knowledge_base_type=KnowledgeBaseType.USER,
+            active_embedding_channel_id=7,
+            active_embedding_model_id="memory-embedding-model",
+            active_embedding_dimensions=2,
+            active_embedding_signature="recall-user-kb-signature",
+            active_embedding_revision=1,
+            active_collection_name=knowledge_collection,
+            index_revision=1,
+            index_status=KnowledgeBaseIndexStatus.READY,
+        )
+        db.add(knowledge_base)
+        await db.flush()
+        knowledge_base_id = knowledge_base.id
+
+        document = KnowledgeBaseDocument(
+            knowledge_base_id=knowledge_base_id,
+            filename=knowledge_filename,
+            content=knowledge_document_content,
+            chunk_size=512,
+            chunk_overlap=0,
+            batch_size=16,
+            chunk_count=1,
+            chunk_ids=[knowledge_vector_item_id],
+            metadata_={"document_uuid": "recall-user-kb-document"},
+        )
+        db.add(document)
+        await db.flush()
+        knowledge_document_id = document.id
+        db.add(
+            KnowledgeBaseProfileBinding(
+                uid="owner",
+                knowledge_base_id=knowledge_base_id,
+                profile_id=1,
+            )
+        )
+        await db.commit()
+
+    async def _fake_memory_embedding_runtime(*_args: Any, **_kwargs: Any) -> object:
+        return object()
+
+    async def _fake_memory_embed(_config: Any, texts: list[str], **kwargs: Any) -> list[list[float]]:
+        assert texts == ["VS Code editor preference"]
+        assert kwargs["dimensions"] == 2
+        return [[0.2, 0.8]]
+
+    async def _fake_memory_hybrid_query(collection_name: str, vector: list[float], query: str, limit: int) -> list[RetrievalHit]:
+        assert collection_name == "memory-owner-active"
+        assert vector == [0.2, 0.8]
+        assert query == "VS Code editor preference"
+        assert limit == 4
+        return [
+            RetrievalHit(
+                id=vector_item_id,
+                content="ignored vector payload",
+                metadata={
+                    "uid": "owner",
+                    "memory_id": memory_id,
+                    "vector_item_id": vector_item_id,
+                    "version": 1,
+                    "embedding_revision": 1,
+                },
+                fusion_score=0.95,
+            )
+        ]
+
+    async def _fake_knowledge_embed(
+        _db: AsyncSession,
+        knowledge_base: KnowledgeBase,
+        texts: list[str],
+        batch_size: int,
+        **kwargs: Any,
+    ) -> list[list[float]]:
+        assert knowledge_base.id == knowledge_base_id
+        assert texts == ["VS Code editor preference"]
+        assert batch_size == 1
+        assert kwargs["release_connection"] is True
+        return [[0.6, 0.8]]
+
+    async def _fake_knowledge_hybrid_query(
+        collection_name: str,
+        vector: list[float],
+        query: str,
+        limit: int,
+        **_kwargs: Any,
+    ) -> list[RetrievalHit]:
+        assert collection_name == knowledge_collection
+        assert vector == [0.6, 0.8]
+        assert query == "VS Code editor preference"
+        return [
+            RetrievalHit(
+                id=knowledge_vector_item_id,
+                content=knowledge_document_content,
+                metadata={
+                    "knowledge_type": "user_document",
+                    "document_id": knowledge_document_id,
+                    "filename": knowledge_filename,
+                    "chunk_index": 0,
+                },
+            )
+        ][:limit]
+
+    monkeypatch.setattr(memory_service_recall_module, "load_embedding_runtime_config", _fake_memory_embedding_runtime)
+    monkeypatch.setattr(memory_service_recall_module, "embed_texts_with_config", _fake_memory_embed)
+    monkeypatch.setattr(memory_service_recall_module, "_hybrid_query_collection", _fake_memory_hybrid_query)
+    monkeypatch.setattr(knowledge_unified_recall_module, "embed_chunks_with_knowledge_base_config", _fake_knowledge_embed)
+    monkeypatch.setattr(knowledge_unified_recall_module, "hybrid_query_collection", _fake_knowledge_hybrid_query)
+
+    async def _execute_recall() -> dict[str, Any]:
+        async with memory_recall_session_factory() as db:
+            executor = longterm_memory_module.LongTermMemoryExecutor(project_root=".", uid="owner")
+            executor.set_config(cfg)
+            executor.set_runtime_context(
+                db=db,
+                profile=profile,
+                session_id="session-recall",
+                source_message_id=current_user_id,
+            )
+            result = await executor.execute(
+                operation="recall",
+                query="VS Code editor preference",
+                knowledge_query="VS Code editor preference",
+                top_k=2,
+            )
+            return json.loads(result)
+
+    baseline_payload = await _execute_recall()
+    assert baseline_payload["memories"]
+    assert baseline_payload["knowledge_base"]
+    assert baseline_payload["chat_history"]
+    assert baseline_payload["memories"][0]["content"] == memory_content
+    assert baseline_payload["knowledge_base"][0]["content"] == knowledge_document_content
+    chat_history_contents = {item["content"] for item in baseline_payload["chat_history"]}
+    assert chat_history_contents == {history_user_content, history_assistant_content}
+
+    async with memory_recall_session_factory() as db:
+        cached_tokens = list((await db.execute(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "owner"))).scalars().all())
+        for cached_token in cached_tokens:
+            await db.delete(cached_token)
+        record = await db.get(LongTermMemoryRecord, memory_id)
+        assert record is not None
+        original_updated_at = record.updated_at
+        await db.execute(
+            update(LongTermMemoryRecord)
+            .where(LongTermMemoryRecord.id == memory_id)
+            .values(
+                last_recalled_at=None,
+                updated_at=LongTermMemoryRecord.updated_at,
+            )
+        )
+        await db.commit()
+
+    selected_service = longterm_memory_module._get_knowledge_recall_service()
+    expected_selected_content = knowledge_document_content
+    if non_chat_source == "memory":
+        selected_service = longterm_memory_module._get_memory_service()
+        expected_selected_content = memory_content
+
+    original_recall = selected_service.recall
+    selected_service_bodies: list[str] = []
+    listener_installations: list[bool] = []
+    additional_commit_attempts: list[str] = []
+
+    def _fail_after_service_recall(_session: Any) -> None:
+        additional_commit_attempts.append(non_chat_source)
+        raise OperationalError(
+            "shared recall result commit",
+            {},
+            RuntimeError("injected failure after recall service result"),
+        )
+
+    async def _record_then_fail_final_commit(db: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        result = await original_recall(db, *args, **kwargs)
+        selected_service_bodies.extend(item.content for item in result.items)
+        event.listen(db.sync_session, "before_commit", _fail_after_service_recall)
+        listener_installations.append(True)
+        return result
+
+    monkeypatch.setattr(selected_service, "recall", _record_then_fail_final_commit)
+
+    second_payload = await _execute_recall()
+    assert second_payload == baseline_payload
+    assert selected_service_bodies == [expected_selected_content]
+    assert listener_installations == [True]
+    assert additional_commit_attempts == []
+
+    async with memory_recall_session_factory() as db:
+        persisted_tokens = list((await db.execute(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "owner"))).scalars().all())
+        persisted_record = await db.get(LongTermMemoryRecord, memory_id)
+        persisted_document = await db.get(KnowledgeBaseDocument, knowledge_document_id)
+
+    assert persisted_tokens
+    assert persisted_record is not None
+    assert persisted_record.last_recalled_at is not None
+    assert persisted_record.content == memory_content
+    assert persisted_record.version == 1
+    assert persisted_record.updated_at == original_updated_at
+    assert persisted_document is not None
+    assert persisted_document.content == knowledge_document_content

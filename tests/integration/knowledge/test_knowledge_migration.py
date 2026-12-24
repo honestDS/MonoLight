@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
 
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.core.knowledge.embedding_migration as embedding_migration_module
@@ -28,6 +30,8 @@ from app.core.knowledge_jobs.manager import KnowledgeJobTargetBusyError
 from app.core.knowledge_jobs.migration import (
     prepare_knowledge_base_embedding_migration,
 )
+from app.core.retrieval import collection_index
+from app.core.retrieval.schemas import RetrievalChunk
 from app.models.channel import ModelChannel
 from app.models.knowledge_base import (
     KnowledgeBase,
@@ -50,6 +54,7 @@ from app.models.knowledge_base import (
 )
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
+from app.models.retrieval import CollectionSearchToken
 from app.providers.database.time import get_database_time
 from app.providers.vector.chroma import CollectionValidationResult
 
@@ -1076,3 +1081,302 @@ async def test_user_migration_cleanup_failure_blocks_new_submission_without_job(
     assert current.target_embedding_model_id is None
     assert current.migration_job_id is None
     assert jobs == []
+
+
+@pytest.mark.parametrize("knowledge_base_type", [KnowledgeBaseType.USER, KnowledgeBaseType.LLM_MANAGED])
+@pytest.mark.parametrize("vector_fault", ["none", "count", "document", "metadata", "query"])
+@pytest.mark.asyncio
+async def test_normal_embedding_migration_does_not_require_collection_cache_validation(
+    migration_database: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    knowledge_base_type: KnowledgeBaseType,
+    vector_fault: str,
+) -> None:
+    content = "The fixed knowledge migration body remains unchanged."
+    uid = f"migration-cache-{knowledge_base_type.value}-{vector_fault}"
+    backend = _VectorBackend()
+    _patch_migration_backend(monkeypatch, backend)
+    knowledge_base = await _create_container(
+        migration_database,
+        uid=uid,
+        knowledge_base_type=knowledge_base_type,
+    )
+    async with migration_database() as db:
+        target_channel = ModelChannel(
+            name=f"migration-target-{knowledge_base_type.value}-{vector_fault}",
+            api_key="enc:v1:test-api-key",
+            base_url="https://embedding.invalid/v1",
+            model_ids=[],
+        )
+        db.add(target_channel)
+        await db.commit()
+        target_channel_id = target_channel.id
+    original_item_ids = [f"legacy-{knowledge_base_type.value}-{vector_fault}"]
+    source_id: int | None = None
+
+    if knowledge_base_type == KnowledgeBaseType.USER:
+        async with migration_database() as db:
+            document = KnowledgeBaseDocument(
+                knowledge_base_id=knowledge_base.id,
+                filename="migration.txt",
+                content=content,
+                chunk_size=256,
+                chunk_overlap=24,
+                batch_size=4,
+                chunk_count=1,
+                chunk_ids=list(original_item_ids),
+                metadata_={"document_uuid": "migration-document"},
+            )
+            db.add(document)
+            await db.commit()
+            source_id = document.id
+
+    if knowledge_base_type == KnowledgeBaseType.LLM_MANAGED:
+        async with migration_database() as db:
+            item = ManagedKnowledgeItem(
+                knowledge_base_id=knowledge_base.id,
+                uid=uid,
+                knowledge_key="migration.follow",
+                content=content,
+                content_hash=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                version=1,
+                source_type=ManagedKnowledgeSourceType.SYSTEM,
+                created_by=ManagedKnowledgeActorType.SYSTEM,
+                last_modified_by=ManagedKnowledgeActorType.SYSTEM,
+                indexed_version=1,
+                vector_item_ids=list(original_item_ids),
+                is_recallable=True,
+            )
+            db.add(item)
+            await db.commit()
+            source_id = item.id
+
+    assert source_id is not None
+    assert knowledge_base.active_embedding_channel_id is not None
+    assert target_channel_id is not None
+
+    if knowledge_base_type == KnowledgeBaseType.USER:
+
+        async def _load_runtime_config(_db, channel_id, model_id, **_kwargs):
+            return _embedding_config(channel_id, model_id)
+
+        async def _detect_dimensions(_config):
+            return 3
+
+        monkeypatch.setattr(embedding_migration_module, "load_embedding_runtime_config", _load_runtime_config)
+        monkeypatch.setattr(embedding_migration_module, "detect_embedding_dimensions", _detect_dimensions)
+        async with migration_database() as db:
+            job = await embedding_migration_module.submit_user_knowledge_base_embedding_migration(
+                db,
+                uid=uid,
+                knowledge_base_id=knowledge_base.id,
+                target_channel_id=target_channel_id,
+                target_model_id="embedding-v2",
+            )
+
+    if knowledge_base_type == KnowledgeBaseType.LLM_MANAGED:
+        async with migration_database() as db:
+            jobs = await submit_managed_knowledge_base_migrations_for_memory_revision(
+                db,
+                uid=uid,
+                target_channel_id=target_channel_id,
+                target_model_id="embedding-v2",
+                target_dimensions=3,
+                target_signature="memory-follow-signature-v2",
+                memory_revision=2,
+            )
+        assert len(jobs) == 1
+        job = jobs[0]
+
+    assert job.id is not None
+    assert isinstance(job.payload, dict)
+    target = job.payload["target"]
+    assert isinstance(target, dict)
+    target_collection = target["collection"]
+    assert isinstance(target_collection, str)
+
+    monkeypatch.setattr(collection_index, "AsyncSessionLocal", migration_database)
+    monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", backend.upsert)
+    monkeypatch.setattr(collection_index.vector_backend, "async_delete_collection_items", backend.delete_items)
+    monkeypatch.setattr(migration_build_module, "async_upsert_collection_items", collection_index.async_upsert_collection_items)
+    monkeypatch.setattr(migration_build_module, "async_delete_collection_items", collection_index.async_delete_collection_items)
+
+    cache_failures: list[str] = []
+    original_advance_collection = collection_index.search_token_crud.advance_collection
+
+    async def _fail_target_collection_cache_advance(db, *, collection_name: str, deleted: bool) -> int:
+        if collection_name == target_collection:
+            try:
+                await db.execute(text("SELECT missing_column FROM missing_collection_cache_table"))
+            except SQLAlchemyError:
+                cache_failures.append(collection_name)
+                raise
+        return await original_advance_collection(db, collection_name=collection_name, deleted=deleted)
+
+    monkeypatch.setattr(
+        collection_index.search_token_crud,
+        "advance_collection",
+        _fail_target_collection_cache_advance,
+    )
+
+    async def _validate_target_collection(
+        name: str,
+        expected_count=None,
+        expected_metadata=None,
+        expected_dimension=None,
+        sample_size=1,
+    ) -> CollectionValidationResult:
+        if name == target_collection and vector_fault == "count":
+            items = backend.collections[name]["items"]
+            assert isinstance(items, dict)
+            items.pop(next(iter(items)))
+        if name == target_collection and vector_fault == "document":
+            items = backend.collections[name]["items"]
+            assert isinstance(items, dict)
+            item = items[next(iter(items))]
+            assert isinstance(item, dict)
+            item["document"] = f"{item['document']} altered"
+        if name == target_collection and vector_fault == "metadata":
+            items = backend.collections[name]["items"]
+            assert isinstance(items, dict)
+            item = items[next(iter(items))]
+            assert isinstance(item, dict)
+            metadata = item["metadata"]
+            assert isinstance(metadata, dict)
+            metadata["fault_marker"] = True
+        return await backend.validate(
+            name,
+            expected_count=expected_count,
+            expected_metadata=expected_metadata,
+            expected_dimension=expected_dimension,
+            sample_size=sample_size,
+        )
+
+    async def _query_target_collection(name: str, query_embedding, n_results=1, include=None):
+        result = await backend.query(
+            name,
+            query_embedding,
+            n_results=n_results,
+            include=include,
+        )
+        if name == target_collection and vector_fault == "query":
+            result["ids"] = [[]]
+        return result
+
+    monkeypatch.setattr(migration_switch_module, "async_validate_collection", _validate_target_collection)
+    monkeypatch.setattr(migration_switch_module, "async_query_collection", _query_target_collection)
+
+    claimed = await _claim(
+        migration_database,
+        uid=uid,
+        job_id=job.id,
+        owner="migration-cache-worker",
+    )
+    executor = create_default_knowledge_job_executor(session_factory=migration_database)
+    if vector_fault == "none":
+        execution = await executor.execute_claimed(claimed, "migration-cache-worker")
+        assert execution.finalized is True
+    if vector_fault != "none":
+        with pytest.raises(KnowledgeJobRetryableError):
+            await executor.execute_claimed(claimed, "migration-cache-worker")
+
+    async with migration_database() as db:
+        current = await db.get(KnowledgeBase, knowledge_base.id)
+        current_job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=job.id)
+        document = await db.get(KnowledgeBaseDocument, source_id)
+        item = await db.get(ManagedKnowledgeItem, source_id)
+
+    assert current is not None
+    assert current_job is not None
+    assert cache_failures
+    actual_item_ids: list[str] = []
+    if document is not None:
+        actual_item_ids = list(document.chunk_ids or [])
+    if item is not None:
+        actual_item_ids = list(item.vector_item_ids or [])
+
+    expected_knowledge_type = "user_document"
+    if knowledge_base_type == KnowledgeBaseType.LLM_MANAGED:
+        expected_knowledge_type = "managed"
+
+    if vector_fault == "none":
+        assert current.active_embedding_channel_id == target_channel_id
+        assert current.active_embedding_model_id == "embedding-v2"
+        assert current.active_embedding_dimensions == 3
+        assert current.active_collection_name == target_collection
+        assert current.migration_status == KnowledgeBaseMigrationStatus.SUCCEEDED
+        assert current_job.status == KnowledgeJobStatus.SUCCEEDED
+        assert actual_item_ids
+        assert actual_item_ids != original_item_ids
+        target_data = backend.collections[target_collection]
+        target_items = target_data["items"]
+        assert isinstance(target_items, dict)
+        assert set(target_items) == set(actual_item_ids)
+        assert len(target_items) == 1
+        for vector_item in target_items.values():
+            assert vector_item["document"] == content
+            assert len(vector_item["embedding"]) == 3
+            metadata = vector_item["metadata"]
+            assert metadata["knowledge_type"] == expected_knowledge_type
+            assert metadata["knowledge_base_id"] == knowledge_base.id
+            assert metadata["migration_source_id"] == source_id
+
+    if vector_fault == "none" and document is not None:
+        assert document.content == content
+        assert document.chunk_count == len(document.chunk_ids)
+        assert all(item_id.startswith(f"kbm_doc_{knowledge_base.id}_{source_id}_r2_") for item_id in document.chunk_ids)
+
+    if vector_fault == "none" and item is not None:
+        assert item.content == content
+        assert item.indexed_version == item.version
+        assert item.is_recallable is True
+        assert all(item_id.startswith(f"kbm_managed_{knowledge_base.id}_{source_id}_v1_r2_") for item_id in item.vector_item_ids)
+
+    if vector_fault != "none":
+        assert current.active_embedding_channel_id == knowledge_base.active_embedding_channel_id
+        assert current.active_embedding_model_id == knowledge_base.active_embedding_model_id
+        assert current.active_embedding_dimensions == knowledge_base.active_embedding_dimensions
+        assert current.active_collection_name == knowledge_base.active_collection_name
+        assert current.migration_status != KnowledgeBaseMigrationStatus.SUCCEEDED
+        assert current_job.status != KnowledgeJobStatus.SUCCEEDED
+        assert actual_item_ids == original_item_ids
+
+    if vector_fault != "none" and document is not None:
+        assert document.content == content
+
+    if vector_fault != "none" and item is not None:
+        assert item.content == content
+
+    if vector_fault == "none":
+        monkeypatch.setattr(
+            collection_index.search_token_crud,
+            "advance_collection",
+            original_advance_collection,
+        )
+        page = await backend.list_items(target_collection, include=["documents"])
+        chunks = [RetrievalChunk(id=item_id, content=document_text) for item_id, document_text in zip(page["ids"], page["documents"], strict=True)]
+        async with migration_database() as db:
+            generation = await collection_index.collection_cache_generation(target_collection, db=db)
+            assert generation is not None
+            corpus = await collection_index.load_collection_token_corpus(
+                target_collection,
+                chunks,
+                generation=generation,
+                db=db,
+            )
+            await db.commit()
+        assert len(corpus) == len(chunks)
+        assert all(corpus)
+        async with migration_database() as db:
+            cache_entries = list(
+                (
+                    await db.execute(
+                        select(CollectionSearchToken).where(
+                            CollectionSearchToken.collection_name == target_collection,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert {entry.item_id for entry in cache_entries} == set(actual_item_ids)

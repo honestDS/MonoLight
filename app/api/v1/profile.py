@@ -72,6 +72,7 @@ from app.core.profile.validation import (
     validate_channel_configs,
     validate_profile_for_assignment,
 )
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.security import get_current_user
 from app.models.profile import (
     LongTermMemoryOrganizationConfig,
@@ -256,6 +257,8 @@ async def create_profile(
             knowledge_base_ids=knowledge_base_ids,
         )
         await sync_profile_memory_organization(db, uid=db_profile.uid, memory_organization=memory_organization)
+        if db_profile.uid is not None:
+            await refresh_chat_history_cache(db, uid=db_profile.uid)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -489,6 +492,8 @@ async def update_profile(
             knowledge_base_ids=knowledge_base_ids,
         )
         await sync_profile_memory_organization(db, uid=db_profile.uid, memory_organization=memory_organization)
+        if db_profile.uid is not None:
+            await refresh_chat_history_cache(db, uid=db_profile.uid)
         await db.commit()
     except ValidationError as exc:
         await db.rollback()

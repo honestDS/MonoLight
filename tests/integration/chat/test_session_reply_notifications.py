@@ -2,11 +2,13 @@ import asyncio
 import secrets
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import event, func, select
 
+import app.core.crud.session.reply_work_item as reply_work_item_module
 import app.core.session_reply_queue.consumer as consumer_module
 import app.core.session_reply_queue.executor_audit as executor_audit_module
 from app.core.crud.profile.profile import profile_crud
@@ -479,11 +481,31 @@ async def test_capacity_increase_notification_dispatches_waiting_agent_work(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("clock_fraction", (0.0, 0.999))
 async def test_retry_waits_until_available_at_then_runs_second_attempt(
     reply_harness: ReplyNotificationHarness,
     monkeypatch: pytest.MonkeyPatch,
+    clock_fraction: float,
 ):
     harness = reply_harness
+    current_time = int(time.time()) + clock_fraction
+    clock = SimpleNamespace(time=lambda: current_time)
+    monkeypatch.setattr(consumer_module, "time", clock)
+    monkeypatch.setattr(reply_work_item_module, "time", clock)
+    monkeypatch.setattr(f"{__name__}.time", clock)
+    retry_waiting = asyncio.Event()
+    clock_advanced = asyncio.Event()
+    retry_scheduled = False
+    original_wait = harness.inbox.wait
+
+    async def _wait_for_retry(timeout: float) -> bool:
+        notified = await original_wait(timeout)
+        if retry_scheduled and not notified and 0 < timeout <= 1.0 - clock_fraction and not clock_advanced.is_set():
+            retry_waiting.set()
+            await clock_advanced.wait()
+        return notified
+
+    monkeypatch.setattr(harness.inbox, "wait", _wait_for_retry)
     monkeypatch.setattr(consumer_module, "retry_delay_seconds", lambda _attempt: 1)
     await harness.start_consumer()
     harness.fail_once.add("reply-notification:retry:30")
@@ -493,7 +515,12 @@ async def test_retry_waits_until_available_at_then_runs_second_attempt(
     first_attempt = await _next_started(harness, work_id=work_id)
     assert first_attempt.attempt_count == 1
     released = await _wait_for_work(harness, work_id, status=SessionReplyWorkStatus.READY_FOR_LLM, attempts=1)
-    assert released.available_at > int(time.time())
+    assert released.available_at == int(current_time) + 1
+    retry_scheduled = True
+    await asyncio.wait_for(retry_waiting.wait(), timeout=WAIT_SECONDS)
+    await _assert_no_started(harness)
+    current_time = float(released.available_at)
+    clock_advanced.set()
 
     second_attempt = await _next_started(harness, work_id=work_id)
     assert second_attempt.attempt_count == 2

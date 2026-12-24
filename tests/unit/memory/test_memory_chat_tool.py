@@ -414,6 +414,7 @@ async def test_executor_recall_passes_memory_limits_and_returns_compact_items_in
         "top_k": 5,
         "candidate_k": 500,
         "before_message_id": context.source_message_id,
+        "work_id": None,
     }
     assert json.loads(result) == {
         "memories": [

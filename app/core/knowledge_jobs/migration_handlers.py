@@ -17,6 +17,8 @@ from app.core.knowledge_jobs.executor import (
     KnowledgeJobLeaseLostError,
     KnowledgeJobRetryableError,
 )
+from app.core.retrieval import collection_index
+from app.core.retrieval.collection_index import async_delete_collection, async_delete_collection_if_exists
 from app.models.knowledge_base import (
     KnowledgeBaseMigrationStatus,
     KnowledgeBaseOldCollectionCleanupStatus,
@@ -25,7 +27,7 @@ from app.models.knowledge_base import (
     KnowledgeJobStatus,
 )
 from app.providers.database.time import get_database_time
-from app.providers.vector import async_delete_collection, async_delete_collection_if_exists, async_validate_collection
+from app.providers.vector import async_validate_collection
 
 from .migration_build import (
     _build_migration,
@@ -150,6 +152,7 @@ async def handle_old_collection_cleanup(
         )
         if knowledge_base is None or knowledge_base.old_collection_cleanup_job_id != job.id:
             raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
+        await collection_index.reconcile_collection_token_cache(db, collection_name=collection_name, chunks=[], deleted=True)
         knowledge_base.old_collection_cleanup_status = KnowledgeBaseOldCollectionCleanupStatus.SUCCEEDED
         knowledge_base.old_collection_cleanup_error = None
         knowledge_base.old_collection_cleanup_at = await get_database_time(db)

@@ -15,8 +15,8 @@ from app.core.i18n import t
 from app.core.memory_jobs.executor import (
     MemoryJobExecutionContext,
 )
+from app.core.retrieval.collection_index import async_delete_collection_items
 from app.providers.vector import (
-    async_delete_collection_items,
     async_validate_collection,
 )
 

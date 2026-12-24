@@ -38,6 +38,7 @@ from app.models.knowledge_base import (
 )
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
+from app.models.retrieval import CollectionSearchToken, SparseSearchCollection
 from app.providers.database.time import get_database_time
 
 _TABLES = (
@@ -52,6 +53,8 @@ _TABLES = (
     KnowledgeOrganizationSnapshotItem.__table__,
     KnowledgeOrganizationStage.__table__,
     KnowledgeOrganizationFragment.__table__,
+    SparseSearchCollection.__table__,
+    CollectionSearchToken.__table__,
 )
 
 

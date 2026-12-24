@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY
 from app.core.dispatchers.context import build_dispatch_context
 from app.core.knowledge import unified_recall
 from app.core.knowledge.results import (
@@ -14,7 +16,6 @@ from app.core.knowledge.results import (
     KnowledgeRecallSourceType,
 )
 from app.core.memory import MemoryRecallItem, MemoryRecallResult, MemoryRecallStatus
-from app.core.memory import chat_history as chat_history_module
 from app.core.memory.chat_history import ChatHistoryRecallItem, ChatHistoryRecallResult
 from app.core.prompts import LONGTERM_MEMORY_RECALL_CORRECTION_PROMPT, LONGTERM_MEMORY_SYSTEM_PROMPT
 from app.core.tools import (
@@ -137,34 +138,11 @@ async def test_no_knowledge_sources_skip_embedding_and_reranker(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_history_candidate_k_controls_database_candidate_page(monkeypatch):
-    captured = {}
-
-    async def fake_list_recallable_chat_page(_db, **kwargs):
-        captured.update(kwargs)
-        return []
-
-    monkeypatch.setattr(
-        chat_history_module.message_crud,
-        "list_recallable_chat_page",
-        fake_list_recallable_chat_page,
-    )
-
-    result = await chat_history_module.chat_history_recall_service.recall(
-        SimpleNamespace(),
-        "user-1",
-        "query",
-        top_k=3,
-        candidate_k=17,
-    )
-
-    assert result.items == ()
-    assert captured["limit"] == 17
-
-
-@pytest.mark.asyncio
 async def test_recall_runs_three_sources_concurrently_with_independent_queries_and_limits(monkeypatch):
     executor, context = _build_executor()
+    context.db = AsyncSession()
+    context.db.info[SESSION_REPLY_WORK_CLAIM_INFO_KEY] = (77, "test-worker")
+    executor.set_runtime_context(dispatch_context=context)
     started: set[str] = set()
     all_started = asyncio.Event()
     calls: dict[str, dict] = {}
@@ -243,10 +221,10 @@ async def test_recall_runs_three_sources_concurrently_with_independent_queries_a
     async def fake_session():
         nonlocal session_counter
         session_counter += 1
-        yield SimpleNamespace(name=f"recall-db-{session_counter}")
+        async with AsyncSession() as recall_db:
+            yield recall_db
 
     monkeypatch.setattr(longterm_memory_module, "AsyncSessionLocal", fake_session)
-    monkeypatch.setattr(longterm_memory_module, "AsyncSession", SimpleNamespace)
     monkeypatch.setattr(longterm_memory_module, "_get_memory_service", lambda: MemoryService())
     monkeypatch.setattr(longterm_memory_module, "_get_chat_history_recall_service", lambda: ChatService())
     monkeypatch.setattr(longterm_memory_module, "_get_knowledge_recall_service", lambda: KnowledgeService())
@@ -260,6 +238,9 @@ async def test_recall_runs_three_sources_concurrently_with_independent_queries_a
 
     assert started == {"memory", "chat", "knowledge"}
     assert session_counter == 3
+    recall_sessions = [calls["memory"]["db"], calls["chat"]["db"], calls["knowledge"]["db"]]
+    assert len({id(session) for session in recall_sessions}) == 3
+    assert all(session is not context.db for session in recall_sessions)
     assert calls["memory"] == {
         "db": calls["memory"]["db"],
         "uid": "user-1",
@@ -274,6 +255,7 @@ async def test_recall_runs_three_sources_concurrently_with_independent_queries_a
         "top_k": 4,
         "candidate_k": 9,
         "before_message_id": context.source_message_id,
+        "work_id": 77,
     }
     assert calls["knowledge"]["profile"] is context.profile
     assert calls["knowledge"]["query"] == "How does the project architecture work?"
@@ -303,6 +285,7 @@ async def test_recall_runs_three_sources_concurrently_with_independent_queries_a
             "llm_maintainable": False,
         },
     ]
+    await context.db.close()
 
 
 @pytest.mark.asyncio

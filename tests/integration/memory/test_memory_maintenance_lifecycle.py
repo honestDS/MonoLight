@@ -1,10 +1,12 @@
+import asyncio
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
 import chromadb
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from tests.unit.memory_test_support import MemoryVectorBackend, claim_job, configure_store
@@ -19,10 +21,13 @@ with patch.object(chromadb, "PersistentClient", _ImportSafePersistentClient):
     from app.core.crud.memory.job import memory_job_crud
     from app.core.crud.memory.maintenance import memory_maintenance_store_crud
     from app.core.crud.memory.store import memory_embedding_revision_crud, memory_store_crud
+    from app.core.memory_jobs import maintenance_lifecycle
     from app.core.memory_jobs.consumer import MemoryJobConsumer
     from app.core.memory_jobs.executor import MemoryJobExecutor
     from app.core.memory_jobs.maintenance_lifecycle import finalize_maintenance_terminal_state
     from app.core.memory_jobs.manager import memory_job_manager
+    from app.core.retrieval import collection_index
+    from app.models.channel import ModelChannel
     from app.models.memory import (
         LongTermMemoryEmbeddingRevisionStatus,
         LongTermMemoryIndexStatus,
@@ -32,6 +37,7 @@ with patch.object(chromadb, "PersistentClient", _ImportSafePersistentClient):
         LongTermMemoryMutationStatus,
         LongTermMemoryOldCollectionCleanupStatus,
     )
+    from app.models.retrieval import CollectionSearchToken, SparseSearchCollection
     from app.providers.database.time import get_database_time
 
 
@@ -297,6 +303,117 @@ async def test_failed_reindex_finalization_marks_progress_and_store_failed(
     assert store.active_collection_name != target_collection
     assert target_collection not in vector_backend.collections
     assert target_collection in vector_backend.deleted_collections
+
+
+@pytest.mark.asyncio
+async def test_failed_reindex_deletes_target_through_core_in_the_existing_transaction(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = "memory_maintenance_lifecycle-core-delete"
+    source_collection = "memory_maintenance_lifecycle-core-delete-source"
+    target_collection = "memory_maintenance_lifecycle-core-delete-target"
+    index_revision = 6
+
+    async with database_factory(foreign_keys=True) as factory:
+        monkeypatch.setattr(collection_index, "AsyncSessionLocal", factory)
+        backend = MemoryVectorBackend()
+
+        async def _upsert(
+            collection_name: str,
+            item_ids: Sequence[str],
+            documents: Sequence[str],
+            embeddings: Sequence[Sequence[float]],
+            metadatas: Sequence[dict[str, Any]],
+            _batch_size: int,
+        ) -> int:
+            return await backend.upsert(collection_name, item_ids, documents, embeddings, metadatas)
+
+        monkeypatch.setattr(collection_index.vector_backend, "async_upsert_collection_items", _upsert)
+        monkeypatch.setattr(collection_index.vector_backend, "async_delete_collection", backend.delete_collection)
+        monkeypatch.setattr(maintenance_lifecycle, "async_validate_collection", backend.validate)
+
+        async with factory() as db:
+            db.add(ModelChannel(id=1, name="memory-lifecycle-channel", api_key="test-api-key"))
+            await db.commit()
+
+        await configure_store(
+            factory,
+            uid=uid,
+            channel_id=1,
+            model_id="memory_maintenance_lifecycle-reindex-model",
+            dimensions=3,
+            signature="memory_maintenance_lifecycle-reindex-signature",
+            active_revision=1,
+            index_revision=index_revision,
+            collection_name=source_collection,
+        )
+        payload = _reindex_payload(
+            source_collection=source_collection,
+            target_collection=target_collection,
+            index_revision=index_revision,
+        )
+        async with factory() as db:
+            started = await memory_maintenance_store_crud.start_reindex(
+                db,
+                uid=uid,
+                expected_active_revision=1,
+                expected_active_collection_name=source_collection,
+                expected_index_revision=index_revision,
+                commit=True,
+            )
+        assert started is not None
+        assert started.index_status == LongTermMemoryIndexStatus.REINDEXING
+
+        claimed = await claim_job(
+            factory,
+            uid=uid,
+            operation=LongTermMemoryMutationOperation.REINDEX,
+            owner="memory_maintenance_lifecycle-core-delete-worker",
+            payload=payload,
+        )
+        assert claimed is not None
+        assert claimed.id is not None
+        assert claimed.locked_by is not None
+
+        await backend.get_or_create_collection(source_collection)
+        await backend.get_or_create_collection(target_collection)
+        async with factory() as db:
+            await collection_index.async_upsert_collection_items(source_collection, ["source-item"], ["source cache content"], [[0.1, 0.2, 0.3]], [{}], db=db)
+            await collection_index.async_upsert_collection_items(target_collection, ["token-item"], ["target cache content"], [[0.1, 0.2, 0.3]], [{}], db=db)
+            await db.commit()
+
+        async with factory() as db:
+            token = await db.get(CollectionSearchToken, (target_collection, "token-item"))
+            assert token is not None
+
+        await asyncio.wait_for(
+            _mark_failed_and_finalize(factory, claimed=claimed, owner=claimed.locked_by, error="reindex failed"),
+            timeout=5,
+        )
+
+        async with factory() as db:
+            job = await memory_job_crud.get_by_id(db, uid=uid, job_id=claimed.id)
+            store = await memory_store_crud.get_by_uid(db, uid=uid)
+            target_tokens = (await db.execute(select(CollectionSearchToken).where(CollectionSearchToken.collection_name == target_collection))).scalars().all()
+            target_state = await db.get(SparseSearchCollection, target_collection)
+            source_token = await db.get(CollectionSearchToken, (source_collection, "source-item"))
+        assert job is not None
+        assert job.status == LongTermMemoryMutationStatus.FAILED
+        assert job.payload["progress"]["failure_count"] >= 1
+        assert store is not None
+        assert store.index_status == LongTermMemoryIndexStatus.FAILED
+        assert store.active_collection_name == source_collection
+        assert store.active_embedding_revision == 1
+        assert store.index_revision == index_revision
+        assert store.old_collection_cleanup_status == LongTermMemoryOldCollectionCleanupStatus.NONE
+        assert store.old_collection_cleanup_error is None
+        assert target_collection not in backend.collections
+        assert backend.collections[source_collection]["items"]["source-item"]["document"] == "source cache content"
+        assert target_tokens == []
+        assert target_state is not None
+        assert target_state.deleted is True
+        assert source_token is not None
 
 
 @pytest.mark.asyncio

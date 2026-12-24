@@ -171,7 +171,7 @@ class MemoryVectorBackend:
         self.collections[collection_name] = collection
         return collection
 
-    async def delete_collection(self, collection_name: str) -> None:
+    async def delete_collection(self, collection_name: str, *, db: AsyncSession | None = None) -> None:
         self.deleted_collections.append(collection_name)
         self.collections.pop(collection_name, None)
 

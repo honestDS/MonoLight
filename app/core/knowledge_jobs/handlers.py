@@ -65,6 +65,7 @@ from app.core.knowledge_jobs.vector_cleanup import (
     create_managed_vector_cleanup_job,
     execute_managed_vector_cleanup,
 )
+from app.core.retrieval.collection_index import async_delete_collection_items, async_upsert_collection_items
 from app.core.utils.text_splitter import TextSplitter
 from app.models.knowledge_base import (
     KnowledgeBaseMigrationDeltaAction,
@@ -79,9 +80,7 @@ from app.models.knowledge_base import (
 from app.providers.database import AsyncSessionLocal
 from app.providers.database.time import get_database_time
 from app.providers.vector import (
-    async_delete_collection_items,
     async_get_or_create_collection,
-    async_upsert_collection_items,
     is_collection_not_found_error,
 )
 

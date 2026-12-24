@@ -21,6 +21,7 @@ from app.core.crud.session.session import session_crud
 from app.core.crud.task.scheduled import scheduled_task_crud
 from app.core.i18n import t
 from app.core.log import get_logger
+from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.session.cleanup import delete_session_data
 from app.models.profile import Profile
 
@@ -181,6 +182,7 @@ async def execute_profile_deletion(
             session_id=session["session_id"],
             uid=profile.uid,
             is_admin=True,
+            refresh_search_cache=False,
         )
     if impact["sessions"]["omitted_count"]:
         remaining_sessions = await session_crud.list_by_profile_reference(
@@ -197,6 +199,7 @@ async def execute_profile_deletion(
                 session_id=session.session_id,
                 uid=profile.uid,
                 is_admin=True,
+                refresh_search_cache=False,
             )
 
     await message_platform_crud.clear_profile_assignment(
@@ -212,6 +215,7 @@ async def execute_profile_deletion(
         commit=False,
     )
     await profile_crud.delete_locked(db, profile=profile, commit=False)
+    await refresh_chat_history_cache(db, uid=profile.uid)
 
 
 __all__ = ["build_profile_deletion_impact", "execute_profile_deletion"]

@@ -18,13 +18,17 @@ from app.core.knowledge_jobs.executor import (
     KnowledgeJobLeaseLostError,
     KnowledgeJobRetryableError,
 )
+from app.core.retrieval.collection_index import (
+    async_delete_collection_items,
+    async_upsert_collection_items,
+)
 from app.models.knowledge_base import (
     KnowledgeBaseMigrationDeltaAction,
     KnowledgeBaseMigrationSourceType,
     KnowledgeBaseMigrationStatus,
 )
 from app.providers.database.time import get_database_time
-from app.providers.vector import async_delete_collection_items, async_get_collection_items, async_upsert_collection_items
+from app.providers.vector import async_get_collection_items
 
 from .migration_common import (
     MIGRATION_BATCH_SIZE,

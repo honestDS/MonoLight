@@ -26,13 +26,13 @@ from app.core.memory_jobs.executor import (
 from app.core.memory_jobs.vector_cleanup import (
     persist_staged_vector_reference,
 )
+from app.core.retrieval.collection_index import async_upsert_collection_items
 from app.models.memory import (
     LongTermMemoryMutationOperation,
     LongTermMemorySource,
 )
 from app.providers.vector import (
     async_get_or_create_collection,
-    async_upsert_collection_items,
 )
 
 from .handler_contracts import (

@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
@@ -19,10 +20,12 @@ from app.core.constants import (
     MEMORY_CHANGE_EVIDENCE_MAX_CHARS,
     MEMORY_CONTENT_MAX_CHARS,
     MEMORY_KEY_MAX_CHARS,
+    SESSION_REPLY_WORK_CLAIM_INFO_KEY,
 )
 from app.core.exceptions import BaseBusinessException
 from app.core.i18n import t
 from app.core.knowledge.errors import ManagedKnowledgeContentTooLongError
+from app.core.log import get_logger
 from app.core.memory.errors import MemoryContentTooLongError
 from app.core.tools.base import BaseExecutor
 from app.models.knowledge_base import (
@@ -32,6 +35,8 @@ from app.models.knowledge_base import (
 )
 from app.models.memory import LongTermMemorySource
 from app.providers.database import AsyncSessionLocal
+
+logger = get_logger(__name__)
 
 MANAGE_MEMORY_AND_KNOWLEDGE_TOOL_SCHEMA = {
     "type": "function",
@@ -511,16 +516,36 @@ class LongTermMemoryExecutor(BaseExecutor):
     def _memory_config(self) -> Any:
         return getattr(self.cfg, "memory", None)
 
+    def _runtime_work_id(self) -> int | None:
+        if not isinstance(self.db, AsyncSession):
+            return None
+        claim_info = self.db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
+        if not isinstance(claim_info, tuple) or len(claim_info) != 2:
+            return None
+        work_id = claim_info[0]
+        if not isinstance(work_id, int) or isinstance(work_id, bool) or work_id <= 0:
+            return None
+        return work_id
+
     async def _recall(self, arguments: dict[str, Any], memory_config: Any) -> str:
         effective_top_k = arguments.get("top_k", memory_config.top_k)
         effective_candidate_k = max(memory_config.candidate_k, effective_top_k)
         chat_config = memory_config.chat_history
 
-        async def with_recall_db(callback: Any) -> Any:
-            if isinstance(self.db, AsyncSession):
-                async with AsyncSessionLocal() as recall_db:
-                    return await callback(recall_db)
-            return await callback(self.db)
+        async def _with_recall_db(callback: Any, *, cache_only: bool = False) -> Any:
+            if not isinstance(self.db, AsyncSession):
+                return await callback(self.db)
+
+            async with AsyncSessionLocal() as recall_db:
+                result = await callback(recall_db)
+                if not cache_only:
+                    return result
+                try:
+                    await recall_db.commit()
+                except SQLAlchemyError:
+                    await recall_db.rollback()
+                    logger.warning("Chat history recall cache commit failed; returning calculated results")
+                return result
 
         async def recall_memory() -> Any:
             try:
@@ -534,7 +559,7 @@ class LongTermMemoryExecutor(BaseExecutor):
                         candidate_k=effective_candidate_k,
                     )
 
-                result = await with_recall_db(run)
+                result = await _with_recall_db(run)
                 if _value(result.status) == "ok":
                     return result.items or ()
             except Exception:
@@ -552,9 +577,10 @@ class LongTermMemoryExecutor(BaseExecutor):
                         top_k=chat_config.top_k,
                         candidate_k=chat_config.candidate_k,
                         before_message_id=self._runtime_source_message_id(),
+                        work_id=self._runtime_work_id(),
                     )
 
-                result = await with_recall_db(run)
+                result = await _with_recall_db(run, cache_only=True)
                 return getattr(result, "items", ()) or ()
             except Exception:
                 return ()
@@ -570,7 +596,7 @@ class LongTermMemoryExecutor(BaseExecutor):
                         knowledge_query,
                     )
 
-                result = await with_recall_db(run)
+                result = await _with_recall_db(run)
                 return getattr(result, "items", ()) or ()
             except Exception:
                 return ()

@@ -25,10 +25,10 @@ from app.core.knowledge_jobs.executor import (
     KnowledgeJobRetryableError,
 )
 from app.core.knowledge_jobs.migration_common import _ACTIVE_MIGRATION_STATUSES, _request_hash
+from app.core.retrieval.collection_index import async_delete_collection_items
 from app.models.knowledge_base import KnowledgeBase, KnowledgeBaseIndexStatus, KnowledgeJobOperation
 from app.providers.database.time import get_database_time
 from app.providers.vector import (
-    async_delete_collection_items,
     async_get_collection_items,
     async_get_collection_items_by_ids,
     async_validate_collection,
