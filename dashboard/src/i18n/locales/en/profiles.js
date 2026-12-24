@@ -233,6 +233,8 @@ export default {
   global_settings: 'Global Settings',
   global_log_settings: 'Logging',
   global_resource_settings: 'Resource Limits & Concurrency',
+  subagent_retention_limit: 'Retained Subagents per User',
+  subagent_retention_limit_hint: 'Counts subagents across all conversations owned by one user, rather than giving each conversation a separate allowance. Keeps the 100 most recently called, finished subagents by default. Removing a subagent also deletes its work history and board posts.',
   global_audit_settings: 'Audit',
   global_error_settings: 'Error Messages',
   show_error_details: 'Show Original Errors',

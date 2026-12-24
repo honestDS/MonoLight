@@ -235,24 +235,42 @@
           <div class="global-settings-grid global-settings-grid--resources">
             <el-form-item :label="$t('profiles.temp_dir_max_size_mb')">
               <template #label>
-                {{ $t('profiles.temp_dir_max_size_mb') }}
+                <span class="global-settings-label-text">{{ $t('profiles.temp_dir_max_size_mb') }}</span>
                 <HelpTooltip :content="$t('profiles.temp_dir_max_size_mb_hint')" />
               </template>
               <el-input-number v-model="systemSettings.temp_dir_max_size_mb" :min="1" :max="1048576" class="full-width-input" controls-position="right" />
             </el-form-item>
             <el-form-item :label="$t('profiles.llm_request_max_size_mb')">
               <template #label>
-                {{ $t('profiles.llm_request_max_size_mb') }}
+                <span class="global-settings-label-text">{{ $t('profiles.llm_request_max_size_mb') }}</span>
                 <HelpTooltip :content="$t('profiles.llm_request_max_size_mb_hint')" />
               </template>
               <el-input-number v-model="systemSettings.llm_request_max_size_mb" :min="1" :max="1024" :precision="0" :step="1" step-strictly class="full-width-input" controls-position="right" :aria-label="$t('profiles.llm_request_max_size_mb')" />
             </el-form-item>
             <el-form-item :label="$t('profiles.agent_work_max_concurrency')">
               <template #label>
-                {{ $t('profiles.agent_work_max_concurrency') }}
+                <span class="global-settings-label-text">{{ $t('profiles.agent_work_max_concurrency') }}</span>
                 <HelpTooltip :content="$t('profiles.agent_work_max_concurrency_hint')" />
               </template>
               <el-input-number v-model="systemSettings.agent_work_max_concurrency" :min="1" :max="100" class="full-width-input" controls-position="right" />
+            </el-form-item>
+            <el-form-item :label="$t('profiles.subagent_retention_limit')" required>
+              <template #label>
+                <span class="global-settings-label-text">{{ $t('profiles.subagent_retention_limit') }}</span>
+                <HelpTooltip :content="$t('profiles.subagent_retention_limit_hint')" />
+              </template>
+              <el-input-number
+                v-model="systemSettings.subagent_retention_limit"
+                :min="1"
+                :max="1000000"
+                :precision="0"
+                :step="1"
+                step-strictly
+                class="full-width-input"
+                controls-position="right"
+                :aria-label="[$t('profiles.subagent_retention_limit'), $t('profiles.subagent_retention_limit_hint')].join(' ')"
+                :disabled="settingsSubmitting"
+              />
             </el-form-item>
           </div>
         </section>
@@ -280,7 +298,15 @@
       </el-form>
       <template #footer>
         <el-button @click="settingsDialogVisible = false" size="default">{{ $t('profiles.cancel') }}</el-button>
-        <el-button type="primary" @click="saveSystemSettings" size="default" :loading="settingsSubmitting" :disabled="systemSettings.log_retention_days == null || systemSettings.log_max_entries == null || customErrorMessageInvalid">{{ $t('profiles.save') }}</el-button>
+        <el-button
+          type="primary"
+          @click="saveSystemSettings"
+          size="default"
+          :loading="settingsSubmitting"
+          :disabled="systemSettings.log_retention_days == null || systemSettings.log_max_entries == null || systemSettings.subagent_retention_limit == null || customErrorMessageInvalid"
+        >
+          {{ $t('profiles.save') }}
+        </el-button>
       </template>
     </el-dialog>
   </div>

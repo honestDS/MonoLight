@@ -34,6 +34,7 @@ RUNTIME_KEYS = (
     "audit_retention_days",
     "audit_report_email",
     "agent_work_max_concurrency",
+    "subagent_retention_limit",
     "show_error_details",
     "custom_error_message",
 )
@@ -135,6 +136,7 @@ VALID_SETTINGS = {
     "audit_retention_days": 365,
     "audit_report_email": "updated@example.com",
     "agent_work_max_concurrency": 12,
+    "subagent_retention_limit": 200,
     "show_error_details": True,
     "custom_error_message": "Configured custom error",
 }
@@ -142,6 +144,8 @@ VALID_SETTINGS = {
 INVALID_LLM_REQUEST_MAX_SIZE_VALUES = (0, -1, 1025, 1.5, None, "invalid")
 INVALID_STORED_LLM_REQUEST_MAX_SIZE_VALUES = ("-1", "0", "1025", "invalid")
 INVALID_AGENT_WORK_MAX_CONCURRENCY_VALUES = (0, 101, None, 1.5, "invalid")
+INVALID_SUBAGENT_RETENTION_LIMIT_VALUES = (0, -1, 1000001, 1.5, True, False, None, "200")
+INVALID_STORED_SUBAGENT_RETENTION_LIMIT_VALUES = ("0", "-1", "1000001", "invalid")
 INVALID_LOG_RETENTION_SETTINGS = (
     ("log_retention_days", 0),
     ("log_retention_days", -1),
@@ -256,6 +260,7 @@ async def test_superuser_reads_updates_and_persists_normalized_system_settings(
             "audit_retention_days": 180,
             "audit_report_email": "initial@example.com",
             "agent_work_max_concurrency": 8,
+            "subagent_retention_limit": 100,
         }
 
         updated = await client.post(
@@ -271,6 +276,7 @@ async def test_superuser_reads_updates_and_persists_normalized_system_settings(
                 "audit_retention_days": 365,
                 "audit_report_email": "  updated@example.com  ",
                 "agent_work_max_concurrency": 12,
+                "subagent_retention_limit": 200,
                 "custom_error_message": "Configured custom error",
             },
         )
@@ -289,6 +295,7 @@ async def test_superuser_reads_updates_and_persists_normalized_system_settings(
             "audit_retention_days": "365",
             "audit_report_email": "updated@example.com",
             "agent_work_max_concurrency": "12",
+            "subagent_retention_limit": "200",
             "custom_error_message": "Configured custom error",
         }
 
@@ -383,6 +390,94 @@ async def test_omitting_log_retention_settings_preserves_existing_values(
         assert read_back.status_code == 200
         assert read_back.json()["code"] == 200
         assert {key: read_back.json()["data"][key] for key in expected_values} == expected_values
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", (1, 1000000))
+async def test_superuser_persists_subagent_retention_limit_boundaries(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    value: int,
+) -> None:
+    token = _token("admin")
+    payload = {**VALID_SETTINGS, "subagent_retention_limit": value}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        updated = await _request(client, "POST", token=token, json=payload)
+        assert updated.status_code == 200
+        assert updated.json()["code"] == 200
+        assert updated.json()["data"] == payload
+
+        persisted = {key: stored_value for _, key, stored_value in await _settings_snapshot(setup_session_factory) if key == "subagent_retention_limit"}
+        assert persisted == {"subagent_retention_limit": str(value)}
+
+        read_back = await _request(client, "GET", token=token)
+        assert read_back.status_code == 200
+        assert read_back.json()["code"] == 200
+        assert read_back.json()["data"] == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_value", INVALID_SUBAGENT_RETENTION_LIMIT_VALUES)
+async def test_superuser_rejects_invalid_subagent_retention_limit_without_changes(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    invalid_value: Any,
+) -> None:
+    token = _token("admin")
+    payload = {**VALID_SETTINGS, "subagent_retention_limit": invalid_value}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        before = await _settings_snapshot(setup_session_factory)
+        response = await _request(client, "POST", token=token, json=payload)
+        assert response.status_code == 422
+        assert await _settings_snapshot(setup_session_factory) == before
+
+
+@pytest.mark.asyncio
+async def test_omitting_subagent_retention_limit_preserves_existing_value(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    token = _token("admin")
+    async with setup_session_factory() as session:
+        session.add(SystemSetting(key="subagent_retention_limit", value="321"))
+        await session.commit()
+
+    payload = {key: value for key, value in VALID_SETTINGS.items() if key != "subagent_retention_limit"}
+    expected = {**payload, "subagent_retention_limit": 321}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        updated = await _request(client, "POST", token=token, json=payload)
+        assert updated.status_code == 200
+        assert updated.json()["code"] == 200
+        assert updated.json()["data"] == expected
+
+        persisted = {key: stored_value for _, key, stored_value in await _settings_snapshot(setup_session_factory) if key == "subagent_retention_limit"}
+        assert persisted == {"subagent_retention_limit": "321"}
+
+        read_back = await _request(client, "GET", token=token)
+        assert read_back.status_code == 200
+        assert read_back.json()["code"] == 200
+        assert read_back.json()["data"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_value", INVALID_STORED_SUBAGENT_RETENTION_LIMIT_VALUES)
+async def test_invalid_stored_subagent_retention_limit_falls_back_without_mutation(
+    api_app: FastAPI,
+    setup_session_factory: async_sessionmaker[AsyncSession],
+    stored_value: str,
+) -> None:
+    async with setup_session_factory() as session:
+        session.add(SystemSetting(key="subagent_retention_limit", value=stored_value))
+        await session.commit()
+
+    token = _token("admin")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        before = await _settings_snapshot(setup_session_factory)
+        response = await _request(client, "GET", token=token)
+        assert response.status_code == 200
+        assert response.json()["code"] == 200
+        assert response.json()["data"]["subagent_retention_limit"] == 100
+        assert await _settings_snapshot(setup_session_factory) == before
 
 
 @pytest.mark.asyncio

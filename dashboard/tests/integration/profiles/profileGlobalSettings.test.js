@@ -47,6 +47,7 @@ test('superuser can load, open, and save global settings', async t => {
     audit_retention_days: 180,
     audit_report_email: 'ops@example.com',
     agent_work_max_concurrency: 12,
+    subagent_retention_limit: 200,
     log_redaction_enabled: true,
     show_error_details: true,
     custom_error_message: 'Configured custom error',
@@ -65,12 +66,14 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.module.systemSettings.custom_error_message, '')
   assert.equal(harness.module.systemSettings.log_retention_days, 7)
   assert.equal(harness.module.systemSettings.log_max_entries, 100000)
+  assert.equal(harness.module.systemSettings.subagent_retention_limit, 100)
   assert.equal(await harness.module.loadSystemSettings(), true)
   assert.equal(harness.api.systemSettings.length, 1)
   assert.deepEqual(normalize(harness.module.systemSettings), loadedSettings)
   assert.equal(harness.module.systemSettings.log_retention_days, 30)
   assert.equal(harness.module.systemSettings.log_max_entries, 50000)
   assert.equal(harness.module.systemSettings.agent_work_max_concurrency, 12)
+  assert.equal(harness.module.systemSettings.subagent_retention_limit, 200)
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
   assert.equal(harness.module.systemSettings.show_error_details, true)
   assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
@@ -83,18 +86,22 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
   assert.equal(harness.module.systemSettings.log_retention_days, 30)
   assert.equal(harness.module.systemSettings.log_max_entries, 50000)
+  assert.equal(harness.module.systemSettings.subagent_retention_limit, 200)
 
   harness.module.systemSettings.audit_retention_days = 365
   harness.module.systemSettings.log_retention_days = 45
   harness.module.systemSettings.log_max_entries = 250000
   harness.module.systemSettings.llm_request_max_size_mb = 256
   harness.module.systemSettings.agent_work_max_concurrency = 6
+  harness.module.systemSettings.subagent_retention_limit = 300
   harness.module.systemSettings.log_redaction_enabled = false
   harness.module.systemSettings.show_error_details = false
   harness.module.systemSettings.custom_error_message = '请稍后重试\n联系管理员'
   const expectedPayload = normalize(harness.module.systemSettings)
   assert.equal(expectedPayload.log_retention_days, 45)
   assert.equal(expectedPayload.log_max_entries, 250000)
+  assert.equal(Number.isInteger(expectedPayload.subagent_retention_limit), true)
+  assert.equal(expectedPayload.subagent_retention_limit, 300)
   assert.equal(typeof expectedPayload.log_redaction_enabled, 'boolean')
   assert.equal(expectedPayload.log_redaction_enabled, false)
   assert.equal(expectedPayload.show_error_details, false)
@@ -106,6 +113,8 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.api.systemSettingsUpdates[0].log_max_entries, 250000)
   assert.equal(harness.api.systemSettingsUpdates[0].llm_request_max_size_mb, 256)
   assert.equal(harness.api.systemSettingsUpdates[0].agent_work_max_concurrency, 6)
+  assert.equal(Number.isInteger(harness.api.systemSettingsUpdates[0].subagent_retention_limit), true)
+  assert.equal(harness.api.systemSettingsUpdates[0].subagent_retention_limit, 300)
   assert.equal('session_reply_max_concurrency' in harness.api.systemSettingsUpdates[0], false)
   assert.equal(typeof harness.api.systemSettingsUpdates[0].log_redaction_enabled, 'boolean')
   assert.equal(harness.api.systemSettingsUpdates[0].log_redaction_enabled, false)
@@ -119,6 +128,7 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.module.systemSettings.log_max_entries, 250000)
   assert.equal(harness.module.systemSettings.llm_request_max_size_mb, 256)
   assert.equal(harness.module.systemSettings.agent_work_max_concurrency, 6)
+  assert.equal(harness.module.systemSettings.subagent_retention_limit, 300)
   assert.equal(harness.module.systemSettings.log_redaction_enabled, false)
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
   assert.equal(harness.module.systemSettings.show_error_details, false)
@@ -133,6 +143,7 @@ test('superuser can load, open, and save global settings', async t => {
   assert.equal(harness.module.systemSettings.custom_error_message, 'Configured custom error')
   assert.equal(harness.module.systemSettings.log_retention_days, 30)
   assert.equal(harness.module.systemSettings.log_max_entries, 50000)
+  assert.equal(harness.module.systemSettings.subagent_retention_limit, 200)
   harness.module.systemSettings.log_redaction_enabled = false
   harness.module.systemSettings.custom_error_message = '请稍后重试'
   await harness.module.saveSystemSettings()
@@ -377,8 +388,12 @@ test('failed global settings save preserves the request size and dialog state', 
   harness.module.systemSettings.log_redaction_enabled = true
   harness.module.systemSettings.show_error_details = false
   harness.module.systemSettings.custom_error_message = '请稍后重试\n联系管理员'
+  harness.module.systemSettings.subagent_retention_limit = 400
   await harness.module.saveSystemSettings()
 
+  assert.equal(harness.api.systemSettingsUpdates.length, 1)
+  assert.equal(Number.isInteger(harness.api.systemSettingsUpdates[0].subagent_retention_limit), true)
+  assert.equal(harness.api.systemSettingsUpdates[0].subagent_retention_limit, 400)
   assert.equal(harness.module.systemSettings.llm_request_max_size_mb, 256)
   assert.equal(harness.module.systemSettings.log_retention_days, 14)
   assert.equal(harness.module.systemSettings.log_max_entries, 200000)
@@ -386,6 +401,7 @@ test('failed global settings save preserves the request size and dialog state', 
   assert.equal(typeof harness.module.systemSettings.log_redaction_enabled, 'boolean')
   assert.equal(harness.module.systemSettings.show_error_details, false)
   assert.equal(harness.module.systemSettings.custom_error_message, '请稍后重试\n联系管理员')
+  assert.equal(harness.module.systemSettings.subagent_retention_limit, 400)
   assert.equal(harness.module.settingsDialogVisible.value, true)
   assert.equal(harness.module.settingsSubmitting.value, false)
   assert.deepEqual(harness.messages.filter(message => message.type === 'error').map(message => message.args[0]), [

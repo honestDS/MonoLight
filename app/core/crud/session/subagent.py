@@ -157,13 +157,21 @@ class CRUDSubagent:
         deleted_count = 0
         changed_session_ids: set[str] = set()
         try:
-            count_result = await db.execute(select(func.count(Subagent.id)).select_from(Subagent).where(*eligible_conditions))
-            eligible_count = int(count_result.scalar_one())
-            excess_count = max(0, eligible_count - max(retention_limit, 0))
-            candidate_limit = min(batch_size, excess_count)
-            if candidate_limit <= 0:
-                await db.commit()
-                return 0
+            retained_count = max(retention_limit, 0)
+            ranked_subagents = (
+                select(
+                    Subagent.id,
+                    func.row_number()
+                    .over(
+                        partition_by=Subagent.uid,
+                        order_by=(Subagent.last_called_at.desc(), Subagent.id.desc()),
+                    )
+                    .label("retention_rank"),
+                )
+                .where(*eligible_conditions)
+                .subquery()
+            )
+            candidate_ids = select(ranked_subagents.c.id).where(ranked_subagents.c.retention_rank > retained_count)
 
             candidate_result = await db.execute(
                 select(
@@ -173,9 +181,9 @@ class CRUDSubagent:
                     Subagent.profile_id,
                     Subagent.last_called_at,
                 )
-                .where(*eligible_conditions)
+                .where(Subagent.id.in_(candidate_ids), *eligible_conditions)
                 .order_by(Subagent.last_called_at.asc(), Subagent.id.asc())
-                .limit(candidate_limit)
+                .limit(batch_size)
             )
             candidate_rows = candidate_result.all()
 
@@ -335,15 +343,22 @@ class CRUDSubagent:
         deleted_count = 0
         changed_session_ids: set[str] = set()
         try:
-            count_result = await db.execute(select(func.count()).select_from(eligible_rounds.subquery()))
-            eligible_count = int(count_result.scalar_one())
-            excess_count = max(0, eligible_count - max(retention_limit, 0))
-            candidate_limit = min(batch_size, excess_count)
-            if candidate_limit <= 0:
-                await db.commit()
-                return 0
+            ranked_rounds_source = eligible_rounds.add_columns(SubagentWork.created_at.label("round_created_at")).subquery()
+            ranked_rounds = select(
+                ranked_rounds_source.c.child_work_id,
+                func.row_number()
+                .over(
+                    partition_by=ranked_rounds_source.c.uid,
+                    order_by=(
+                        ranked_rounds_source.c.round_created_at.desc(),
+                        ranked_rounds_source.c.child_work_id.desc(),
+                    ),
+                )
+                .label("retention_rank"),
+            ).subquery()
+            candidate_ids = select(ranked_rounds.c.child_work_id).where(ranked_rounds.c.retention_rank > max(retention_limit, 0))
 
-            candidate_result = await db.execute(eligible_rounds.order_by(SubagentWork.created_at.asc(), SubagentWork.child_work_id.asc()).limit(candidate_limit))
+            candidate_result = await db.execute(eligible_rounds.where(SubagentWork.child_work_id.in_(candidate_ids)).order_by(SubagentWork.created_at.asc(), SubagentWork.child_work_id.asc()).limit(batch_size))
             candidate_rows = candidate_result.all()
             for child_work_id, subagent_id, uid, session_id, profile_id, last_called_at in candidate_rows:
                 update_result = await db.execute(

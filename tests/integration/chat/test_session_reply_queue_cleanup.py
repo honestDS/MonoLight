@@ -824,6 +824,142 @@ async def test_cleanup_terminal_items_deletes_stream_events_before_work_in_batch
 
 
 @pytest.mark.asyncio
+async def test_cleanup_terminal_items_retains_completed_work_per_uid_across_scopes(subagent_database):
+    crud = CRUDSessionReplyWorkItem()
+    same_updated_at = get_local_time() - timedelta(hours=25)
+
+    async with subagent_database() as db:
+        db.add(User(uid="user-2", username="cleanup-user-2"))
+        await db.flush()
+        db.add(Profile(id=2, uid="user-2", name="cleanup-user-2", configs={}))
+        await db.flush()
+        db.add(ChatSession(session_id="session-2", uid="user-2", profile_id=2))
+        await db.flush()
+        db.add(Profile(id=3, uid="user-1", name="cleanup-user-1-second", configs={}))
+        await db.flush()
+        db.add(ChatSession(session_id="session-3", uid="user-1", profile_id=3))
+        await db.flush()
+
+        completed_specs = [
+            ("user-2", "session-2", 2, "user-2-old", same_updated_at - timedelta(hours=1)),
+            ("user-1", "session-1", 1, "user-1-oldest", same_updated_at),
+            ("user-1", "session-3", 3, "user-1-middle", same_updated_at),
+            ("user-1", "session-1", 1, "user-1-newest", same_updated_at),
+        ]
+        completed_work = {}
+        for uid, session_id, profile_id, key, updated_at in completed_specs:
+            work, created = await crud.enqueue(
+                db,
+                uid=uid,
+                session_id=session_id,
+                profile_id=profile_id,
+                work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+                source_type=SessionReplySourceType.USER_MESSAGE,
+                source_id=f"cleanup-uid:{key}",
+                dedupe_key=f"cleanup-uid:{key}",
+                work_category=SessionReplyWorkCategory.FOREGROUND,
+                commit=False,
+            )
+            assert created is True and work.id is not None
+            work.status = SessionReplyWorkStatus.SUCCEEDED
+            work.updated_at = updated_at
+            completed_work[key] = work
+
+        old_ready, old_ready_created = await crud.enqueue(
+            db,
+            uid="user-1",
+            session_id="session-3",
+            profile_id=3,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="cleanup-uid:user-1-ready",
+            dedupe_key="cleanup-uid:user-1-ready",
+            work_category=SessionReplyWorkCategory.FOREGROUND,
+            commit=False,
+        )
+        assert old_ready_created is True and old_ready.id is not None
+        old_ready.updated_at = same_updated_at - timedelta(hours=2)
+
+        private_messages = []
+        for work in completed_work.values():
+            db.add(
+                SessionReplyStreamEvent(
+                    work_id=work.id,
+                    sequence_no=1,
+                    event={"type": "content", "content": f"stream:{work.id}"},
+                )
+            )
+            private_message = Message(
+                uid=work.uid,
+                session_id=work.session_id,
+                profile_id=work.profile_id,
+                work_id=work.id,
+                role=MessageRole.ASSISTANT,
+                type=MessageType.TEXT,
+                content=f"private:{work.id}",
+                is_processed=True,
+            )
+            db.add(private_message)
+            private_messages.append(private_message)
+
+        public_message = Message(
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            role=MessageRole.USER,
+            type=MessageType.TEXT,
+            content="public chat message",
+            is_processed=True,
+        )
+        db.add(public_message)
+        await db.commit()
+
+        user1_oldest = completed_work["user-1-oldest"]
+        user1_middle = completed_work["user-1-middle"]
+        user1_newest = completed_work["user-1-newest"]
+        user2_old = completed_work["user-2-old"]
+        assert user1_oldest.id < user1_middle.id < user1_newest.id
+        assert all(message.id is not None for message in private_messages)
+        assert public_message.id is not None
+
+        first_result = await crud.cleanup_terminal_items(db, retention_limit=1, batch_size=1)
+        assert first_result == SessionReplyCleanupResult(stream_events=1)
+        assert first_result.total <= 1
+        assert (await db.execute(select(SessionReplyWorkItem.id).where(SessionReplyWorkItem.id == user1_oldest.id))).scalar_one() == user1_oldest.id
+        assert {event.work_id for event in (await db.execute(select(SessionReplyStreamEvent))).scalars().all()} == {user1_middle.id, user1_newest.id, user2_old.id}
+
+        expected_results = [
+            SessionReplyCleanupResult(private_messages=1),
+            SessionReplyCleanupResult(work_items=1),
+            SessionReplyCleanupResult(stream_events=1),
+            SessionReplyCleanupResult(private_messages=1),
+            SessionReplyCleanupResult(work_items=1),
+        ]
+        for expected_result in expected_results:
+            result = await crud.cleanup_terminal_items(db, retention_limit=1, batch_size=1)
+            assert result == expected_result
+            assert result.total <= 1
+
+        final_result = await crud.cleanup_terminal_items(db, retention_limit=1, batch_size=1)
+        assert final_result == SessionReplyCleanupResult()
+        assert final_result.total <= 1
+
+        remaining_work = (await db.execute(select(SessionReplyWorkItem))).scalars().all()
+        assert {work.id for work in remaining_work} == {user1_newest.id, user2_old.id, old_ready.id}
+        assert {(work.uid, work.session_id, work.profile_id, work.status) for work in remaining_work} == {
+            ("user-1", "session-1", 1, SessionReplyWorkStatus.SUCCEEDED),
+            ("user-1", "session-3", 3, SessionReplyWorkStatus.READY_FOR_LLM),
+            ("user-2", "session-2", 2, SessionReplyWorkStatus.SUCCEEDED),
+        }
+        assert not (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_([user1_oldest.id, user1_middle.id])))).scalars().all()
+        assert not (await db.execute(select(SessionReplyStreamEvent).where(SessionReplyStreamEvent.work_id.in_([user1_oldest.id, user1_middle.id])))).scalars().all()
+        assert not (await db.execute(select(Message).where(Message.work_id.in_([user1_oldest.id, user1_middle.id])))).scalars().all()
+        assert {event.work_id for event in (await db.execute(select(SessionReplyStreamEvent))).scalars().all()} == {user1_newest.id, user2_old.id}
+        assert {message.work_id for message in (await db.execute(select(Message).where(Message.work_id.is_not(None)))).scalars().all()} == {user1_newest.id, user2_old.id}
+        assert (await db.execute(select(Message).where(Message.id == public_message.id))).scalars().one().work_id is None
+
+
+@pytest.mark.asyncio
 async def test_consumer_cleanup_processes_multiple_batches_and_yields(monkeypatch):
     consumer = consumer_module.SessionReplyConsumer()
     cleanup_calls = []

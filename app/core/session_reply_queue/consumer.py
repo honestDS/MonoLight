@@ -20,6 +20,7 @@ from app.core.constants import (
     SUBAGENT_CLEANUP_MAX_ITEMS_PER_RUN,
     SUBAGENT_NOTIFICATION_CLEANUP_BATCH_SIZE,
     SUBAGENT_NOTIFICATION_CLEANUP_MAX_SCAN_PER_RUN,
+    SUBAGENT_ROUND_RETENTION_LIMIT,
 )
 from app.core.crud.profile.profile import profile_crud
 from app.core.crud.session.message import message_crud
@@ -423,20 +424,26 @@ class SessionReplyConsumer:
         await self._cleanup_subagent_notifications()
 
     async def _cleanup_subagent_data(self) -> None:
+        async with AsyncSessionLocal() as db:
+            settings = await system_setting_crud.get_runtime_settings(db)
         cleanup_counts = {
             "subagent_count": 0,
             "subagent_round_count": 0,
         }
         remaining = SUBAGENT_CLEANUP_MAX_ITEMS_PER_RUN
 
-        for metric, cleanup in (
-            ("subagent_count", subagent_crud.cleanup_idle),
-            ("subagent_round_count", subagent_crud.cleanup_old_rounds),
+        for metric, cleanup, retention_limit in (
+            ("subagent_count", subagent_crud.cleanup_idle, settings.subagent_retention_limit),
+            ("subagent_round_count", subagent_crud.cleanup_old_rounds, SUBAGENT_ROUND_RETENTION_LIMIT),
         ):
             while remaining > 0:
                 batch_size = min(SUBAGENT_CLEANUP_BATCH_SIZE, remaining)
                 async with AsyncSessionLocal() as db:
-                    cleanup_count = await cleanup(db, batch_size=batch_size)
+                    cleanup_count = await cleanup(
+                        db,
+                        retention_limit=retention_limit,
+                        batch_size=batch_size,
+                    )
                 cleanup_counts[metric] += cleanup_count
                 remaining -= cleanup_count
                 if cleanup_count < batch_size or remaining <= 0:

@@ -313,10 +313,6 @@
     align-items: end;
   }
 
-  .global-settings-grid--resources {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .global-settings-form .el-form-item {
     min-width: 0;
     margin-bottom: 0;
@@ -347,6 +343,20 @@
     min-height: 24px;
     margin: 0;
     justify-content: center;
+  }
+
+  .global-settings-grid--resources {
+    .el-form-item__label {
+      flex-wrap: nowrap;
+    }
+
+    .global-settings-label-text {
+      min-width: 0;
+    }
+
+    .help-tooltip__trigger {
+      flex: 0 0 auto;
+    }
   }
 
   .global-settings-notice {

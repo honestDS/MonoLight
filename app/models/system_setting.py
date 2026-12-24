@@ -7,6 +7,8 @@ from app.core.constants import (
     DEFAULT_SYSTEM_LOG_MAX_ENTRIES,
     DEFAULT_SYSTEM_LOG_RETENTION_DAYS,
     LLM_REQUEST_MAX_SIZE_MB_UPPER_BOUND,
+    SESSION_REPLY_RETENTION_LIMIT_UPPER_BOUND,
+    SUBAGENT_RETENTION_LIMIT,
     SYSTEM_LOG_MAX_ENTRIES_UPPER_BOUND,
     SYSTEM_LOG_RETENTION_DAYS_UPPER_BOUND,
 )
@@ -54,6 +56,11 @@ class SystemRuntimeSettings(ErrorDisplaySettings):
     audit_retention_days: int = Field(default=90, ge=1, le=3650)
     audit_report_email: str = Field(default="", max_length=320)
     agent_work_max_concurrency: int = Field(default=4, ge=1, le=100)
+    subagent_retention_limit: StrictInt = Field(
+        default=SUBAGENT_RETENTION_LIMIT,
+        ge=1,
+        le=SESSION_REPLY_RETENTION_LIMIT_UPPER_BOUND,
+    )
 
     model_config = ConfigDict(validate_assignment=True)
 

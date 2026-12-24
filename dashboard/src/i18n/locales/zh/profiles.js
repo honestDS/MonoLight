@@ -240,6 +240,8 @@ export default {
   custom_error_message_placeholder: '请输入展示给用户的错误提示',
   global_log_settings: '日志设置',
   global_resource_settings: '资源与并发',
+  subagent_retention_limit: '子代理保留数量（个/用户）',
+  subagent_retention_limit_hint: '按单个用户所有对话的子代理合计计算，并非每个对话单独计算；默认保留最近调用的 100 个已结束子代理。清理时连同其工作记录和看板内容一起删除。',
   global_audit_settings: '审计设置',
   global_log_safety_notice: '关闭日志脱敏可能记录敏感信息；网页历史日志和日志文件清理后不可恢复。',
   log_locale: '日志语言',
