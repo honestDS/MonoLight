@@ -1,3 +1,4 @@
+import asyncio
 import sys
 
 import pytest
@@ -28,6 +29,30 @@ async def create_task() -> BackgroundTask:
             tool_name="execute_shell",
             arguments={"command": "pwd"},
         )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_claim_returns_task_to_only_one_worker():
+    task = await create_task()
+    claim_barrier = asyncio.Barrier(2)
+
+    async def claim(worker_id: str):
+        async with AsyncSessionLocal() as db:
+            await claim_barrier.wait()
+            return await background_task_crud.try_claim(db, task_id=task.id, worker_id=worker_id)
+
+    claim_results = await asyncio.gather(claim("worker-a"), claim("worker-b"))
+    claimed_tasks = [result for result in claim_results if result is not None]
+    assert len(claimed_tasks) == 1
+    assert sum(result is None for result in claim_results) == 1
+    claimed_task = claimed_tasks[0]
+
+    async with AsyncSessionLocal() as db:
+        current = await background_task_crud.get(db, task.id)
+
+    assert current is not None
+    assert current.status == BackgroundTaskStatus.RUNNING
+    assert current.locked_by == claimed_task.locked_by
 
 
 @pytest.mark.asyncio

@@ -5,9 +5,11 @@ import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable, MutableSet
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import TypeAdapter
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.channel.router import select_channel
@@ -85,6 +87,53 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
+
+
+async def _save_generated_response(
+    db: AsyncSession,
+    session_id: str,
+    uid: str,
+    profile_id: int,
+    display_msg: InternalMessage,
+    dedupe_key: str | None,
+    created_at: datetime | None,
+    response_id: str,
+    turn: int,
+    stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None,
+):
+    original_content = display_msg.content
+    try:
+        return await save_assistant_message(
+            db,
+            session_id,
+            uid,
+            profile_id,
+            display_msg,
+            dedupe_key=dedupe_key,
+            created_at=created_at,
+        )
+    except SQLAlchemyError:
+        await db.rollback()
+        if stream_event_callback is None:
+            raise
+        await stream_event_callback(
+            {
+                "type": "response_retracted",
+                "reason": "persistence_failed",
+                "response_id": response_id,
+                "turn": turn,
+            }
+        )
+        display_msg.content = original_content
+        return await save_assistant_message(
+            db,
+            session_id,
+            uid,
+            profile_id,
+            display_msg,
+            dedupe_key=dedupe_key,
+            created_at=created_at,
+        )
 
 
 async def _restore_pending_resume_messages(
@@ -806,14 +855,22 @@ async def dispatch_interactive(
                         message_dedupe_key = final_message_dedupe_key
                     elif generation_was_resumed and ai_msg.tool_calls and final_message_dedupe_key is not None:
                         message_dedupe_key = hashlib.sha256(f"{final_message_dedupe_key}:response:{response_id}".encode()).hexdigest()
-                    saved_msg = await save_assistant_message(
+                    response_uid = uid
+                    response_session_id = session_id
+                    response_profile_id = profile.id
+                    response_created_at = generation_result.attempt_started_at if stream_event_callback is not None else None
+                    response_turn = state.current_turn
+                    saved_msg = await _save_generated_response(
                         db,
-                        session_id,
-                        uid,
-                        profile.id,
+                        response_session_id,
+                        response_uid,
+                        response_profile_id,
                         display_msg,
                         dedupe_key=message_dedupe_key,
-                        created_at=generation_result.attempt_started_at if stream_event_callback is not None else None,
+                        created_at=response_created_at,
+                        response_id=response_id,
+                        turn=response_turn,
+                        stream_event_callback=stream_event_callback,
                     )
                     ai_msg.id = display_msg.id
                     ai_msg.created_at = display_msg.created_at

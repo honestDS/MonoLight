@@ -26,6 +26,7 @@ from app.models.knowledge_base import (
     KnowledgeJobStatus,
     ManagedKnowledgeItem,
 )
+from app.providers.database import ensure_sqlite_outer_transaction
 from app.providers.database.time import get_database_time
 
 _TERMINAL_STATUSES = {
@@ -590,6 +591,7 @@ class CRUDKnowledgeJob:
         resolved_owner = _resolve_owner(owner, worker_id)
         if lease_seconds < 1:
             raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="lease_seconds"))
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_time(db)
         conditions: list[Any] = [
             KnowledgeJob.uid == uid,
@@ -666,6 +668,7 @@ class CRUDKnowledgeJob:
         resolved_owner = _resolve_owner(owner, worker_id)
         if lease_seconds < 1:
             raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="lease_seconds"))
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_time(db)
         result = await db.execute(
             update(KnowledgeJob)

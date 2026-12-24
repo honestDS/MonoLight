@@ -2,6 +2,13 @@ import { getMessageDbId } from '../../utils/assistantResponseIdentity.js'
 
 const normalizeIdentity = value => value === undefined || value === null || value === '' ? null : String(value)
 
+const matchesExecution = (message, executionId) => {
+  const stableExecutionId = normalizeIdentity(executionId)
+  const messageExecutionId = normalizeIdentity(message.execution_id)
+  if (stableExecutionId && messageExecutionId && stableExecutionId !== messageExecutionId) return false
+  return true
+}
+
 const matchesThinking = (message, responseId, requestId, workId) => {
   if (message?.role !== 'thinking') return false
   const stableResponseId = normalizeIdentity(responseId)
@@ -11,8 +18,9 @@ const matchesThinking = (message, responseId, requestId, workId) => {
   return Boolean(requestId && (message.request_id === requestId || message.request_ids?.includes(requestId)))
 }
 
-const matchesReasoning = (message, responseId, requestId, workId, turn) => {
+const matchesReasoning = (message, responseId, requestId, workId, turn, executionId) => {
   if (message?.role !== 'reasoning') return false
+  if (!matchesExecution(message, executionId)) return false
   const stableResponseId = normalizeIdentity(responseId)
   const messageResponseId = normalizeIdentity(message.response_id)
   if (stableResponseId && messageResponseId) return messageResponseId === stableResponseId
@@ -23,8 +31,9 @@ const matchesReasoning = (message, responseId, requestId, workId, turn) => {
   return Boolean(requestId && message.request_id === requestId && (turn === undefined || turn === null || message.turn === turn))
 }
 
-const matchesAssistant = (message, responseId, workId, turn) => {
+const matchesAssistant = (message, responseId, workId, turn, executionId) => {
   if (message?.role !== 'assistant') return false
+  if (!matchesExecution(message, executionId)) return false
   const stableResponseId = normalizeIdentity(responseId)
   const messageResponseId = normalizeIdentity(message.response_id)
   if (stableResponseId && messageResponseId) return messageResponseId === stableResponseId
@@ -36,10 +45,10 @@ const matchesAssistant = (message, responseId, workId, turn) => {
   )
 }
 
-export const appendStreamReasoning = (messages, text, { turn, responseId, requestId, workId } = {}) => {
+export const appendStreamReasoning = (messages, text, { turn, responseId, requestId, workId, executionId } = {}) => {
   if (typeof text !== 'string' || !text) return messages
   const nextMessages = [...messages]
-  const reasoningIndex = nextMessages.findLastIndex(message => matchesReasoning(message, responseId, requestId, workId, turn))
+  const reasoningIndex = nextMessages.findLastIndex(message => matchesReasoning(message, responseId, requestId, workId, turn, executionId))
   if (reasoningIndex !== -1) {
     const reasoning = nextMessages[reasoningIndex]
     nextMessages[reasoningIndex] = {
@@ -49,7 +58,7 @@ export const appendStreamReasoning = (messages, text, { turn, responseId, reques
     return nextMessages
   }
 
-  const assistantIndex = nextMessages.findLastIndex(message => matchesAssistant(message, responseId, workId, turn))
+  const assistantIndex = nextMessages.findLastIndex(message => matchesAssistant(message, responseId, workId, turn, executionId))
   if (assistantIndex !== -1) {
     const assistant = nextMessages[assistantIndex]
     nextMessages[assistantIndex] = {
@@ -70,6 +79,7 @@ export const appendStreamReasoning = (messages, text, { turn, responseId, reques
     turn,
     created_at: Date.now() / 1000
   }
+  if (normalizeIdentity(executionId) !== null) reasoning.execution_id = executionId
   const thinkingIndex = nextMessages.findLastIndex(message => matchesThinking(message, responseId, requestId, workId))
   if (thinkingIndex !== -1) nextMessages.splice(thinkingIndex, 0, reasoning)
   else nextMessages.push(reasoning)

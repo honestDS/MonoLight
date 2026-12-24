@@ -17,6 +17,7 @@ from app.models.memory import (
     LongTermMemoryMutationStatus,
     LongTermMemoryRecord,
 )
+from app.providers.database.client import ensure_sqlite_outer_transaction
 from app.providers.database.time import get_database_time
 
 from .job_common import (
@@ -183,6 +184,7 @@ class CRUDLongTermMemoryMutationJobClaim:
     ) -> LongTermMemoryMutationJob | None:
         owner = _resolve_owner(owner, worker_id)
         lease_seconds = _validate_duration(lease_seconds, field="lease_seconds", minimum=1)
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_time(db)
         conditions: list[Any] = [
             LongTermMemoryMutationJob.uid == uid,
@@ -240,6 +242,7 @@ class CRUDLongTermMemoryMutationJobClaim:
     ) -> bool:
         owner = _resolve_owner(owner, worker_id)
         lease_seconds = _validate_duration(lease_seconds, field="lease_seconds", minimum=1)
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryMutationJob)

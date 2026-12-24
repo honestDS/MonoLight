@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 
 from sqlalchemy import update
 
@@ -13,6 +14,7 @@ from app.core.constants import (
     ERR_LLM_UNEXPECTED_ERROR,
     ERR_SESSION_REPLY_FINAL_MESSAGE_NOT_PERSISTED,
     GOAL_EXECUTION_PHASE_RUNNING,
+    SESSION_REPLY_STREAM_PUBLISHER_INFO_KEY,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
 )
 from app.core.crud.session.event import session_event_crud
@@ -23,6 +25,7 @@ from app.core.crud.task.background import background_task_crud
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.notifier import send_session_event
+from app.core.notifications.protocol import Notification
 from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.session.message_store import promote_chat_message
 from app.core.session.tool_cancellation import complete_cancelled_tool_results_for_work
@@ -125,9 +128,16 @@ async def _promote_independent_work_message(db, work: SessionReplyWorkItem, mess
     return True
 
 
-async def execute_session_reply_work(work_id: int, worker_id: str) -> None:
+async def execute_session_reply_work(
+    work_id: int,
+    worker_id: str,
+    *,
+    stream_publisher: Callable[[Notification], bool] | None = None,
+) -> None:
     """执行已领取的会话回复工作并完成结果投递。"""
     async with AsyncSessionLocal() as db:
+        if stream_publisher is not None:
+            db.info[SESSION_REPLY_STREAM_PUBLISHER_INFO_KEY] = stream_publisher
         work = await session_reply_work_item_crud.get(db, work_id)
         if work is None or work.status != SessionReplyWorkStatus.RUNNING or work.locked_by != worker_id:
             return

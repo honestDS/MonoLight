@@ -9,6 +9,7 @@ import { appendStreamReasoning, finalizeStreamReasoning as finalizeReasoning } f
 import { insertMessageBeforeThinking, removeThinkingMessageByIdentity } from './thinkingTracker.js'
 import { insertTerminalHistory, processStreamError, processStreamToolStart } from './terminalHistory.js'
 import { applyResponseRetraction, applyResumedTurnEnd } from './streamResume.js'
+import { createStreamFragmentTracker } from './streamFragments.js'
 
 export const resolveAssistantDisplayContent = (content, refusal) => {
   if (typeof content === 'string' ? content.trim() : content !== undefined && content !== null) return content
@@ -31,6 +32,13 @@ const findToolResultIndex = (messages, toolCallId) => {
 
 const normalizeStableId = value => value === undefined || value === null || value === '' ? null : String(value)
 
+const matchesStreamExecution = (message, executionId) => {
+  const stableExecutionId = normalizeStableId(executionId)
+  const messageExecutionId = normalizeStableId(message?.execution_id)
+  if (!stableExecutionId || !messageExecutionId) return true
+  return messageExecutionId === stableExecutionId
+}
+
 const findLastRelatedStreamMessageIndex = (messages, workId, requestId) => {
   const stableWorkId = normalizeStableId(workId)
   if (stableWorkId) {
@@ -47,7 +55,8 @@ const findLastRelatedStreamMessageIndex = (messages, workId, requestId) => {
   )
 }
 
-const matchesStreamIdentity = (message, responseId, workId, turn, requestId) => {
+const matchesStreamIdentity = (message, responseId, workId, turn, requestId, executionId) => {
+  if (!matchesStreamExecution(message, executionId)) return false
   const messageResponseId = normalizeStableId(message?.response_id)
   const stableResponseId = normalizeStableId(responseId)
   if (stableResponseId) {
@@ -68,9 +77,9 @@ const matchesStreamIdentity = (message, responseId, workId, turn, requestId) => 
   return Boolean(requestId && message?.request_id === requestId)
 }
 
-const findStreamMessageIndexes = (messages, responseId, workId, turn, requestId, predicate) => messages
+const findStreamMessageIndexes = (messages, responseId, workId, turn, requestId, predicate, executionId) => messages
   .map((message, index) => ({ message, index }))
-  .filter(({ message }) => matchesStreamIdentity(message, responseId, workId, turn, requestId) && predicate(message))
+  .filter(({ message }) => matchesStreamIdentity(message, responseId, workId, turn, requestId, executionId) && predicate(message))
 
 const removeMessageIndexes = (messagesRef, indexes) => {
   if (indexes.length === 0) return
@@ -83,18 +92,21 @@ export function useMessageProcessor() {
 
   const streamEventsByIdentity = new Map()
   const retractedStreamScopes = new Set()
-  const getStreamEventScope = (responseId, workId, turn, requestId) => {
+  const streamFragmentTracker = createStreamFragmentTracker()
+  const getStreamEventScope = (responseId, workId, turn, requestId, executionId) => {
     const stableResponseId = normalizeStableId(responseId)
-    if (stableResponseId) return `response:${stableResponseId}`
+    const stableExecutionId = normalizeStableId(executionId)
+    const executionScope = stableExecutionId ? `:execution:${stableExecutionId}` : ''
+    if (stableResponseId) return `response:${stableResponseId}${executionScope}`
     const stableWorkId = normalizeStableId(workId)
-    if (stableWorkId && turn !== undefined && turn !== null) return `work:${stableWorkId}:${String(turn)}`
+    if (stableWorkId && turn !== undefined && turn !== null) return `work:${stableWorkId}:${String(turn)}${executionScope}`
     const stableRequestId = normalizeStableId(requestId)
-    if (stableRequestId && turn !== undefined && turn !== null) return `request:${stableRequestId}:${String(turn)}`
+    if (stableRequestId && turn !== undefined && turn !== null) return `request:${stableRequestId}:${String(turn)}${executionScope}`
     return null
   }
-  const shouldSkipRepeatedStreamEvent = (kind, text, responseId, workId, turn, requestId, eventId) => {
+  const shouldSkipRepeatedStreamEvent = (kind, text, responseId, workId, turn, requestId, eventId, executionId) => {
     const stableEventId = normalizeStableId(eventId)
-    const scope = getStreamEventScope(responseId, workId, turn, requestId)
+    const scope = getStreamEventScope(responseId, workId, turn, requestId, executionId)
     if (!scope && !stableEventId) return false
 
     const scopeKey = scope || 'event'
@@ -119,43 +131,65 @@ export function useMessageProcessor() {
     eventsByRequest.set(eventKey, nextRequestKeys)
     return isReplayFromAnotherRequest
   }
-  const hasFinalizedStreamMessage = (messages, responseId, workId, turn, requestId) => findStreamMessageIndexes(
+  const hasFinalizedStreamMessage = (messages, responseId, workId, turn, requestId, executionId) => findStreamMessageIndexes(
     messages,
     responseId,
     workId,
     turn,
     requestId,
     message => message.role === 'assistant'
-      && (message._stream_finalized === true || normalizeStableId(message.db_id))
+      && (message._stream_finalized === true || normalizeStableId(message.db_id)),
+    executionId
   ).length > 0
   const resetStreamState = () => {
     streamEventsByIdentity.clear()
     retractedStreamScopes.clear()
+    streamFragmentTracker.reset()
+  }
+
+  const hasStreamFragmentId = streamEvent => (
+    streamEvent
+    && streamEvent.fragment_id !== undefined
+    && streamEvent.fragment_id !== null
+  )
+
+  const markStreamPendingMessages = (messagesRef, streamEvent) => {
+    if (!hasStreamFragmentId(streamEvent)) return
+    messagesRef.value = streamFragmentTracker.mark(messagesRef.value, streamEvent)
   }
 
   // 处理流式的增量文本推送事件
-  const processStreamReasoning = (messagesRef, text, turn, responseId, requestId, workId, eventId) => {
+  const processStreamReasoning = (messagesRef, text, turn, responseId, requestId, workId, eventId, streamEvent = null) => {
     if (typeof text !== 'string' || !text) return
-    if (hasFinalizedStreamMessage(messagesRef.value, responseId, workId, turn, requestId)) return
-    if (shouldSkipRepeatedStreamEvent('reasoning', text, responseId, workId, turn, requestId, eventId)) return
-    messagesRef.value = appendStreamReasoning(messagesRef.value, text, { turn, responseId, requestId, workId })
+    const executionId = streamEvent?.execution_id
+    if (hasFinalizedStreamMessage(messagesRef.value, responseId, workId, turn, requestId, executionId)) return
+    if (hasStreamFragmentId(streamEvent) && !streamFragmentTracker.track(messagesRef.value, streamEvent)) return
+    if (!hasStreamFragmentId(streamEvent) && shouldSkipRepeatedStreamEvent('reasoning', text, responseId, workId, turn, requestId, eventId, executionId)) return
+    messagesRef.value = appendStreamReasoning(
+      messagesRef.value,
+      text,
+      { turn, responseId, requestId, workId, executionId }
+    )
+    markStreamPendingMessages(messagesRef, streamEvent)
   }
 
   const finalizeStreamReasoning = (messagesRef, reasoningContent, turn, responseId, requestId, workId) => {
     messagesRef.value = finalizeReasoning(messagesRef.value, reasoningContent, { turn, responseId, requestId, workId })
   }
 
-  const processStreamContent = (messagesRef, text, turn, thinkingId, finishReason, responseId, requestId, workId, eventId) => {
+  const processStreamContent = (messagesRef, text, turn, thinkingId, finishReason, responseId, requestId, workId, eventId, streamEvent = null) => {
     if (typeof text !== 'string' || !text) return
-    if (retractedStreamScopes.has(getStreamEventScope(responseId, workId, turn, requestId))) return
+    const executionId = streamEvent?.execution_id
+    if (retractedStreamScopes.has(getStreamEventScope(responseId, workId, turn, requestId, executionId))) return
 
     // 识别排队状态
     if (finishReason === 'queued') {
       return
     }
 
-    if (hasFinalizedStreamMessage(messagesRef.value, responseId, workId, turn, requestId)) return
-    if (shouldSkipRepeatedStreamEvent('content', text, responseId, workId, turn, requestId, eventId)) return
+    if (hasFinalizedStreamMessage(messagesRef.value, responseId, workId, turn, requestId, executionId)) return
+    if (hasStreamFragmentId(streamEvent) && !streamFragmentTracker.track(messagesRef.value, streamEvent)) return
+    if (!hasStreamFragmentId(streamEvent) && shouldSkipRepeatedStreamEvent('content', text, responseId, workId, turn, requestId, eventId, executionId)) return
 
     // 1. 优先复用当前轮次已有的正文消息，避免同一 response_id 被工具消息抢占后重复创建正文
     const matchingMessages = findStreamMessageIndexes(
@@ -164,7 +198,8 @@ export function useMessageProcessor() {
       workId,
       turn,
       requestId,
-      message => message.role === 'assistant' && !isToolCall(message)
+      message => message.role === 'assistant' && !isToolCall(message),
+      executionId
     )
     let targetIdx = matchingMessages.length > 0
       ? matchingMessages.reduce((best, item) => String(item.message.content || '').length > String(messagesRef.value[best].content || '').length ? item.index : best, matchingMessages[0].index)
@@ -175,7 +210,8 @@ export function useMessageProcessor() {
         message.role === 'assistant' &&
         !isToolCall(message) &&
         (!normalizeStableId(responseId) || !normalizeStableId(message.response_id)) &&
-        (turn === undefined || turn === null || message.turn === turn)
+        (turn === undefined || turn === null || message.turn === turn) &&
+        matchesStreamExecution(message, executionId)
       )
     }
 
@@ -190,6 +226,7 @@ export function useMessageProcessor() {
         turn: targetMsg.turn ?? turn
       }
       removeMessageIndexes(messagesRef, matchingMessages.filter(item => item.index !== targetIdx).map(item => item.index))
+      markStreamPendingMessages(messagesRef, streamEvent)
       return
     }
 
@@ -199,7 +236,8 @@ export function useMessageProcessor() {
       workId,
       turn,
       requestId,
-      message => message.role === 'assistant' && isToolCall(message)
+      message => message.role === 'assistant' && isToolCall(message),
+      executionId
     )
     if (matchingToolMessages.length > 0) {
       const targetItem = matchingToolMessages[0]
@@ -216,6 +254,7 @@ export function useMessageProcessor() {
         turn: targetItem.message.turn ?? turn
       }
       removeMessageIndexes(messagesRef, matchingToolMessages.slice(1).map(item => item.index))
+      markStreamPendingMessages(messagesRef, streamEvent)
       return
     }
 
@@ -230,15 +269,36 @@ export function useMessageProcessor() {
       created_at: Date.now() / 1000
     }
 
-    if (insertBeforeThinking(messagesRef, newMsg, thinkingId, requestId)) return
+    if (insertBeforeThinking(messagesRef, newMsg, thinkingId, requestId)) {
+      markStreamPendingMessages(messagesRef, streamEvent)
+      return
+    }
 
     const lastRelatedIdx = findLastRelatedStreamMessageIndex(messagesRef.value, workId, requestId)
     if (lastRelatedIdx !== -1) {
       messagesRef.value.splice(lastRelatedIdx + 1, 0, newMsg)
+      markStreamPendingMessages(messagesRef, streamEvent)
       return
     }
 
     messagesRef.value.push(newMsg)
+    markStreamPendingMessages(messagesRef, streamEvent)
+  }
+
+  const processStreamStart = (messagesRef, event) => {
+    messagesRef.value = streamFragmentTracker.start(messagesRef.value, event)
+  }
+
+  const processStreamFragmentsRetraction = (messagesRef, event) => {
+    messagesRef.value = streamFragmentTracker.retract(messagesRef.value, event)
+  }
+
+  const processStreamResponseSaved = (messagesRef, event) => {
+    messagesRef.value = streamFragmentTracker.confirm(messagesRef.value, event)
+  }
+
+  const finishStreamWork = (messagesRef, event) => {
+    messagesRef.value = streamFragmentTracker.finish(messagesRef.value, event)
   }
 
   // 处理流式下的工具调用结束，推送 tool 返回结果
@@ -296,14 +356,15 @@ export function useMessageProcessor() {
       data?.response_id,
       data?.work_id,
       data?.turn,
-      data?.request_id ?? requestId
+      data?.request_id ?? requestId,
+      data?.execution_id
     ))
   }
 
   const processStreamResponseRetraction = (messagesRef, data, requestId = null) => {
     if (data?.type !== 'response_retracted') return
     if (typeof data.response_id !== 'string' || !data.response_id.trim()) return
-    const scope = getStreamEventScope(data.response_id)
+    const scope = getStreamEventScope(data.response_id, null, null, null, data.execution_id)
     retractedStreamScopes.add(scope)
     messagesRef.value = applyResponseRetraction(messagesRef.value, data, requestId, resolveAssistantDisplayContent)
     streamEventsByIdentity.delete(scope)
@@ -461,7 +522,8 @@ export function useMessageProcessor() {
             candidate.response_id,
             candidate.work_id,
             candidate.turn,
-            candidate.request_id
+            candidate.request_id,
+            candidate.execution_id
           )
         )))
         .map(message => ({ ...message, role: 'assistant' }))
@@ -498,7 +560,8 @@ export function useMessageProcessor() {
         canonical.response_id,
         canonical.work_id,
         canonical.turn,
-        canonical.request_id
+        canonical.request_id,
+        canonical.execution_id
       ))
     }
   }
@@ -559,6 +622,10 @@ export function useMessageProcessor() {
     insertTerminalHistory(messagesRef, aiMessages, thinkingId, requestId, workId, resolveAssistantDisplayContent)
 
   return {
+    processStreamStart,
+    processStreamFragmentsRetraction,
+    processStreamResponseSaved,
+    finishStreamWork,
     processStreamContent,
     processStreamReasoning,
     finalizeStreamReasoning,

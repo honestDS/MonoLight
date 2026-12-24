@@ -44,6 +44,7 @@ class _Socket:
     query_params = {"lang": "zh"}
 
     def __init__(self) -> None:
+        self.app = SimpleNamespace(state=SimpleNamespace(session_reply_stream_hub=None))
         self.sent: list[dict[str, Any]] = []
         self.accepted = asyncio.Event()
         self._incoming: asyncio.Queue[Any] = asyncio.Queue()

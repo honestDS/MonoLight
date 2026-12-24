@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 from app.core.notifications.client import NotificationClient
 from app.core.notifications.config import load_notification_config
 from app.core.notifications.inbox import NotificationInbox
-from app.core.notifications.protocol import ReadyFrame
+from app.core.notifications.protocol import Notification, ReadyFrame
+from app.core.notifications.stream import NotificationStreamInbox, OrderedNotificationPublisher
 from app.core.notifications.transactions import TransactionNotificationPublisher
 
 if TYPE_CHECKING:
@@ -35,7 +36,8 @@ class NotificationRuntime:
             bind=bind,
             session_class=session_class,
         )
-        self.routes: dict[str, list[NotificationInbox]] = {}
+        self.stream_publisher = OrderedNotificationPublisher(client)
+        self.routes: dict[str, list[NotificationInbox | NotificationStreamInbox]] = {}
         self.listener_task: asyncio.Task[None] | None = None
         self.ready = asyncio.Event()
         self._started = False
@@ -50,11 +52,24 @@ class NotificationRuntime:
             self.routes.setdefault(topic, []).append(inbox)
         return inbox
 
+    def subscribe_stream(self, topics: Iterable[str]) -> NotificationStreamInbox:
+        if self._subscriptions_frozen:
+            raise RuntimeError("cannot_subscribe_after_start")
+
+        inbox = NotificationStreamInbox()
+        for topic in dict.fromkeys(topics):
+            self.routes.setdefault(topic, []).append(inbox)
+        return inbox
+
+    def publish_stream(self, notification: Notification) -> bool:
+        return self.stream_publisher.enqueue(notification)
+
     def start(self) -> None:
         if self._started:
             return
 
         self.publisher.start()
+        self.stream_publisher.start()
         if self.routes:
             self.listener_task = asyncio.get_running_loop().create_task(
                 self._listen(),
@@ -83,6 +98,7 @@ class NotificationRuntime:
 
     async def flush(self) -> None:
         await self.publisher.flush()
+        await self.stream_publisher.flush()
 
     async def stop(self) -> None:
         task = self.listener_task
@@ -95,8 +111,11 @@ class NotificationRuntime:
             try:
                 await self.publisher.stop()
             finally:
-                self._started = False
-                self.ready.clear()
+                try:
+                    await self.stream_publisher.stop()
+                finally:
+                    self._started = False
+                    self.ready.clear()
 
     async def __aenter__(self) -> NotificationRuntime:
         self.start()

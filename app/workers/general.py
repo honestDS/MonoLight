@@ -77,6 +77,7 @@ async def run_general_worker() -> None:
         await run_owned_session_reply_worker(
             owned_stop_event,
             inbox=reply_inbox,
+            stream_publisher=notifications.publish_stream,
             startup_cleaned=True,
         )
 

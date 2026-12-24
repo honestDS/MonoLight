@@ -12,6 +12,7 @@ from app.core.constants import (
     ERR_SESSION_REPLY_LEASE_LOST_SAVING_CHECKPOINT,
     GOAL_EXECUTION_PHASE_RUNNING,
     SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY,
+    SESSION_REPLY_STREAM_PUBLISHER_INFO_KEY,
 )
 from app.core.crud.profile.profile import profile_crud
 from app.core.crud.session.external_work import external_work_crud
@@ -35,6 +36,7 @@ from app.core.session_reply_queue.executor_common import (
 from app.core.session_reply_queue.executor_metadata import _persist_interactive_work_request_metadata
 from app.core.session_reply_queue.manager import get_work_request_ids, session_reply_queue_manager
 from app.core.session_reply_queue.manager_common import is_scheduled_task_work, resolve_work_tool_workflow
+from app.core.session_reply_queue.stream_writer import SessionReplyStreamWriter
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
 from app.core.utils.llm_request_params import build_session_cache_key
 from app.core.utils.message_parser import parse_db_messages_to_internal
@@ -63,6 +65,7 @@ class _InteractiveWorkStreamEventState:
     update_session_context: bool = True
     session_token_totals: dict[str, Any] = field(default_factory=dict)
     is_scheduled_task_work: bool = False
+    writer: SessionReplyStreamWriter | None = None
 
     def __post_init__(self) -> None:
         if self.work_id is not None and self.uid is not None and self.session_id is not None and self.work_sequence_no is not None:
@@ -119,6 +122,11 @@ async def _persist_interactive_work_stream_event(
     stream_state: _InteractiveWorkStreamEventState,
     event: dict[str, Any],
 ) -> dict[str, Any]:
+    if stream_state.writer is not None:
+        persisted_event = await stream_state.writer.publish(event)
+        stream_state.next_sequence = stream_state.writer.next_sequence
+        return persisted_event
+
     work_id = stream_state.work_id
     persisted_event = {
         **event,
@@ -201,6 +209,8 @@ async def _publish_interactive_work_stream_event(
     response_id = event.get("response_id")
     if event.get("type") == "response_retracted":
         stream_state.turn_end_content_by_response_id.pop(response_id, None)
+        if event.get("reason") == "persistence_failed":
+            return
         await send_session_stream_event(stream_state.uid, stream_state.session_id, persisted_event)
         return
 
@@ -771,45 +781,66 @@ async def _dispatch_interactive_work(
             persist_session_context=True,
         )
 
-    response = None
-    buffered_generation_events: list[dict[str, Any]] = []
-    async for event in ChatDispatcher.dispatch_stream(
-        **dispatch_kwargs,
-        context_summary_events_requested=context_summary_events_requested,
-        raise_errors=True,
-    ):
-        event_type = event.get("type")
-        if is_subagent_board_review and event_type in {"content", "reasoning", "agent_loop_output"}:
-            buffered_generation_events.append(event)
-            continue
-        if event_type == "error":
-            error_message = str(event.get("message") or t(ERR_LLM_UNEXPECTED_ERROR))
-            raise RuntimeError(error_message)
-        if event_type == "turn_end":
-            for buffered_event in buffered_generation_events:
-                await _publish_interactive_work_stream_event(stream_state, buffered_event)
-            buffered_generation_events.clear()
-        response_id = event.get("response_id")
-        if event_type == "response_retracted" and isinstance(response_id, str) and response_id.strip():
-            buffered_generation_events[:] = [buffered_event for buffered_event in buffered_generation_events if not (buffered_event.get("type") == "content" and buffered_event.get("response_id") == response_id)]
-        if event_type in {"done", "external_wait", "execution_yield"}:
-            response = event.get("response")
-            buffered_generation_events.clear()
-        if event_type == "done" and isinstance(response, dict) and isinstance(response_id, str) and response_id:
-            response = {**response, "response_id": response_id}
-        if event_type in {"done", "external_wait", "execution_yield"}:
-            continue
-        await _publish_interactive_work_stream_event(stream_state, event)
-    if not isinstance(response, dict):
-        raise RuntimeError(t(ERR_LLM_UNEXPECTED_ERROR))
-    return await _finalize_interactive_work_response_metadata(
-        response,
-        db=db,
-        metadata_work=metadata_work,
-        session_id=session_id,
+    stream_state.writer = SessionReplyStreamWriter(
+        work_id=work_id,
         uid=uid,
-        session_token_totals=stream_state.session_token_totals,
-        scheduled_task_work=scheduled_task_work,
+        session_id=session_id,
+        work_sequence_no=work_sequence_no,
+        worker_id=worker_id,
+        next_sequence=stream_state.next_sequence,
+        session_factory=AsyncSessionLocal,
+        publisher=db.info.get(SESSION_REPLY_STREAM_PUBLISHER_INFO_KEY),
         update_session_context=update_session_context,
-        persist_session_context=False,
+        session_token_totals=stream_state.session_token_totals,
     )
+    try:
+        stream_state.writer.start()
+        await stream_state.writer.publish({"type": "stream_start"})
+
+        response = None
+        buffered_generation_events: list[dict[str, Any]] = []
+        async for event in ChatDispatcher.dispatch_stream(
+            **dispatch_kwargs,
+            context_summary_events_requested=context_summary_events_requested,
+            raise_errors=True,
+        ):
+            event_type = event.get("type")
+            if is_subagent_board_review and event_type in {"content", "reasoning", "agent_loop_output"}:
+                buffered_generation_events.append(event)
+                continue
+            if event_type == "error":
+                error_message = str(event.get("message") or t(ERR_LLM_UNEXPECTED_ERROR))
+                raise RuntimeError(error_message)
+            if event_type == "turn_end":
+                for buffered_event in buffered_generation_events:
+                    await _publish_interactive_work_stream_event(stream_state, buffered_event)
+                buffered_generation_events.clear()
+            response_id = event.get("response_id")
+            if event_type == "response_retracted" and isinstance(response_id, str) and response_id.strip():
+                buffered_generation_events[:] = [buffered_event for buffered_event in buffered_generation_events if not (buffered_event.get("type") == "content" and buffered_event.get("response_id") == response_id)]
+            if event_type in {"done", "external_wait", "execution_yield"}:
+                response = event.get("response")
+                buffered_generation_events.clear()
+            if event_type == "done" and isinstance(response, dict) and isinstance(response_id, str) and response_id:
+                response = {**response, "response_id": response_id}
+            if event_type in {"done", "external_wait", "execution_yield"}:
+                continue
+            await _publish_interactive_work_stream_event(stream_state, event)
+        if not isinstance(response, dict):
+            raise RuntimeError(t(ERR_LLM_UNEXPECTED_ERROR))
+        response = await _finalize_interactive_work_response_metadata(
+            response,
+            db=db,
+            metadata_work=metadata_work,
+            session_id=session_id,
+            uid=uid,
+            session_token_totals=stream_state.session_token_totals,
+            scheduled_task_work=scheduled_task_work,
+            update_session_context=update_session_context,
+            persist_session_context=False,
+        )
+        await stream_state.writer.close()
+        return response
+    except BaseException:
+        await stream_state.writer.close(abort=True)
+        raise

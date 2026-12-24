@@ -76,7 +76,7 @@ configure_sqlite_engine(engine)
 AsyncSessionLocal = async_sessionmaker(bind=engine, class_=CancellationSafeAsyncSession, expire_on_commit=False)
 
 
-async def ensure_sqlite_outer_transaction(db: AsyncSession) -> None:
+async def ensure_sqlite_outer_transaction(db: AsyncSession, *, immediate: bool = False) -> None:
     connection = await db.connection()
     if connection.dialect.name != "sqlite":
         return
@@ -84,7 +84,10 @@ async def ensure_sqlite_outer_transaction(db: AsyncSession) -> None:
     driver_connection = getattr(raw_connection, "driver_connection", None)
     if driver_connection is None or getattr(driver_connection, "in_transaction", False):
         return
-    await connection.exec_driver_sql("BEGIN")
+    begin_statement = "BEGIN"
+    if immediate:
+        begin_statement = "BEGIN IMMEDIATE"
+    await connection.exec_driver_sql(begin_statement)
 
 
 async def get_db():

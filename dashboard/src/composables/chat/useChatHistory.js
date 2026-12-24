@@ -181,15 +181,16 @@ export function useChatHistory({
   }
 
   const mergeLatestSessionHistory = async (sessionId = sessionManager.currentSessionId.value) => {
-    if (!sessionId || sessionId !== sessionManager.currentSessionId.value || !initialHistoryLoaded.value) return
+    if (!sessionId || sessionId !== sessionManager.currentSessionId.value || !initialHistoryLoaded.value) return false
 
     const requestId = historyMergeTracker.begin()
     const response = await api.sessionsHistory(sessionId, 1, 20)
     if (
       sessionId !== sessionManager.currentSessionId.value
       || !historyMergeTracker.isLatest(requestId)
-    ) return
+    ) return false
     mergeSessionHistoryPage(filterNewMessages(response.data?.data || []))
+    return true
   }
 
   const ensureIncrementalHistoryCursor = sessionId => {
