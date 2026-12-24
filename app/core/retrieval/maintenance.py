@@ -109,7 +109,14 @@ async def _rebuild_search_token_cache_pass(
             try:
                 await _rebuild_account(uid, session_factory=session_factory)
             except Exception as exc:
-                logger.bind(uid=uid, exception_type=type(exc).__name__).warning("Failed to rebuild account chat history search token cache")
+                database_error = getattr(exc, "orig", exc)
+                logger.bind(
+                    uid=uid,
+                    exception_type=type(exc).__name__,
+                    database_error_message=str(database_error),
+                    sqlite_errorcode=getattr(database_error, "sqlite_errorcode", None),
+                    sqlite_errorname=getattr(database_error, "sqlite_errorname", None),
+                ).warning("Failed to rebuild account chat history search token cache")
                 pass_succeeded = False
         after_uid = account_uids[-1]
 
