@@ -12,6 +12,7 @@ from app.core.constants import (
     ERR_SETUP_STATUS_NOT_INITIALIZED,
     ERR_SYSTEM_SETTING_NOT_FOUND_AFTER_INSERT,
     LLM_REQUEST_MAX_SIZE_MB_UPPER_BOUND,
+    SESSION_REPLY_RETENTION_LIMIT_UPPER_BOUND,
     SETUP_ADMIN_UID_KEY,
     SETUP_SESSION_RECORD_KEY,
     SETUP_STATUS_COMPLETED,
@@ -19,6 +20,7 @@ from app.core.constants import (
     SETUP_STATUS_KEY,
     SETUP_STATUS_PENDING,
     SKILL_MARKETPLACE_INITIALIZED_KEY,
+    SUBAGENT_RETENTION_LIMIT,
     SYSTEM_LOG_MAX_ENTRIES_UPPER_BOUND,
     SYSTEM_LOG_RETENTION_DAYS_UPPER_BOUND,
 )
@@ -39,6 +41,7 @@ DEFAULT_SYSTEM_SETTINGS = {
     "audit_retention_days": "90",
     "audit_report_email": "",
     "agent_work_max_concurrency": "4",
+    "subagent_retention_limit": str(SUBAGENT_RETENTION_LIMIT),
     "log_redaction_enabled": "false",
     "show_error_details": "true",
     "custom_error_message": "",
@@ -210,6 +213,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         raw_audit_retention_days = values.get("audit_retention_days", DEFAULT_SYSTEM_SETTINGS["audit_retention_days"])
         raw_audit_report_email = values.get("audit_report_email", DEFAULT_SYSTEM_SETTINGS["audit_report_email"])
         raw_agent_work_max_concurrency = values.get("agent_work_max_concurrency", DEFAULT_SYSTEM_SETTINGS["agent_work_max_concurrency"])
+        raw_subagent_retention_limit = values.get("subagent_retention_limit", DEFAULT_SYSTEM_SETTINGS["subagent_retention_limit"])
         raw_log_redaction_enabled = values.get("log_redaction_enabled", DEFAULT_SYSTEM_SETTINGS["log_redaction_enabled"])
         error_display_settings = _parse_error_display_settings(values)
         log_retention_days, log_max_entries = _parse_log_retention(values)
@@ -223,6 +227,11 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         except (TypeError, ValueError):
             agent_work_max_concurrency = int(DEFAULT_SYSTEM_SETTINGS["agent_work_max_concurrency"])
         llm_request_max_size_mb = _parse_llm_request_max_size_mb(raw_llm_request_max_size_mb)
+        subagent_retention_limit = _parse_bounded_int(
+            raw_subagent_retention_limit,
+            default=SUBAGENT_RETENTION_LIMIT,
+            upper_bound=SESSION_REPLY_RETENTION_LIMIT_UPPER_BOUND,
+        )
         return SystemRuntimeSettings(
             log_locale=normalize_locale(raw_log_locale),
             temp_dir_max_size_mb=temp_dir_max_size_mb,
@@ -232,6 +241,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
             audit_retention_days=audit_retention_days,
             audit_report_email=str(raw_audit_report_email or "").strip(),
             agent_work_max_concurrency=agent_work_max_concurrency,
+            subagent_retention_limit=subagent_retention_limit,
             log_redaction_enabled=_parse_log_redaction_enabled(raw_log_redaction_enabled),
             **error_display_settings.model_dump(),
         )
@@ -268,6 +278,8 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
             values["log_retention_days"] = str(normalized.log_retention_days)
         if "log_max_entries" in settings.model_fields_set:
             values["log_max_entries"] = str(normalized.log_max_entries)
+        if "subagent_retention_limit" in provided_fields:
+            values["subagent_retention_limit"] = str(normalized.subagent_retention_limit)
         if "show_error_details" in provided_fields:
             values["show_error_details"] = "true" if normalized.show_error_details else "false"
         if "custom_error_message" in provided_fields:

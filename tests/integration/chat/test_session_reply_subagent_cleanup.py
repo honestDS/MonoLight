@@ -2,7 +2,6 @@ import asyncio
 import json
 import time
 from datetime import datetime, timedelta
-from functools import partial
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +19,8 @@ from app.core.session_reply_queue import consumer as consumer_module
 from app.core.utils.time import get_local_time
 from app.models.audit import AuditRecord, AuditRecordStatus, AuditToolConclusion, AuditToolDetail
 from app.models.message import Message, MessageRole, MessageType
+from app.models.profile import Profile
+from app.models.session import ChatSession
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import (
     SessionReplyCheckpointMessage,
@@ -32,6 +33,8 @@ from app.models.session_reply_work_item import (
     SessionReplyWorkType,
 )
 from app.models.subagent import Subagent, SubagentBoardPost, SubagentToolCall, SubagentWork
+from app.models.system_setting import SystemSetting
+from app.models.user import User
 from tests.integration.chat.test_session_reply_queue_cleanup import subagent_database as _subagent_database
 
 subagent_database = _subagent_database
@@ -42,13 +45,16 @@ async def _add_finished_subagent(
     *,
     key: str,
     last_called_at: datetime,
+    uid: str = "user-1",
+    session_id: str = "session-1",
+    profile_id: int = 1,
 ) -> tuple[Subagent, SessionReplyWorkItem, SessionReplyWorkItem, SubagentWork, SubagentToolCall]:
     crud = CRUDSessionReplyWorkItem()
     parent, parent_created = await crud.enqueue(
         db,
-        uid="user-1",
-        session_id="session-1",
-        profile_id=1,
+        uid=uid,
+        session_id=session_id,
+        profile_id=profile_id,
         work_type=SessionReplyWorkType.FOREGROUND_REPLY,
         source_type=SessionReplySourceType.USER_MESSAGE,
         source_id=key,
@@ -59,9 +65,9 @@ async def _add_finished_subagent(
     assert parent_created is True and parent.id is not None
     child, child_created = await crud.enqueue(
         db,
-        uid="user-1",
-        session_id="session-1",
-        profile_id=1,
+        uid=uid,
+        session_id=session_id,
+        profile_id=profile_id,
         work_type=SessionReplyWorkType.AGENT_WORK,
         source_type=SessionReplySourceType.PARENT_WORK,
         source_id=parent.id,
@@ -73,9 +79,9 @@ async def _add_finished_subagent(
     parent.status = SessionReplyWorkStatus.SUCCEEDED
     parent.execution_state = {**parent.execution_state, "has_child_work": True}
     subagent = Subagent(
-        uid="user-1",
-        session_id="session-1",
-        profile_id=1,
+        uid=uid,
+        session_id=session_id,
+        profile_id=profile_id,
         name="清理检查",
         last_called_at=last_called_at,
     )
@@ -114,6 +120,120 @@ async def _add_finished_subagent(
     db.add(tool_call)
     await db.flush()
     return subagent, parent, child, round_row, tool_call
+
+
+@pytest.mark.asyncio
+async def test_cleanup_idle_applies_retention_limit_per_user_across_sessions_and_profiles(subagent_database):
+    now = get_local_time()
+
+    async with subagent_database() as db:
+        db.add(User(uid="user-2", username="cleanup-user-2"))
+        await db.flush()
+        db.add(Profile(id=2, uid="user-2", name="cleanup-user-2", configs={}))
+        await db.flush()
+        db.add(ChatSession(session_id="session-2", uid="user-2", profile_id=2))
+        await db.flush()
+        db.add(Profile(id=3, uid="user-1", name="cleanup-user-1-second", configs={}))
+        await db.flush()
+        db.add(ChatSession(session_id="session-3", uid="user-1", profile_id=3))
+        await db.flush()
+
+        user2_old = await _add_finished_subagent(
+            db,
+            key="per-user-user-2-old",
+            last_called_at=now - timedelta(hours=49),
+            uid="user-2",
+            session_id="session-2",
+            profile_id=2,
+        )
+        user1_oldest = await _add_finished_subagent(
+            db,
+            key="per-user-user-1-oldest",
+            last_called_at=now - timedelta(hours=48),
+        )
+        user1_middle = await _add_finished_subagent(
+            db,
+            key="per-user-user-1-middle",
+            last_called_at=now - timedelta(hours=47),
+            session_id="session-3",
+            profile_id=3,
+        )
+        user1_newest = await _add_finished_subagent(
+            db,
+            key="per-user-user-1-newest",
+            last_called_at=now - timedelta(hours=46),
+        )
+        await db.commit()
+
+    async with subagent_database() as db:
+        assert await subagent_crud.cleanup_idle(db, retention_limit=1, batch_size=1) == 1
+
+    async with subagent_database() as db:
+        assert (await db.execute(select(Subagent).where(Subagent.id == user1_oldest[0].id))).scalars().one_or_none() is None
+        assert {row.id for row in (await db.execute(select(Subagent).where(Subagent.id.in_([user1_middle[0].id, user1_newest[0].id, user2_old[0].id])))).scalars().all()} == {user1_middle[0].id, user1_newest[0].id, user2_old[0].id}
+        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem))).scalars().all()} == {
+            user2_old[1].id,
+            user1_oldest[1].id,
+            user1_middle[1].id,
+            user1_newest[1].id,
+            user1_middle[2].id,
+            user1_newest[2].id,
+            user2_old[2].id,
+        }
+        assert (await db.execute(select(SubagentWork).where(SubagentWork.child_work_id == user1_oldest[2].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentToolCall).where(SubagentToolCall.id == user1_oldest[4].id))).scalars().one_or_none() is None
+
+    async with subagent_database() as db:
+        assert await subagent_crud.cleanup_idle(db, retention_limit=1, batch_size=1) == 1
+
+    async with subagent_database() as db:
+        assert (await db.execute(select(Subagent).where(Subagent.id == user1_middle[0].id))).scalars().one_or_none() is None
+        assert {row.id for row in (await db.execute(select(Subagent).where(Subagent.id.in_([user1_newest[0].id, user2_old[0].id])))).scalars().all()} == {user1_newest[0].id, user2_old[0].id}
+        assert (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id == user1_middle[2].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentWork).where(SubagentWork.child_work_id == user1_middle[2].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentToolCall).where(SubagentToolCall.id == user1_middle[4].id))).scalars().one_or_none() is None
+
+        retained_subagents = (await db.execute(select(Subagent).where(Subagent.id.in_([user1_newest[0].id, user2_old[0].id])))).scalars().all()
+        assert {(row.uid, row.session_id, row.profile_id) for row in retained_subagents} == {
+            ("user-1", "session-1", 1),
+            ("user-2", "session-2", 2),
+        }
+        retained_children = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_([user1_newest[2].id, user2_old[2].id])))).scalars().all()
+        assert {row.id for row in retained_children} == {user1_newest[2].id, user2_old[2].id}
+        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == {
+            user1_newest[2].id,
+            user2_old[2].id,
+        }
+        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {
+            user1_newest[4].id,
+            user2_old[4].id,
+        }
+        assert {row.parent_work_id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {user1_newest[1].id, user2_old[1].id}
+
+    async with subagent_database() as db:
+        assert await subagent_crud.cleanup_idle(db, retention_limit=1, batch_size=1) == 0
+
+    async with subagent_database() as db:
+        assert {row.id for row in (await db.execute(select(Subagent))).scalars().all()} == {
+            user1_newest[0].id,
+            user2_old[0].id,
+        }
+        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem))).scalars().all()} == {
+            user1_oldest[1].id,
+            user1_middle[1].id,
+            user1_newest[1].id,
+            user1_newest[2].id,
+            user2_old[1].id,
+            user2_old[2].id,
+        }
+        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == {
+            user1_newest[2].id,
+            user2_old[2].id,
+        }
+        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {
+            user1_newest[4].id,
+            user2_old[4].id,
+        }
 
 
 @pytest.mark.asyncio
@@ -296,12 +416,12 @@ async def test_consumer_cleanup_subagent_notifications_uses_bounded_scan_cursor(
 @pytest.mark.asyncio
 async def test_consumer_cleanup_removes_idle_subagent_data_and_respects_hourly_schedule(subagent_database, monkeypatch):
     monkeypatch.setattr(consumer_module, "AsyncSessionLocal", subagent_database)
-    monkeypatch.setattr(subagent_crud, "cleanup_idle", partial(subagent_crud.cleanup_idle, retention_limit=1))
     consumer = consumer_module.SessionReplyConsumer()
     now = get_local_time()
     expired_at = now - timedelta(hours=25)
 
     async with subagent_database() as db:
+        db.add(SystemSetting(key="subagent_retention_limit", value="1"))
         expired_subagent, expired_parent, expired_child, _expired_round, expired_call = await _add_finished_subagent(
             db,
             key="expired",
@@ -1165,25 +1285,30 @@ async def test_consumer_idle_cleanup_obeys_batch_and_per_run_limits(subagent_dat
     monkeypatch.setattr(consumer_module, "AsyncSessionLocal", subagent_database)
     monkeypatch.setattr(consumer_module, "SUBAGENT_CLEANUP_BATCH_SIZE", 1)
     monkeypatch.setattr(consumer_module, "SUBAGENT_CLEANUP_MAX_ITEMS_PER_RUN", 2)
-    monkeypatch.setattr(subagent_crud, "cleanup_idle", partial(subagent_crud.cleanup_idle, retention_limit=0))
     consumer = consumer_module.SessionReplyConsumer()
     now = get_local_time()
 
     async with subagent_database() as db:
+        db.add(SystemSetting(key="subagent_retention_limit", value="1"))
         seeded = [
             await _add_finished_subagent(
                 db,
                 key=key,
                 last_called_at=now - timedelta(hours=hours),
             )
-            for key, hours in (("batch-oldest", 28), ("batch-middle", 27), ("batch-newest", 26))
+            for key, hours in (
+                ("batch-oldest", 28),
+                ("batch-second-oldest", 27),
+                ("batch-middle", 26),
+                ("batch-newest", 25),
+            )
         ]
         await db.commit()
 
-    oldest, middle, newest = seeded
-    old_subagent_ids = [oldest[0].id, middle[0].id]
-    old_child_ids = [oldest[2].id, middle[2].id]
-    old_call_ids = [oldest[4].id, middle[4].id]
+    oldest, second_oldest, middle, newest = seeded
+    old_subagent_ids = [oldest[0].id, second_oldest[0].id]
+    old_child_ids = [oldest[2].id, second_oldest[2].id]
+    old_call_ids = [oldest[4].id, second_oldest[4].id]
     child_ids = [record[2].id for record in seeded]
     parent_ids = [record[1].id for record in seeded]
     retained_round_result = newest[3].result
@@ -1191,23 +1316,26 @@ async def test_consumer_idle_cleanup_obeys_batch_and_per_run_limits(subagent_dat
     await consumer._cleanup_subagent_data()
 
     async with subagent_database() as db:
-        assert {row.id for row in (await db.execute(select(Subagent))).scalars().all()} == {newest[0].id}
+        assert {row.id for row in (await db.execute(select(Subagent))).scalars().all()} == {middle[0].id, newest[0].id}
         assert not (await db.execute(select(Subagent).where(Subagent.id.in_(old_subagent_ids)))).scalars().all()
-        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(child_ids)))).scalars().all()} == {newest[2].id}
+        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(child_ids)))).scalars().all()} == {middle[2].id, newest[2].id}
         assert not (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(old_child_ids)))).scalars().all()
         assert not (await db.execute(select(SubagentToolCall).where(SubagentToolCall.id.in_(old_call_ids)))).scalars().all()
-        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == {newest[2].id}
-        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {newest[4].id}
+        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == {middle[2].id, newest[2].id}
+        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {middle[4].id, newest[4].id}
         retained_round = (await db.execute(select(SubagentWork).where(SubagentWork.child_work_id == newest[2].id))).scalars().one()
         assert retained_round.result == retained_round_result
 
     await consumer._cleanup_subagent_data()
 
     async with subagent_database() as db:
-        assert not (await db.execute(select(Subagent))).scalars().all()
-        assert not (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(child_ids)))).scalars().all()
-        assert not (await db.execute(select(SubagentWork))).scalars().all()
-        assert not (await db.execute(select(SubagentToolCall))).scalars().all()
+        assert {row.id for row in (await db.execute(select(Subagent))).scalars().all()} == {newest[0].id}
+        assert not (await db.execute(select(Subagent).where(Subagent.id.in_(old_subagent_ids + [middle[0].id])))).scalars().all()
+        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(child_ids)))).scalars().all()} == {newest[2].id}
+        assert not (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(old_child_ids + [middle[2].id])))).scalars().all()
+        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == {newest[2].id}
+        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {newest[4].id}
+        assert not (await db.execute(select(SubagentToolCall).where(SubagentToolCall.id.in_(old_call_ids + [middle[4].id])))).scalars().all()
         parent_rows = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(parent_ids)).order_by(SessionReplyWorkItem.id))).scalars().all()
         assert [row.id for row in parent_rows] == sorted(parent_ids)
         parent_snapshot = [(row.id, row.status, row.updated_at, row.execution_state) for row in parent_rows]
@@ -1215,10 +1343,10 @@ async def test_consumer_idle_cleanup_obeys_batch_and_per_run_limits(subagent_dat
     await consumer._cleanup_subagent_data()
 
     async with subagent_database() as db:
-        assert not (await db.execute(select(Subagent))).scalars().all()
-        assert not (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(child_ids)))).scalars().all()
-        assert not (await db.execute(select(SubagentWork))).scalars().all()
-        assert not (await db.execute(select(SubagentToolCall))).scalars().all()
+        assert {row.id for row in (await db.execute(select(Subagent))).scalars().all()} == {newest[0].id}
+        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(child_ids)))).scalars().all()} == {newest[2].id}
+        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == {newest[2].id}
+        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == {newest[4].id}
         parent_rows = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(parent_ids)).order_by(SessionReplyWorkItem.id))).scalars().all()
         assert [(row.id, row.status, row.updated_at, row.execution_state) for row in parent_rows] == parent_snapshot
 
@@ -1405,3 +1533,196 @@ async def test_cleanup_old_rounds_respects_capacity_and_preserves_tool_call_sour
         latest_round_row = (await db.execute(select(SubagentWork).where(SubagentWork.child_work_id == fourth_child_id))).scalars().one()
         assert (latest_work_row.status, latest_round_row.current_work_id) == (SessionReplyWorkStatus.SUCCEEDED, fourth_child_id)
         assert await crud.get_checkpoint(db, fourth_child_id) == {"messages": [source_tool_snapshot]}
+
+
+@pytest.mark.asyncio
+async def test_cleanup_old_rounds_applies_retention_per_user_across_scopes(subagent_database):
+    crud = CRUDSessionReplyWorkItem()
+    now = get_local_time()
+
+    async def _add_old_round(
+        db: AsyncSession,
+        *,
+        subagent: Subagent,
+        parent: SessionReplyWorkItem,
+        key: str,
+        created_at: datetime,
+    ) -> tuple[SessionReplyWorkItem, SubagentWork, SubagentToolCall, SubagentBoardPost, Message]:
+        assert subagent.id is not None and parent.id is not None
+        child, child_created = await crud.enqueue(
+            db,
+            uid=subagent.uid,
+            session_id=subagent.session_id,
+            profile_id=subagent.profile_id,
+            work_type=SessionReplyWorkType.AGENT_WORK,
+            source_type=SessionReplySourceType.PARENT_WORK,
+            source_id=parent.id,
+            dedupe_key=f"cleanup-old-round:{key}",
+            work_category=SessionReplyWorkCategory.SUBAGENT,
+            commit=False,
+        )
+        assert child_created is True and child.id is not None
+        child.subagent_id = subagent.id
+        child.status = SessionReplyWorkStatus.SUCCEEDED
+        child.created_at = created_at
+        child.updated_at = created_at
+
+        round_row = SubagentWork(
+            subagent_id=subagent.id,
+            child_work_id=child.id,
+            current_work_id=child.id,
+            waiting_confirmation=False,
+            result={
+                "work_id": child.id,
+                "current_work_id": child.id,
+                "completed": True,
+                "status": "succeeded",
+                "result": {"content": key},
+                "error": None,
+            },
+            created_at=created_at,
+        )
+        db.add(round_row)
+        await db.flush()
+
+        tool_call = SubagentToolCall(
+            subagent_id=subagent.id,
+            child_work_id=child.id,
+            parent_work_id=parent.id,
+            tool_call_id=f"cleanup-old-round-call:{key}",
+            arguments={"operation": "create", "name": subagent.name, "message": key},
+            delivered=True,
+            created_at=created_at,
+        )
+        board_post = SubagentBoardPost(
+            uid=subagent.uid,
+            session_id=subagent.session_id,
+            profile_id=subagent.profile_id,
+            subagent_id=subagent.id,
+            child_work_id=child.id,
+            stage="progress",
+            content=f"board post {key}",
+            created_at=created_at,
+        )
+        private_message = Message(
+            uid=subagent.uid,
+            session_id=subagent.session_id,
+            profile_id=subagent.profile_id,
+            work_id=child.id,
+            role=MessageRole.USER,
+            type=MessageType.TEXT,
+            content=f"private message {key}",
+            is_processed=False,
+            created_at=created_at,
+        )
+        db.add_all([tool_call, board_post, private_message])
+        await db.flush()
+        return child, round_row, tool_call, board_post, private_message
+
+    async with subagent_database() as db:
+        db.add(User(uid="user-2", username="cleanup-user-2"))
+        await db.flush()
+        db.add(Profile(id=2, uid="user-2", name="cleanup-user-2", configs={}))
+        await db.flush()
+        db.add(ChatSession(session_id="session-2", uid="user-2", profile_id=2))
+        await db.flush()
+        db.add(Profile(id=3, uid="user-1", name="cleanup-user-1-second", configs={}))
+        await db.flush()
+        db.add(ChatSession(session_id="session-3", uid="user-1", profile_id=3))
+        await db.flush()
+
+        user1_scope_one = await _add_finished_subagent(
+            db,
+            key="per-user-history-latest-scope-one",
+            last_called_at=now - timedelta(minutes=3),
+        )
+        user1_scope_two = await _add_finished_subagent(
+            db,
+            key="per-user-history-latest-scope-two",
+            last_called_at=now - timedelta(minutes=2),
+            session_id="session-3",
+            profile_id=3,
+        )
+        user2_scope = await _add_finished_subagent(
+            db,
+            key="per-user-history-latest-user-two",
+            last_called_at=now - timedelta(minutes=1),
+            uid="user-2",
+            session_id="session-2",
+            profile_id=2,
+        )
+
+        user2_old = await _add_old_round(
+            db,
+            subagent=user2_scope[0],
+            parent=user2_scope[1],
+            key="user-2-old",
+            created_at=now - timedelta(hours=5),
+        )
+        user1_oldest = await _add_old_round(
+            db,
+            subagent=user1_scope_one[0],
+            parent=user1_scope_one[1],
+            key="user-1-oldest",
+            created_at=now - timedelta(hours=4),
+        )
+        user1_middle = await _add_old_round(
+            db,
+            subagent=user1_scope_two[0],
+            parent=user1_scope_two[1],
+            key="user-1-middle",
+            created_at=now - timedelta(hours=3),
+        )
+        user1_newest = await _add_old_round(
+            db,
+            subagent=user1_scope_one[0],
+            parent=user1_scope_one[1],
+            key="user-1-newest",
+            created_at=now - timedelta(hours=2),
+        )
+        await db.commit()
+
+    latest_subagent_ids = {user1_scope_one[0].id, user1_scope_two[0].id, user2_scope[0].id}
+    latest_child_ids = {user1_scope_one[2].id, user1_scope_two[2].id, user2_scope[2].id}
+    latest_round_ids = latest_child_ids
+    latest_call_ids = {user1_scope_one[4].id, user1_scope_two[4].id, user2_scope[4].id}
+    first_deleted = user1_oldest
+    second_deleted = user1_middle
+    retained_user1_old = user1_newest
+    retained_user2_old = user2_old
+
+    async with subagent_database() as db:
+        assert await subagent_crud.cleanup_old_rounds(db, retention_limit=1, batch_size=1) == 1
+
+        assert (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id == first_deleted[0].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentWork).where(SubagentWork.child_work_id == first_deleted[0].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentToolCall).where(SubagentToolCall.id == first_deleted[2].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentBoardPost).where(SubagentBoardPost.id == first_deleted[3].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(Message).where(Message.id == first_deleted[4].id))).scalars().one_or_none() is None
+        assert {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()} == latest_round_ids | {second_deleted[0].id, retained_user1_old[0].id, retained_user2_old[0].id}
+
+    async with subagent_database() as db:
+        assert await subagent_crud.cleanup_old_rounds(db, retention_limit=1, batch_size=1) == 1
+
+        assert (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id == second_deleted[0].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentWork).where(SubagentWork.child_work_id == second_deleted[0].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentToolCall).where(SubagentToolCall.id == second_deleted[2].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(SubagentBoardPost).where(SubagentBoardPost.id == second_deleted[3].id))).scalars().one_or_none() is None
+        assert (await db.execute(select(Message).where(Message.id == second_deleted[4].id))).scalars().one_or_none() is None
+
+    async with subagent_database() as db:
+        assert await subagent_crud.cleanup_old_rounds(db, retention_limit=1, batch_size=1) == 0
+
+        subagents = (await db.execute(select(Subagent).where(Subagent.id.in_(latest_subagent_ids)))).scalars().all()
+        assert {(row.uid, row.session_id, row.profile_id, row.latest_child_work_id, row.active_child_work_id) for row in subagents} == {
+            ("user-1", "session-1", 1, user1_scope_one[2].id, None),
+            ("user-1", "session-3", 3, user1_scope_two[2].id, None),
+            ("user-2", "session-2", 2, user2_scope[2].id, None),
+        }
+
+        remaining_round_ids = {row.child_work_id for row in (await db.execute(select(SubagentWork))).scalars().all()}
+        assert remaining_round_ids == latest_round_ids | {retained_user1_old[0].id, retained_user2_old[0].id}
+        assert {row.id for row in (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(latest_child_ids)))).scalars().all()} == latest_child_ids
+        assert {row.id for row in (await db.execute(select(SubagentToolCall))).scalars().all()} == latest_call_ids | {retained_user1_old[2].id, retained_user2_old[2].id}
+        assert {row.id for row in (await db.execute(select(SubagentBoardPost))).scalars().all()} == {retained_user1_old[3].id, retained_user2_old[3].id}
+        assert {row.id for row in (await db.execute(select(Message))).scalars().all()} == {retained_user1_old[4].id, retained_user2_old[4].id}

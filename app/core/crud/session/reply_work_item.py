@@ -1235,24 +1235,34 @@ class CRUDSessionReplyWorkItem:
 
         dialect_name = db.get_bind().dialect.name
         candidate_conditions = _completed_work_cleanup_conditions(dialect_name=dialect_name)
-        boundary_condition: Any | None = None
 
-        if retention_limit > 0:
-            boundary_result = await db.execute(select(SessionReplyWorkItem.updated_at, SessionReplyWorkItem.id).where(*candidate_conditions).order_by(SessionReplyWorkItem.updated_at.desc(), SessionReplyWorkItem.id.desc()).offset(retention_limit - 1).limit(1))
-            boundary = boundary_result.first()
-            if boundary is None:
-                return 0, 0, 0
-            boundary_updated_at, boundary_id = boundary
-            boundary_condition = or_(
-                SessionReplyWorkItem.updated_at < boundary_updated_at,
-                and_(
-                    SessionReplyWorkItem.updated_at == boundary_updated_at,
-                    SessionReplyWorkItem.id < boundary_id,
-                ),
+        ranked_candidates = (
+            select(
+                SessionReplyWorkItem.id,
+                func.row_number()
+                .over(
+                    partition_by=SessionReplyWorkItem.uid,
+                    order_by=(
+                        SessionReplyWorkItem.updated_at.desc(),
+                        SessionReplyWorkItem.id.desc(),
+                    ),
+                )
+                .label("retention_rank"),
             )
-            candidate_conditions.append(boundary_condition)
+            .where(*candidate_conditions)
+            .subquery()
+        )
 
-        candidate_result = await db.execute(select(SessionReplyWorkItem.id).where(*candidate_conditions).order_by(SessionReplyWorkItem.updated_at.asc(), SessionReplyWorkItem.id.asc()).limit(batch_size).with_for_update())
+        candidate_result = await db.execute(
+            select(SessionReplyWorkItem.id)
+            .where(
+                SessionReplyWorkItem.id.in_(select(ranked_candidates.c.id).where(ranked_candidates.c.retention_rank > max(retention_limit, 0))),
+                *candidate_conditions,
+            )
+            .order_by(SessionReplyWorkItem.updated_at.asc(), SessionReplyWorkItem.id.asc())
+            .limit(batch_size)
+            .with_for_update()
+        )
         candidate_ids = [work_id for work_id in candidate_result.scalars().all() if work_id is not None]
         if not candidate_ids:
             return 0, 0, 0
