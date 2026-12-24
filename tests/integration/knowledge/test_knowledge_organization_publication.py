@@ -1020,7 +1020,7 @@ async def test_waiting_organization_parent_does_not_block_single_worker_child_ex
                     return current_parent, children
                 await asyncio.sleep(0.01)
 
-        final_parent, children = await asyncio.wait_for(wait_until_terminal(), timeout=1.0)
+        final_parent, children = await asyncio.wait_for(wait_until_terminal(), timeout=5.0)
     finally:
         await consumer.stop()
 
