@@ -17,6 +17,20 @@ test('generates stable identities from work and event sequence', () => {
   assert.notEqual(getStreamEventIdentity(event), getStreamEventIdentity({ ...event, work_id: 'work-b' }))
 })
 
+test('distinguishes fallback identities by execution and prefers explicit event ids', () => {
+  const event = { work_id: 'work-a', event_sequence_no: 3 }
+  const firstIdentity = getStreamEventIdentity({ ...event, execution_id: 'execution-a' })
+  const secondIdentity = getStreamEventIdentity({ ...event, execution_id: 'execution-b' })
+
+  assert.equal(firstIdentity, 'work:work-a:execution:execution-a:event:3')
+  assert.equal(secondIdentity, 'work:work-a:execution:execution-b:event:3')
+  assert.notEqual(firstIdentity, secondIdentity)
+  assert.equal(
+    getStreamEventIdentity({ ...event, execution_id: 'execution-b', event_id: 'event-42' }),
+    'event-42',
+  )
+})
+
 test('accepts zero and rejects invalid event sequences or work identities', () => {
   assert.equal(getStreamEventIdentity({ work_id: 'work-a', event_sequence_no: 0 }), 'work:work-a:event:0')
   assert.equal(getStreamEventIdentity({ work_id: 'work-a', event_sequence_no: -1 }), null)

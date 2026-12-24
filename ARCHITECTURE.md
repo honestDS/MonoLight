@@ -206,7 +206,8 @@ app/core/notifications/
 ├── server.py               # 通知中心服务端与内存连接、订阅管理
 ├── client.py               # 通知中心客户端与主题订阅能力
 ├── inbox.py                # 合并唤醒与资源批次
-├── transactions.py         # 事务提交后通知发布与有界队列
+├── stream.py               # 有序实时流发布、接收与分包重组
+├── transactions.py         # 事务提交后通知合并与发布连接管理
 └── runtime.py              # 进程局部发布/订阅生命周期
 
 app/core/setup/
@@ -418,7 +419,7 @@ app/core/session_reply_queue/
 ├── executor_audit.py       # 审计执行绑定、未知终态与文件快照校验
 ├── executor_common.py      # 工作身份、去重键与响应事件辅助
 ├── executor_confirmed.py   # 已确认工具执行与原工作上下文继承
-├── executor_interactive.py # 交互回复执行、主对话与独立工作隔离、检查点持久化，阶段快照随回复流事件保存
+├── executor_interactive.py # 交互回复执行、主对话与独立工作隔离、检查点持久化，协调回复流事件与阶段快照保存
 ├── executor_lifecycle.py   # 工作执行、失败、重试、租约生命周期与复核静默等待协调
 ├── executor_metadata.py    # 请求用量记录、跨工作汇总与主对话信息隔离
 ├── executor_replies.py     # 前台回复与冻结上下文的后台续接
@@ -433,8 +434,12 @@ app/core/session_reply_queue/
 ├── manager_common.py       # 请求标识、事件与失败处理辅助
 ├── manager_enqueue.py      # 回复工作入队
 ├── manager_freeze.py       # 用户输入冻结与工作边界确定
-├── manager_result.py       # 工作状态/结果读取、流恢复与队列顺序交付
-└── manager_submission.py   # 用户消息提交、确认判定与工作上下文继承
+├── manager_result.py       # 工作状态/结果读取、持久化历史与实时流协作恢复、队列顺序交付
+├── manager_submission.py   # 用户消息提交、确认判定与工作上下文继承
+├── stream_hub.py           # Web 进程内按用户和会话分发实时回复事件
+├── stream_order.py         # 持久化历史与实时事件排序、执行身份跟踪
+├── stream_reader.py        # 持久化历史与实时回复流协同读取
+└── stream_writer.py        # 回复流批次持久化与保存确认
 ```
 
 
@@ -962,6 +967,7 @@ dashboard/src/composables/
 │   ├── sessionTodoOverlay.js     # 会话任务面板展开状态与偏好保存
 │   ├── sessionTransportMode.js   # 会话传输方式切换与恢复
 │   ├── streamEventIdentity.js    # 流事件身份提取
+│   ├── streamFragments.js        # 回复临时片段及撤回确认数据管理
 │   ├── streamResume.js           # 断线续传与轮次历史恢复
 │   ├── terminalHistory.js        # 工具轮次与异常事件历史合并
 │   ├── thinkingTracker.js        # 回复处理中占位消息管理

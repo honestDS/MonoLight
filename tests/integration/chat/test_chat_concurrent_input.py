@@ -304,15 +304,21 @@ async def test_concurrent_web_and_websocket_input_is_absorbed_and_replayed_from_
     assert [message.content for message in assistant_messages] == ["A first turn", "B and C processed"]
     assert [event.sequence_no for event in persisted_events] == list(range(1, len(persisted_events) + 1))
     assert [event.event["type"] for event in persisted_events] == [
+        "stream_start",
         "input_dequeued",
         "agent_loop_start",
         "content",
         "input_dequeued",
         "turn_end",
+        "response_saved",
         "agent_loop_start",
         "content",
         "turn_end",
+        "response_saved",
     ]
+    persisted_turn_ends = [event.event for event in persisted_events if event.event["type"] == "turn_end"]
+    persisted_response_saved = [event.event for event in persisted_events if event.event["type"] == "response_saved"]
+    assert [(event["response_id"], event["message_id"]) for event in persisted_response_saved] == [(event["response_id"], event["message_id"]) for event in persisted_turn_ends]
     dequeued_request_ids = [request_id for event in persisted_events if event.event["type"] == "input_dequeued" for request_id in event.event["request_ids"]]
     expected_dequeued_request_ids = [
         "request-a",
@@ -569,7 +575,7 @@ async def test_streamed_foreground_failure_is_terminal_after_persisted_output(
     assert failed is not None
     assert failed.status == SessionReplyWorkStatus.FAILED
     assert failed.attempt_count == 1
-    assert [event.event["type"] for event in persisted_events] == ["input_dequeued", "agent_loop_start", "content"]
+    assert [event.event["type"] for event in persisted_events] == ["stream_start", "input_dequeued", "agent_loop_start", "content"]
     assert len(sent_events) == 1
 
 
@@ -746,6 +752,7 @@ async def test_websocket_resume_preserves_history_gap_and_drains_completed_strea
 
     class Socket:
         query_params = {}
+        app = SimpleNamespace(state=SimpleNamespace(session_reply_stream_hub=None))
 
         def __init__(self):
             self.sent = []

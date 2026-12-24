@@ -712,6 +712,7 @@ async def test_websocket_route_active_task_appends_approval_through_unified_subm
         query_params = {}
 
         def __init__(self):
+            self.app = SimpleNamespace(state=SimpleNamespace())
             self.sent: list[dict] = []
             self.receive_count = 0
 

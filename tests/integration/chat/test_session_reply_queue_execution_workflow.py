@@ -171,15 +171,16 @@ async def test_stream_events_publish_while_generation_transaction_is_committing(
         events = list(result.scalars().all())
 
     assert [stream_event.event["type"] for stream_event in events] == [
+        "stream_start",
         "input_dequeued",
         "agent_loop_start",
         "agent_loop_start",
     ]
-    assert [stream_event.sequence_no for stream_event in events] == [1, 2, 3]
-    assert events[0].event["request_ids"] == ["request-1", "request-2"]
+    assert [stream_event.sequence_no for stream_event in events] == [1, 2, 3, 4]
+    assert events[1].event["request_ids"] == ["request-1", "request-2"]
     assert sum(stream_event.event["type"] == "input_dequeued" for stream_event in events) == 1
-    assert [stream_event.work_id for stream_event in events] == [work_id, work_id, work_id]
-    assert [stream_event.event["work_id"] for stream_event in events] == [work_id, work_id, work_id]
+    assert [stream_event.work_id for stream_event in events] == [work_id, work_id, work_id, work_id]
+    assert [stream_event.event["work_id"] for stream_event in events] == [work_id, work_id, work_id, work_id]
 
 
 @pytest.mark.asyncio

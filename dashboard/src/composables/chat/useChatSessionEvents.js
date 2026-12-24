@@ -45,6 +45,15 @@ export function useChatSessionEvents({
   const contextSummaryTracker = createContextSummaryTracker()
   const llmRequestMetadataBySession = ref(new Map())
   const workLifecycleTracker = createWorkLifecycleTracker()
+  const finishedStreamWorks = new Map()
+
+  watch(
+    () => sessionManager.currentSessionId.value,
+    () => {
+      finishedStreamWorks.clear()
+    },
+    { flush: 'sync' }
+  )
 
   const hasNewerContextRevision = metadata => {
     const session = currentSession.value
@@ -334,6 +343,19 @@ export function useChatSessionEvents({
     }
   }
 
+  const recordFinishedStreamWork = (event, isCurrentRequestSession) => {
+    if (!isCurrentRequestSession()) return
+    const currentSessionId = sessionManager.currentSessionId.value
+    if (!currentSessionId || (event?.session_id && event.session_id !== currentSessionId)) return
+    if (!workLifecycleTracker.isWorkTerminal(event?.work_id)) return
+
+    finishedStreamWorks.set(event.work_id, {
+      ...event,
+      session_id: currentSessionId,
+      work_sequence_no: event?.work_sequence_no ?? event?.response?.work_sequence_no
+    })
+  }
+
   const createLifecycleCallbacks = isCurrentRequestSession => ({
     onWorkEvent: event => {
       if (!isCurrentRequestSession()) return false
@@ -380,6 +402,7 @@ export function useChatSessionEvents({
     onWorkFinished: event => {
       refreshSessionLoadingState()
       applyLifecycleEvent(workLifecycleTracker.finishWorkLifecycle, event, isCurrentRequestSession)
+      recordFinishedStreamWork(event, isCurrentRequestSession)
       finishReplyActivity(event, isCurrentRequestSession)
       if (
         isCurrentRequestSession()
@@ -442,7 +465,19 @@ export function useChatSessionEvents({
       if (!isCurrentStreamEvent(event)) return
       const sessionId = event?.session_id || sessionManager.currentSessionId.value
       if (!sessionId) return
-      void mergeLatestSessionHistory(sessionId).catch(err => {
+      const finishedEvents = new Map()
+      for (const [workId, finishedEvent] of finishedStreamWorks) {
+        if (finishedEvent.session_id !== sessionId) continue
+        finishedEvents.set(workId, finishedEvent)
+      }
+      void mergeLatestSessionHistory(sessionId).then(merged => {
+        if (!merged || !isCurrentSession() || sessionId !== sessionManager.currentSessionId.value) return
+        for (const [workId, finishedEvent] of finishedEvents) {
+          if (finishedStreamWorks.get(workId) !== finishedEvent) continue
+          messageProcessor.finishStreamWork(chatState.messages, finishedEvent)
+          finishedStreamWorks.delete(workId)
+        }
+      }).catch(err => {
         console.error('WebSocket stream history merge failed:', err)
       })
     }
@@ -491,7 +526,19 @@ export function useChatSessionEvents({
           resolveRequestId(data.request_id, data)
         )
       },
-      onReasoning: (text, turn, responseId, requestIdParam, workId, eventId) => {
+      onStreamStart: data => {
+        if (!isCurrentStreamEvent(data)) return
+        messageProcessor.processStreamStart(chatState.messages, data)
+      },
+      onFragmentsRetracted: data => {
+        if (!isCurrentStreamEvent(data)) return
+        messageProcessor.processStreamFragmentsRetraction(chatState.messages, data)
+      },
+      onResponseSaved: data => {
+        if (!isCurrentStreamEvent(data)) return
+        messageProcessor.processStreamResponseSaved(chatState.messages, data)
+      },
+      onReasoning: (text, turn, responseId, requestIdParam, workId, eventId, streamEvent) => {
         if (
           !isCurrentSession()
           || workLifecycleTracker.isWorkTerminal(workId)
@@ -504,10 +551,11 @@ export function useChatSessionEvents({
           responseId,
           resolveRequestId(requestIdParam),
           workId,
-          eventId
+          eventId,
+          streamEvent
         )
       },
-      onContent: (text, turn, _thinkingId, finishReason, responseId, requestIdParam, workId, eventId) => {
+      onContent: (text, turn, _thinkingId, finishReason, responseId, requestIdParam, workId, eventId, streamEvent) => {
         if (
           !isCurrentSession()
           || workLifecycleTracker.isWorkTerminal(workId)
@@ -522,7 +570,8 @@ export function useChatSessionEvents({
           responseId,
           resolveRequestId(requestIdParam),
           workId,
-          eventId
+          eventId,
+          streamEvent
         )
       },
       onResponseRetracted: (data, requestIdParam) => {

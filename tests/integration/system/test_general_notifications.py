@@ -171,7 +171,13 @@ async def general_worker_context(database_factory, monkeypatch: pytest.MonkeyPat
                 _wait_for_worker_shutdown,
             )
 
-        async def _controlled_execute_session_reply_work(work_id: int, worker_id: str) -> None:
+        async def _controlled_execute_session_reply_work(
+            work_id: int,
+            worker_id: str,
+            *,
+            stream_publisher,
+        ) -> None:
+            assert stream_publisher == context.runtimes[0].publish_stream
             async with factory() as db:
                 work = await session_reply_work_item_crud.get(db, work_id)
                 assert work is not None

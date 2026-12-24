@@ -69,7 +69,8 @@ _DISCONNECT = object()
 class _Socket:
     query_params = {"lang": "en"}
 
-    def __init__(self) -> None:
+    def __init__(self, app: FastAPI) -> None:
+        self.app = app
         self.sent: list[dict[str, Any]] = []
         self.accepted = asyncio.Event()
         self._incoming: asyncio.Queue[Any] = asyncio.Queue()
@@ -445,7 +446,7 @@ async def test_error_display_settings_cover_http_websocket_storage_and_weixin(
         assert int(json_download.headers["content-length"]) == len(DOWNLOAD_JSON_CONTENT)
         assert json_download.headers["content-disposition"] == 'attachment; filename="diagnostics.json"'
 
-        socket = _Socket()
+        socket = _Socket(runtime.app)
         socket_task = asyncio.create_task(chat_api.chat_websocket(socket, SimpleNamespace(uid="owner", is_superuser=True)))
         try:
             await asyncio.wait_for(socket.accepted.wait(), timeout=5)

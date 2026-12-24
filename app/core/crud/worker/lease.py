@@ -5,6 +5,7 @@ from sqlmodel import select
 
 from app.core.crud.base import CRUDBase
 from app.models.worker_lease import WorkerLease
+from app.providers.database.client import ensure_sqlite_outer_transaction
 from app.providers.database.time import get_database_timestamp
 
 
@@ -25,6 +26,7 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         owner_id: str,
         lease_seconds: int,
     ) -> bool:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         lease_until = now + lease_seconds
         result = await db.execute(
@@ -85,6 +87,7 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         owner_id: str,
         lease_seconds: int,
     ) -> bool:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
             update(WorkerLease)

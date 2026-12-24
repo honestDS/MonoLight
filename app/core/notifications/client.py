@@ -1,7 +1,7 @@
 """Async client for a local or shared TCP notification center."""
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 
 from app.core.constants import (
@@ -60,17 +60,34 @@ class NotificationClient:
         encoded_publish = encode_frame(publish)
 
         async with self._connection(()) as (reader, writer, _):
-            writer.write(encoded_publish)
-            await asyncio.wait_for(
-                writer.drain(),
-                timeout=NOTIFICATION_IO_TIMEOUT_SECONDS,
-            )
-            response = await self._read_frame(reader, NOTIFICATION_IO_TIMEOUT_SECONDS)
-            return self._require_published(
-                response,
-                publish.request_id,
+            return await self._send_publish(
+                reader,
+                writer,
+                publish,
+                encoded_publish,
                 bound_notification.notification_id,
             )
+
+    @asynccontextmanager
+    async def publisher(
+        self,
+    ) -> AsyncIterator[Callable[[Notification], Awaitable[PublishedFrame]]]:
+        """Open one authenticated connection for serial notification publishing."""
+        async with self._connection(()) as (reader, writer, _):
+
+            async def _publish(notification: Notification) -> PublishedFrame:
+                bound_notification = notification.model_copy(update={"source": self._client_id})
+                publish = PublishFrame(notification=bound_notification)
+                encoded_publish = encode_frame(publish)
+                return await self._send_publish(
+                    reader,
+                    writer,
+                    publish,
+                    encoded_publish,
+                    bound_notification.notification_id,
+                )
+
+            yield _publish
 
     async def listen(
         self,
@@ -200,6 +217,26 @@ class NotificationClient:
         await asyncio.wait_for(
             write_frame(writer, frame),
             timeout=NOTIFICATION_IO_TIMEOUT_SECONDS,
+        )
+
+    async def _send_publish(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        publish: PublishFrame,
+        encoded_publish: bytes,
+        notification_id: str,
+    ) -> PublishedFrame:
+        writer.write(encoded_publish)
+        await asyncio.wait_for(
+            writer.drain(),
+            timeout=NOTIFICATION_IO_TIMEOUT_SECONDS,
+        )
+        response = await self._read_frame(reader, NOTIFICATION_IO_TIMEOUT_SECONDS)
+        return self._require_published(
+            response,
+            publish.request_id,
+            notification_id,
         )
 
     async def _read_frame(

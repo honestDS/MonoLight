@@ -32,6 +32,9 @@ class FakeNotificationRuntime:
         self.subscriptions.append((inbox, tuple(topics)))
         return inbox
 
+    def publish_stream(self, notification):
+        return self.active
+
     async def __aenter__(self):
         self.active = True
         self.started = True
@@ -388,7 +391,10 @@ async def test_memory_worker_starts_and_stops_memory_and_knowledge_job_consumers
 
 
 @pytest.mark.asyncio
-async def test_session_reply_worker_starts_and_stops_consumer_inside_worker_lease(monkeypatch):
+async def test_session_reply_worker_starts_and_stops_consumer_inside_worker_lease(
+    monkeypatch,
+    notification_runtimes,
+):
     events = []
     consumer_started = asyncio.Event()
     captured_stop_event = None
@@ -407,6 +413,9 @@ async def test_session_reply_worker_starts_and_stops_consumer_inside_worker_leas
         captured_stop_event = stop_event
 
     class FakeConsumer:
+        def __init__(self, *, stream_publisher):
+            assert stream_publisher == notification_runtimes[0].publish_stream
+
         def start(self, *, inbox):
             assert isinstance(inbox, NotificationInbox)
             events.append("consumer-start")
@@ -486,7 +495,14 @@ async def test_general_worker_runs_all_owned_workers_with_shared_stop_event(
         record_started_role("message_platform")
         await owned_stop_event.wait()
 
-    async def run_owned_session_reply_worker(owned_stop_event, *, inbox, startup_cleaned):
+    async def run_owned_session_reply_worker(
+        owned_stop_event,
+        *,
+        inbox,
+        startup_cleaned,
+        stream_publisher,
+    ):
+        assert stream_publisher == notification_runtimes[0].publish_stream
         assert isinstance(inbox, NotificationInbox)
         assert startup_cleaned is True
         assert background_ready.is_set()
@@ -575,7 +591,14 @@ async def test_general_worker_stops_other_roles_when_one_lease_returns(
         record_started_role("message_platform")
         await all_roles_started.wait()
 
-    async def run_owned_session_reply_worker(owned_stop_event, *, inbox, startup_cleaned):
+    async def run_owned_session_reply_worker(
+        owned_stop_event,
+        *,
+        inbox,
+        startup_cleaned,
+        stream_publisher,
+    ):
+        assert stream_publisher == notification_runtimes[0].publish_stream
         assert isinstance(inbox, NotificationInbox)
         assert startup_cleaned is True
         assert background_ready.is_set()

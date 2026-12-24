@@ -1,11 +1,12 @@
 import asyncio
 import os
+from collections.abc import Callable
 
 import app.warning_filters  # noqa: F401
 from app.core.background_tasks.recovery import clear_background_tasks_on_startup
 from app.core.log import LogManager, get_logger
 from app.core.notifications.inbox import NotificationInbox
-from app.core.notifications.protocol import NotificationTopic
+from app.core.notifications.protocol import Notification, NotificationTopic
 from app.core.notifications.runtime import create_notification_runtime
 from app.core.paths import DEFAULT_LOG_FILE_PATH
 from app.core.session_reply_queue.consumer import SessionReplyConsumer
@@ -24,6 +25,7 @@ async def run_owned_session_reply_worker(
     *,
     inbox: NotificationInbox,
     startup_cleaned: bool = False,
+    stream_publisher: Callable[[Notification], bool] | None = None,
 ) -> None:
     if not startup_cleaned:
         await run_startup_cleanup(
@@ -32,7 +34,7 @@ async def run_owned_session_reply_worker(
             other_worker_name="background_task",
             cleanup=clear_background_tasks_on_startup,
         )
-    consumer = SessionReplyConsumer()
+    consumer = SessionReplyConsumer(stream_publisher=stream_publisher)
     try:
         consumer.start(inbox=inbox)
         logger.info("Session reply worker started")
@@ -60,7 +62,11 @@ async def run_session_reply_worker() -> None:
     )
 
     async def _run_owned(owned_stop_event: asyncio.Event) -> None:
-        await run_owned_session_reply_worker(owned_stop_event, inbox=inbox)
+        await run_owned_session_reply_worker(
+            owned_stop_event,
+            inbox=inbox,
+            stream_publisher=notifications.publish_stream,
+        )
 
     async with notifications:
         await run_with_worker_lease(

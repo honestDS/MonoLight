@@ -271,7 +271,7 @@ async def test_consumer_cancels_http_stopped_claim_without_retry(
     assert all(message.role != MessageRole.ASSISTANT for message in messages)
     event_types = [stream_event.event["type"] for stream_event in stream_events]
     if stream_requested:
-        assert set(event_types) <= {"task_start"}
+        assert set(event_types) <= {"stream_start", "task_start"}
     else:
         assert stream_events == []
     assert not set(event_types) & {"done", "error", "content"}

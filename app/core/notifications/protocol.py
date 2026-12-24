@@ -54,6 +54,7 @@ class NotificationTopic(StrEnum):
     """Convenience names for established topics; wire topic fields stay open."""
 
     SESSION_REPLY = "session.reply"
+    SESSION_REPLY_STREAM = "session.reply.stream"
     BACKGROUND_TASK = "task.background"
     SCHEDULED_TASK = "task.scheduled"
     MESSAGE_PLATFORM = "message_platform.config"
@@ -96,11 +97,13 @@ class NotificationResource(NotificationProtocolModel):
 
 
 class Notification(NotificationProtocolModel):
-    """A compact wake-up envelope containing references, not execution authority.
+    """A compact notification envelope, normally a resource wake-up hint.
 
-    Only resource references and wake-up hints belong here. This does not grant
-    execution permission or carry raw terminal input or complete tool results.
-    available_at is advisory; the center does not schedule execution.
+    Ordinary notifications carry resource references and wake-up hints only. The
+    dedicated ``session.reply.stream`` topic may carry real-time reply event
+    payloads after business processing. Neither form grants execution permission
+    or carries raw terminal input or complete tool results. available_at is
+    advisory; the center does not schedule execution.
     """
 
     notification_id: NotificationIdentifier = Field(default_factory=lambda: uuid4().hex)

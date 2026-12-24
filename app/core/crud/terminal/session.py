@@ -28,6 +28,7 @@ from app.models.terminal_session import (
     TerminalControlCommandStatus,
     TerminalSession,
 )
+from app.providers.database.client import ensure_sqlite_outer_transaction
 from app.providers.database.time import get_database_time, get_database_timestamp
 
 
@@ -359,6 +360,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalSession | None:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
         claimable = or_(
@@ -396,6 +398,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalSession | None:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
         candidate = (
@@ -439,6 +442,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalSession | None:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
         recoverable = or_(
@@ -485,6 +489,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> bool:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
         result = await db.execute(
@@ -813,6 +818,7 @@ class CRUDTerminalControlCommand:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalControlCommand | None:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
         session_available = exists(
