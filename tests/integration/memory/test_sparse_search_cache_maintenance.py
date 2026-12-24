@@ -571,6 +571,75 @@ async def test_sparse_search_cache_maintenance_retries_transient_failures_and_re
 
 
 @pytest.mark.asyncio
+async def test_sparse_search_cache_maintenance_retries_busy_snapshot_with_new_session(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        await _seed_sparse_search_retry_data(factory)
+        profile_query_completed = asyncio.Event()
+        release_profile_query = asyncio.Event()
+        profile_query_calls = 0
+        original_list_chat_profiles = search_token_crud.list_chat_profiles
+
+        async def _list_chat_profiles_with_pause(db, *, uid: str) -> list[dict]:
+            nonlocal profile_query_calls
+            profiles = await original_list_chat_profiles(db, uid=uid)
+            if uid == "a-retry-user":
+                profile_query_calls += 1
+                if profile_query_calls == 1:
+                    profile_query_completed.set()
+                    await release_profile_query.wait()
+            return profiles
+
+        async def _get_empty_collection_items(
+            collection_name: str,
+            offset: int = 0,
+            limit: int | None = None,
+            include: list[str] | None = None,
+        ) -> dict:
+            return {"ids": [], "documents": [], "metadatas": []}
+
+        monkeypatch.setattr(search_token_crud, "list_chat_profiles", _list_chat_profiles_with_pause)
+        monkeypatch.setattr(vector_backend, "async_get_collection_items", _get_empty_collection_items)
+        monkeypatch.setattr(maintenance, "SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS", 0.001)
+
+        stop_event = asyncio.Event()
+        worker = asyncio.create_task(rebuild_search_token_cache(stop_event, session_factory=factory))
+        try:
+            await asyncio.wait_for(profile_query_completed.wait(), timeout=2)
+            async with factory() as db:
+                result = await db.execute(update(User).where(User.uid == "a-retry-user").values(username="a_retry_user_updated"))
+                assert result.rowcount == 1
+                await db.commit()
+            release_profile_query.set()
+            await asyncio.wait_for(worker, timeout=5)
+        finally:
+            release_profile_query.set()
+            stop_event.set()
+            await asyncio.wait_for(worker, timeout=5)
+
+        assert profile_query_calls == 2
+        initial_state = await _read_sparse_search_retry_state(factory)
+        chat_rows = initial_state[0]
+        expected_chat_rows = {
+            (
+                uid,
+                message_id,
+                sha256(content.encode("utf-8")).hexdigest(),
+                SPARSE_SEARCH_TOKENIZER_VERSION,
+                tuple(token_cache.tokenize_for_sparse_search(content)),
+            )
+            for message_id, uid, _session_id, _profile_id, _role, _message_type, content, _work_id in initial_state[2]
+        }
+        assert set(chat_rows) == expected_chat_rows
+
+        async with factory() as db:
+            username = await db.scalar(select(User.username).where(User.uid == "a-retry-user"))
+        assert username == "a_retry_user_updated"
+
+
+@pytest.mark.asyncio
 async def test_sparse_search_cache_maintenance_stop_event_exits_retry_wait(
     database_factory,
     monkeypatch: pytest.MonkeyPatch,
