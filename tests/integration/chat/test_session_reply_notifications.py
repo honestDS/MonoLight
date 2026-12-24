@@ -297,6 +297,152 @@ async def _flush_notifications(harness: ReplyNotificationHarness) -> None:
     await asyncio.wait_for(harness.runtime.flush(), timeout=WAIT_SECONDS * 2)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transition", "expected_status"),
+    (
+        ("succeeded", SessionReplyWorkStatus.SUCCEEDED),
+        ("failed", SessionReplyWorkStatus.FAILED),
+        ("cancelled", SessionReplyWorkStatus.CANCELLED),
+        ("retry", SessionReplyWorkStatus.READY_FOR_LLM),
+        ("merge", SessionReplyWorkStatus.MERGED),
+        ("yield_review", SessionReplyWorkStatus.READY_FOR_LLM),
+        ("admin_cancel", SessionReplyWorkStatus.CANCELLED),
+    ),
+)
+async def test_work_change_capacity_notification_keeps_session_ownership(
+    reply_harness: ReplyNotificationHarness,
+    transition: str,
+    expected_status: SessionReplyWorkStatus,
+):
+    harness = reply_harness
+    is_admin_cancel = transition == "admin_cancel"
+    harness.inbox.take()
+    work_id = await _enqueue_work(
+        harness,
+        session_id="s1",
+        source_id=f"notification-transition:{transition}",
+        dedupe_key=f"reply-notification:transition:{transition}",
+    )
+    worker_id = "reply-notification-test-worker"
+
+    if transition != "merge":
+        async with harness.factory() as db:
+            claimed = await session_reply_work_item_crud.claim_next(
+                db,
+                worker_id=worker_id,
+                lease_seconds=60,
+                session_ids={"s1"},
+            )
+        assert claimed is not None
+
+    target_work_id = None
+    if transition == "merge":
+        target_work_id = await _enqueue_work(
+            harness,
+            session_id="s1",
+            source_id="notification-transition:merge-target",
+            dedupe_key="reply-notification:transition:merge-target",
+        )
+        assert target_work_id != work_id
+        async with harness.factory() as db:
+            merged_ids = await session_reply_work_item_crud.merge_ready_foreground(
+                db,
+                work_ids=[work_id],
+                merged_into_id=target_work_id,
+            )
+            assert merged_ids == [work_id]
+            await db.commit()
+
+    if transition in {"succeeded", "failed", "cancelled"}:
+        async with harness.factory() as db:
+            assert await session_reply_work_item_crud.mark_terminal(
+                db,
+                work_id=work_id,
+                worker_id=worker_id,
+                status=expected_status,
+            )
+
+    if transition == "retry":
+        async with harness.factory() as db:
+            assert await session_reply_work_item_crud.release_for_retry(
+                db,
+                work_id=work_id,
+                worker_id=worker_id,
+                error="controlled retry",
+                delay_seconds=0,
+            )
+
+    if transition == "yield_review":
+        async with harness.factory() as db:
+            work = await session_reply_work_item_crud.get(db, work_id)
+            assert work is not None
+            execution_state = dict(work.execution_state)
+            execution_state["subagent_board_review_pending"] = True
+            assert execution_state["work_category"] == "foreground"
+            assert await session_reply_work_item_crud.update_claimed(
+                db,
+                work_id=work_id,
+                worker_id=worker_id,
+                values={"execution_state": execution_state},
+                commit=False,
+            )
+            assert await session_reply_work_item_crud.yield_board_review(
+                db,
+                work_id=work_id,
+                worker_id=worker_id,
+                commit=False,
+            )
+            await db.commit()
+
+    if is_admin_cancel:
+        async with harness.factory() as db:
+            cancelled_count = await session_reply_work_item_crud.cancel_session(
+                db,
+                session_id="s1",
+                uid="admin",
+                is_admin=True,
+            )
+            assert cancelled_count == 1
+
+    async def _wait_for_capacity() -> Notification:
+        async with asyncio.timeout(WAIT_SECONDS):
+            while True:
+                notified = await harness.inbox.wait(WAIT_SECONDS)
+                if not notified:
+                    continue
+                batch = harness.inbox.take()
+                if batch.full_scan:
+                    continue
+                for notification in batch.notifications:
+                    if notification.topic != NotificationTopic.SESSION_REPLY or notification.event != "capacity" or notification.scope.session_id != "s1":
+                        continue
+                    resource = notification.resource
+                    if is_admin_cancel and resource is not None:
+                        continue
+                    if not is_admin_cancel and (resource is None or resource.type != "session_reply_work" or resource.id != str(work_id)):
+                        continue
+                    return notification
+
+    await _flush_notifications(harness)
+    notification = await _wait_for_capacity()
+    assert notification.scope.session_id == "s1"
+    if is_admin_cancel:
+        assert notification.scope.uid is None
+        assert notification.resource is None
+    if not is_admin_cancel:
+        assert notification.scope.uid == UID
+        assert notification.resource is not None
+        assert notification.resource.type == "session_reply_work"
+        assert notification.resource.id == str(work_id)
+
+    persisted = await _read_work(harness.factory, work_id)
+    assert persisted is not None
+    assert persisted.status == expected_status
+    if transition == "merge":
+        assert persisted.merged_into_id == target_work_id
+
+
 async def _update_profile_scheduled_limit(
     harness: ReplyNotificationHarness,
     limit: int,

@@ -98,14 +98,16 @@ class SessionReplyStreamHub:
         wakeup = notification.model_copy(update={"data": {}})
         uid = notification.scope.uid
         session_id = notification.scope.session_id
-        if uid is not None and session_id is not None:
+        if session_id is None:
+            return
+        if uid is not None:
             subscribers = self._subscribers.get((uid, session_id), ())
             for subscriber in subscribers:
                 self._wake_subscriber(subscriber, wakeup)
             return
-        if notification.resource is None:
-            return
-        for subscribers in self._subscribers.values():
+        for (_, subscribed_session_id), subscribers in self._subscribers.items():
+            if subscribed_session_id != session_id:
+                continue
             for subscriber in subscribers:
                 self._wake_subscriber(subscriber, wakeup)
 

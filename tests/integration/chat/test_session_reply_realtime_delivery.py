@@ -2,7 +2,7 @@ import asyncio
 import json
 import secrets
 from collections.abc import Awaitable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -95,7 +95,7 @@ async def session_reply_stream_harness(websocket_runtime: _Runtime):
         notifications.start()
         await _wait(notifications.wait_ready())
         hub.start()
-        yield SimpleNamespace(notifications=notifications, hub=hub)
+        yield SimpleNamespace(notifications=notifications, hub=hub, inbox=inbox)
     finally:
         if hub is not None:
             await _wait(hub.stop())
@@ -800,3 +800,151 @@ async def test_session_reply_realtime_delivery_is_shared_persisted_replayed_and_
                 )
             )
         await _wait(server.stop())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "expected_names"),
+    [
+        pytest.param(
+            NotificationScope(uid="owner", session_id="target"),
+            {"owner_target_one", "owner_target_two"},
+            id="uid-and-session",
+        ),
+        pytest.param(
+            NotificationScope(session_id="target"),
+            {"owner_target_one", "owner_target_two"},
+            id="session-only",
+        ),
+        pytest.param(
+            NotificationScope(),
+            set(),
+            id="empty-scope",
+        ),
+        pytest.param(
+            NotificationScope(uid="owner"),
+            set(),
+            id="uid-only",
+        ),
+    ],
+)
+async def test_session_reply_stream_hub_database_wakeup_scope_and_recovery(
+    session_reply_stream_harness: SimpleNamespace,
+    scope: NotificationScope,
+    expected_names: set[str],
+) -> None:
+    async def _wait_notification_id(inbox: Any, notification_id: str) -> Notification:
+        while True:
+            batch = inbox.take()
+            for notification in batch.notifications:
+                if notification.notification_id == notification_id:
+                    return notification
+            await inbox.wait(None)
+
+    business_names = (
+        "owner_target_one",
+        "owner_target_two",
+        "owner_other_session",
+        "other_third_session",
+    )
+    subscriber_specs = (
+        ("owner_target_one", "owner", "target"),
+        ("owner_target_two", "owner", "target"),
+        ("owner_other_session", "owner", "other-session"),
+        ("other_third_session", "other", "third-session"),
+        ("control", "control", "control-session"),
+    )
+    subscriptions: dict[str, tuple[Any, asyncio.Event]] = {}
+    control_scope = NotificationScope(uid="control", session_id="control-session")
+    control_source = "session-reply-realtime-harness"
+
+    async with AsyncExitStack() as stack:
+        for name, uid, session_id in subscriber_specs:
+            wakeup = asyncio.Event()
+            subscriber = await stack.enter_async_context(
+                session_reply_stream_harness.hub.subscribe(
+                    uid,
+                    session_id,
+                    wakeup=wakeup,
+                )
+            )
+            subscriptions[name] = (subscriber, wakeup)
+
+        for subscriber, _ in subscriptions.values():
+            assert subscriber.take().full_scan is True
+
+        control_before = Notification(
+            topic=NotificationTopic.SESSION_REPLY,
+            event="control",
+            source=control_source,
+            scope=control_scope,
+            data={"marker": "before-capacity"},
+        )
+        capacity = Notification(
+            topic=NotificationTopic.SESSION_REPLY,
+            event="capacity",
+            source=control_source,
+            scope=scope,
+            resource=NotificationResource(type="session_reply_work", id="17"),
+            data={"test_marker": "clear-me"},
+        )
+        control_after = Notification(
+            topic=NotificationTopic.SESSION_REPLY,
+            event="control",
+            source=control_source,
+            scope=control_scope,
+            data={"marker": capacity.notification_id},
+        )
+        control_inbox = subscriptions["control"][0]
+
+        async with session_reply_stream_harness.notifications.client.publisher() as publish:
+            await _wait(publish(control_before))
+            received_before = await _wait(_wait_notification_id(control_inbox, control_before.notification_id))
+            assert received_before.notification_id == control_before.notification_id
+
+            for subscriber, wakeup in subscriptions.values():
+                subscriber.take()
+                wakeup.clear()
+
+            await _wait(publish(capacity))
+            await _wait(publish(control_after))
+            received_after = await _wait(_wait_notification_id(control_inbox, control_after.notification_id))
+            assert received_after.notification_id == control_after.notification_id
+
+        batches: dict[str, Any] = {}
+        for name in business_names:
+            batches[name] = subscriptions[name][0].take()
+
+        for name in business_names:
+            batch = batches[name]
+            wakeup = subscriptions[name][1]
+            assert batch.full_scan is False
+            if name not in expected_names:
+                assert batch.notifications == ()
+                assert not wakeup.is_set()
+                continue
+            assert len(batch.notifications) == 1
+            delivered = batch.notifications[0]
+            assert delivered.notification_id == capacity.notification_id
+            assert delivered.topic == capacity.topic
+            assert delivered.event == capacity.event
+            assert delivered.source == capacity.source
+            assert delivered.scope == capacity.scope
+            assert delivered.resource == capacity.resource
+            assert delivered.data == {}
+            assert wakeup.is_set()
+
+        for subscriber, wakeup in subscriptions.values():
+            subscriber.take()
+            wakeup.clear()
+        session_reply_stream_harness.inbox.wake()
+        await _wait(
+            asyncio.gather(
+                *(subscriptions[name][1].wait() for name in business_names),
+            )
+        )
+
+        for name in business_names:
+            recovery_batch = subscriptions[name][0].take()
+            assert recovery_batch.full_scan is True
+            assert recovery_batch.notifications == ()

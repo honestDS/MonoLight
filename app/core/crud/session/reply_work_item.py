@@ -271,7 +271,7 @@ async def _bump_subagent_board_revision_for_work(db: AsyncSession, work_id: int)
     await bump_subagent_board_revisions(db, [session_id])
 
 
-def _notify_work_change(
+async def _notify_work_change(
     db: AsyncSession,
     *,
     work_id: int | None = None,
@@ -282,9 +282,15 @@ def _notify_work_change(
 ) -> None:
     resource_type: str | None = None
     resource_id: int | None = None
+    work_scope = None
     if work_id is not None:
         resource_type = "session_reply_work"
         resource_id = work_id
+    if work_id is not None and (uid is None or session_id is None):
+        result = await db.execute(select(SessionReplyWorkItem.uid, SessionReplyWorkItem.session_id).where(SessionReplyWorkItem.id == work_id))
+        work_scope = result.first()
+    if work_scope is not None:
+        uid, session_id = work_scope
     notify_after_commit(
         db,
         NotificationTopic.SESSION_REPLY,
@@ -742,10 +748,10 @@ class CRUDSessionReplyWorkItem:
                 await db.rollback()
             return False
 
-        _, session_id = yielded
+        uid, session_id = yielded
         sequence_no = await self.allocate_sequence_no(db, session_id)
         await db.execute(update(SessionReplyWorkItem).where(SessionReplyWorkItem.id == work_id).values(sequence_no=sequence_no, updated_at=get_local_time()))
-        _notify_work_change(db, work_id=work_id, session_id=session_id, event="capacity")
+        await _notify_work_change(db, work_id=work_id, uid=uid, session_id=session_id, event="capacity")
         if commit:
             await db.commit()
         return True
@@ -813,7 +819,7 @@ class CRUDSessionReplyWorkItem:
             if commit:
                 await db.commit()
             return work, False
-        _notify_work_change(
+        await _notify_work_change(
             db,
             work_id=work.id,
             uid=uid,
@@ -1142,7 +1148,7 @@ class CRUDSessionReplyWorkItem:
         released = (result.rowcount or 0) == 1
         if released:
             await _bump_subagent_board_revision_for_work(db, work_id)
-            _notify_work_change(db, work_id=work_id, event="capacity")
+            await _notify_work_change(db, work_id=work_id, event="capacity")
         await db.commit()
         return released
 
@@ -1168,7 +1174,7 @@ class CRUDSessionReplyWorkItem:
         if is_admin:
             notification_uid = None
         if deleted_count > 0:
-            _notify_work_change(db, uid=notification_uid, session_id=session_id, event="capacity")
+            await _notify_work_change(db, uid=notification_uid, session_id=session_id, event="capacity")
         if commit:
             await db.commit()
         return deleted_count
@@ -1506,7 +1512,7 @@ class CRUDSessionReplyWorkItem:
         if is_admin:
             notification_uid = None
         if cancelled_count > 0:
-            _notify_work_change(db, uid=notification_uid, session_id=session_id, event="capacity")
+            await _notify_work_change(db, uid=notification_uid, session_id=session_id, event="capacity")
         if commit:
             await db.commit()
         return cancelled_count
@@ -1536,7 +1542,7 @@ class CRUDSessionReplyWorkItem:
         )
         cancelled_count = result.rowcount or 0
         if cancelled_count > 0:
-            _notify_work_change(db, uid=uid, profile_id=profile_id, event="capacity")
+            await _notify_work_change(db, uid=uid, profile_id=profile_id, event="capacity")
         if commit:
             await db.commit()
         else:
@@ -1578,7 +1584,7 @@ class CRUDSessionReplyWorkItem:
             )
             cancelled_count = result.rowcount or 0
         if cancelled_count > 0:
-            _notify_work_change(db, event="capacity")
+            await _notify_work_change(db, event="capacity")
         if commit:
             await db.commit()
         return cancelled_count
@@ -1715,7 +1721,7 @@ class CRUDSessionReplyWorkItem:
         status = values.get("status")
         if claimed and status is not None and status != SessionReplyWorkStatus.RUNNING:
             await _bump_subagent_board_revision_for_work(db, work_id)
-            _notify_work_change(db, work_id=work_id, event="capacity")
+            await _notify_work_change(db, work_id=work_id, event="capacity")
         if claimed and status in SESSION_REPLY_TERMINAL_STATUSES:
             await self.release_completed_checkpoints(db, work_ids=[work_id])
         if commit:
@@ -1749,7 +1755,7 @@ class CRUDSessionReplyWorkItem:
         )
         merged_ids = [work_id for work_id in result.scalars().all() if work_id is not None]
         for work_id in merged_ids:
-            _notify_work_change(db, work_id=work_id, event="capacity")
+            await _notify_work_change(db, work_id=work_id, event="capacity")
         return merged_ids
 
     async def mark_terminal(
