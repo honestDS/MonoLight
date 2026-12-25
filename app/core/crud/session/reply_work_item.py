@@ -21,12 +21,14 @@ from app.core.constants import (
     SESSION_REPLY_NON_OUTPUT_EVENTS,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
     SESSION_REPLY_WORK_RETENTION_LIMIT,
+    TERMINAL_WATCH_TOOL_NAME,
 )
 from app.core.crud.session.reply_checkpoint_message import session_reply_checkpoint_message_crud
 from app.core.crud.session.subagent_revision import bump_subagent_board_revisions
 from app.core.i18n import t
 from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.transactions import notify_after_commit
+from app.core.terminal.schemas import TERMINAL_SESSION_FINAL_STATUSES
 from app.core.utils.time import get_local_time
 from app.models.audit import AUDIT_TERMINAL_STATUSES, AuditRecord
 from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
@@ -46,6 +48,7 @@ from app.models.session_reply_work_item import (
     SessionReplyWorkType,
 )
 from app.models.subagent import SubagentToolCall, SubagentWork
+from app.models.terminal_session import TerminalSession
 
 _TERMINAL_STATUS_VALUES = [status.value for status in SESSION_REPLY_TERMINAL_STATUSES]
 
@@ -104,6 +107,43 @@ def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
             ),
         )
         .correlate(work)
+    )
+    active_creator_terminal_session = (
+        select(1)
+        .select_from(TerminalSession)
+        .where(
+            TerminalSession.creator_work_id == work.id,
+            TerminalSession.creator_work_identity == work.dedupe_key,
+            TerminalSession.uid == work.uid,
+            TerminalSession.session_id == work.session_id,
+            TerminalSession.profile_id == work.profile_id,
+            or_(
+                TerminalSession.status.not_in(TERMINAL_SESSION_FINAL_STATUSES),
+                ~exists(
+                    select(1)
+                    .select_from(BackgroundTask)
+                    .where(
+                        BackgroundTask.uid == TerminalSession.uid,
+                        BackgroundTask.session_id == TerminalSession.session_id,
+                        BackgroundTask.profile_id == TerminalSession.profile_id,
+                        BackgroundTask.tool_name == TERMINAL_WATCH_TOOL_NAME,
+                        BackgroundTask.extra["auto_terminal_watch"].as_boolean().is_(True),
+                        BackgroundTask.extra["terminal_session_id"].as_string() == TerminalSession.terminal_session_id,
+                    )
+                    .correlate(TerminalSession)
+                ),
+            ),
+        )
+        .correlate(work)
+    )
+    # SQLite evaluates this uncorrelated IN once and CASE skips per-work terminal lookups on misses.
+    creator_terminal_work_ids = select(TerminalSession.creator_work_id).where(TerminalSession.creator_work_id.is_not(None))
+    creator_terminal_session_protection = case(
+        (
+            work.id.in_(creator_terminal_work_ids),
+            exists(active_creator_terminal_session),
+        ),
+        else_=false(),
     )
 
     terminal_delivery_ledger = BackgroundTask.extra["terminal_watch_deliveries"]
@@ -192,8 +232,16 @@ def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
         exists(audit_record),
         exists(audit_execution_work),
         exists(subagent_work),
+        creator_terminal_session_protection,
         exists(external_task),
     )
+
+
+def _terminal_non_subagent_conditions() -> list[Any]:
+    return [
+        SessionReplyWorkItem.status.in_(_TERMINAL_STATUS_VALUES),
+        SessionReplyWorkItem.subagent_id.is_(None),
+    ]
 
 
 def _completed_work_cleanup_conditions(*, dialect_name: str) -> list[Any]:
@@ -211,8 +259,7 @@ def _completed_work_cleanup_conditions(*, dialect_name: str) -> list[Any]:
         .correlate(SessionReplyWorkItem)
     )
     return [
-        SessionReplyWorkItem.status.in_(_TERMINAL_STATUS_VALUES),
-        SessionReplyWorkItem.subagent_id.is_(None),
+        *_terminal_non_subagent_conditions(),
         ~reply_work_is_protected(SessionReplyWorkItem, dialect_name=dialect_name),
         ~exists(merged_into_active),
     ]
@@ -1189,14 +1236,17 @@ class CRUDSessionReplyWorkItem:
         if batch_size <= 0 or work_ids == []:
             return 0
 
+        has_checkpoint = or_(
+            exists(select(1).select_from(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id == SessionReplyWorkItem.id)),
+            exists(select(1).select_from(SessionReplyCheckpointMessageReference).where(SessionReplyCheckpointMessageReference.work_id == SessionReplyWorkItem.id)),
+        )
+        precheck = select(SessionReplyWorkItem.id).where(*_terminal_non_subagent_conditions(), has_checkpoint).limit(1)
+        if work_ids is None and await db.scalar(precheck) is None:
+            return 0
+
         dialect_name = db.get_bind().dialect.name
         conditions = _completed_work_cleanup_conditions(dialect_name=dialect_name)
-        conditions.append(
-            or_(
-                exists(select(1).select_from(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id == SessionReplyWorkItem.id)),
-                exists(select(1).select_from(SessionReplyCheckpointMessageReference).where(SessionReplyCheckpointMessageReference.work_id == SessionReplyWorkItem.id)),
-            )
-        )
+        conditions.append(has_checkpoint)
         if work_ids is not None:
             conditions.append(SessionReplyWorkItem.id.in_(work_ids))
 
@@ -1231,6 +1281,18 @@ class CRUDSessionReplyWorkItem:
         batch_size: int,
     ) -> tuple[int, int, int]:
         if batch_size <= 0:
+            return 0, 0, 0
+
+        precheck_result = await db.execute(
+            select(SessionReplyWorkItem.uid)
+            .where(
+                *_terminal_non_subagent_conditions(),
+            )
+            .group_by(SessionReplyWorkItem.uid)
+            .having(func.count(SessionReplyWorkItem.id) > max(retention_limit, 0))
+            .limit(1)
+        )
+        if precheck_result.scalar_one_or_none() is None:
             return 0, 0, 0
 
         dialect_name = db.get_bind().dialect.name
