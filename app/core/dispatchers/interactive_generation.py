@@ -76,8 +76,6 @@ from app.providers.llm.client import LLMClient, estimate_request_context_tokens
 from .interactive_helpers import (
     _AgentLoopStreamState,
     _emit_agent_loop_output,
-    _flush_buffered_stream_content,
-    _flush_buffered_stream_reasoning,
     _handle_stream_content,
     _handle_stream_reasoning,
     _save_execution_checkpoint,
@@ -119,25 +117,38 @@ async def generate_interactive_turn(
     tool_call_correction_attempts = 0
     tool_call_correction_messages: list[InternalMessage] = []
     emitted_agent_loop_start = False
+    goal_mode = state.goal_mode is True
+    is_subagent_work = state.tool_workflow == TOOL_WORKFLOW_SUBAGENT
+    execution_phase = state.checkpoint_state.execution_phase
     has_end_session_tool = any(isinstance(tool, dict) and isinstance(tool.get("function"), dict) and tool["function"].get("name") == END_SESSION_TOOL_NAME for tool in current_tools or [])
+    allow_channel_retry_after_output = execution_phase == GOAL_EXECUTION_PHASE_FINALIZING or tool_choice == "none" or has_end_session_tool or not state.show_tool_calls or not state.expose_tool_call_content
     stream_state = _AgentLoopStreamState(
         callback=state.stream_event_callback,
         current_turn=state.current_turn,
         response_id=response_id,
         expose_tool_call_content=state.expose_tool_call_content,
         show_tool_calls=state.show_tool_calls,
-        defer_output_until_response=(state.checkpoint_state.execution_phase == GOAL_EXECUTION_PHASE_FINALIZING or tool_choice == "none" or has_end_session_tool),
     )
-    goal_mode = state.goal_mode is True
-    is_subagent_work = state.tool_workflow == TOOL_WORKFLOW_SUBAGENT
-    execution_phase = state.checkpoint_state.execution_phase
     exhausted_phase_repaired = False
     if is_subagent_work and state.checkpoint_state.subagent_context_exhausted:
         if execution_phase != GOAL_EXECUTION_PHASE_FINALIZING:
             execution_phase = GOAL_EXECUTION_PHASE_FINALIZING
             state.checkpoint_state.execution_phase = execution_phase
             exhausted_phase_repaired = True
-        stream_state.defer_output_until_response = True
+
+    async def _retract_stream_output() -> None:
+        if state.stream_event_callback is None:
+            return
+        if not stream_state.emitted_stream_content and not stream_state.emitted_stream_reasoning:
+            return
+        await state.stream_event_callback(
+            {
+                "type": "response_retracted",
+                "reason": "generation_discarded",
+                "turn": state.current_turn,
+                "response_id": response_id,
+            }
+        )
 
     def _build_request_messages(messages: list[InternalMessage]) -> list[InternalMessage]:
         pending_file_inputs = collect_pending_multimodal_file_inputs(messages)
@@ -250,8 +261,8 @@ async def generate_interactive_turn(
 
     while True:
         stream_state.emitted_stream_content = False
+        stream_state.emitted_stream_reasoning = False
         stream_state.buffered_content_chunks.clear()
-        stream_state.buffered_reasoning_chunks.clear()
         try:
             if state.context_summary_work_validity_checker is not None and not await state.context_summary_work_validity_checker():
                 raise RuntimeError(t(ERR_SESSION_REPLY_LEASE_LOST))
@@ -279,7 +290,6 @@ async def generate_interactive_turn(
                         state.checkpoint_state.subagent_context_exhausted = True
                         execution_phase = GOAL_EXECUTION_PHASE_FINALIZING
                         state.checkpoint_state.execution_phase = execution_phase
-                        stream_state.defer_output_until_response = True
                         _refresh_goal_mode_messages()
                         await _save_execution_checkpoint(state.checkpoint_state, state.messages, state.current_turn)
             elif state.context_frozen:
@@ -483,13 +493,8 @@ async def generate_interactive_turn(
                 raise response_error
             end_session_signal = (execution_phase == GOAL_EXECUTION_PHASE_RUNNING and is_end_session_signal(ai_msg)) or (execution_phase == GOAL_EXECUTION_PHASE_FINALIZING and not (is_subagent_work and state.checkpoint_state.subagent_context_exhausted) and not state.files_to_user and is_skip_reply_signal(ai_msg))
             tool_calls_forbidden = execution_phase == GOAL_EXECUTION_PHASE_FINALIZING and bool(ai_msg.tool_calls) and not end_session_signal
-            if tool_calls_forbidden or end_session_signal:
-                stream_state.buffered_content_chunks.clear()
-                stream_state.buffered_reasoning_chunks.clear()
-            elif stream_state.defer_output_until_response and state.show_tool_calls:
-                await _flush_buffered_stream_reasoning(stream_state)
-                if state.expose_tool_call_content:
-                    await _flush_buffered_stream_content(stream_state)
+            if end_session_signal or tool_calls_forbidden or (bool(ai_msg.tool_calls) and (not state.show_tool_calls or not state.expose_tool_call_content)):
+                await _retract_stream_output()
             if tool_calls_forbidden:
                 if tool_call_correction_attempts >= FINAL_REPLY_TOOL_CORRECTION_MAX_ATTEMPTS:
                     raise LLMModelCapabilityException(message=ERR_LLM_FINAL_REPLY_TOOL_CORRECTION_FAILED)
@@ -524,35 +529,10 @@ async def generate_interactive_turn(
             if not ai_msg.tool_calls and not has_content and not has_refusal and not ai_msg.generated_images:
                 raise LLMException(message=ERR_LLM_EMPTY_RESPONSE)
             hidden_tool_round = bool(ai_msg.tool_calls) and not state.show_tool_calls
-            if not state.show_tool_calls:
-                if hidden_tool_round:
-                    stream_state.buffered_reasoning_chunks.clear()
-                else:
-                    await _flush_buffered_stream_reasoning(stream_state)
             if not hidden_tool_round:
                 await _emit_agent_loop_output(stream_state)
-            if state.stream_event_callback is not None and state.show_tool_calls and not hidden_tool_round and state.expose_tool_call_content and not end_session_signal and not stream_state.emitted_stream_content and isinstance(ai_msg.content, str) and ai_msg.content.strip():
-                await state.stream_event_callback(
-                    {
-                        "type": "content",
-                        "content": ai_msg.content,
-                        "turn": state.current_turn,
-                        "response_id": response_id,
-                    }
-                )
-                stream_state.emitted_stream_content = True
-            if state.stream_event_callback is not None and (not state.expose_tool_call_content or not state.show_tool_calls) and not ai_msg.tool_calls:
-                buffered_content_chunks = stream_state.buffered_content_chunks or ([ai_msg.content] if isinstance(ai_msg.content, str) and ai_msg.content else [])
-                if "".join(buffered_content_chunks).strip():
-                    for content_chunk in buffered_content_chunks:
-                        await state.stream_event_callback(
-                            {
-                                "type": "content",
-                                "content": content_chunk,
-                                "turn": state.current_turn,
-                                "response_id": response_id,
-                            }
-                        )
+            if state.stream_event_callback is not None and not stream_state.emitted_stream_content and isinstance(ai_msg.content, str) and ai_msg.content and (not ai_msg.tool_calls or (state.show_tool_calls and state.expose_tool_call_content)):
+                await _handle_stream_content(stream_state, ai_msg.content)
             return InteractiveGenerationResult(
                 message=ai_msg,
                 attempt_started_at=attempt_started_at,
@@ -571,9 +551,10 @@ async def generate_interactive_turn(
                 raise
             if is_subagent_work and execution_phase == GOAL_EXECUTION_PHASE_FINALIZING:
                 raise
-            if stream_state.emitted_stream_content:
+            if stream_state.emitted_stream_content and not allow_channel_retry_after_output:
                 raise
 
+            await _retract_stream_output()
             current_priority = state.channel_rule.priority
             context_recovery_required = isinstance(exc, LLMContextLengthException) and not is_subagent_work
             if context_recovery_required and state.context_frozen and current_priority not in context_length_recovery_priorities:

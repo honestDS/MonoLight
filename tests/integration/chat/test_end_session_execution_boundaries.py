@@ -527,8 +527,9 @@ async def test_text_only_final_reply_never_executes_provider_tool_calls(
             assert feedback["executed"] is False
             assert feedback["instruction"] == TEXT_ONLY_REPLY_TOOL_CORRECTION_PROMPT
     assert response["choices"][0]["message"]["content"] == "纠正后的最终回复"
-    public_result = json.dumps(result, ensure_ascii=False)
-    assert all(text not in public_result for text in forbidden_texts)
+    if not stream:
+        public_result = json.dumps(result, ensure_ascii=False)
+        assert all(text not in public_result for text in forbidden_texts)
     messages = await _list_messages(session_factory, session_id)
     assert not [message for message in messages if message.type in {MessageType.TOOL_CALL, MessageType.TOOL_RESULT}]
     assistant_rows = [message for message in messages if message.role == MessageRole.ASSISTANT]
@@ -539,7 +540,38 @@ async def test_text_only_final_reply_never_executes_provider_tool_calls(
         assert await db.get(SessionTodoPlan, session_id) is None
         assert not (await db.execute(select(BackgroundTask))).scalars().all()
     if stream:
-        assert [event["content"] for event in result if event.get("type") == "content"] == ["纠正后的最终回复"]
+        generation_events = [event for event in result if event.get("type") in {"content", "reasoning", "response_retracted"}]
+        response_ids: list[str] = []
+        event_index = 0
+        for attempt in range(1, illegal_rounds + 1):
+            attempt_events = generation_events[event_index : event_index + 3]
+            assert len(attempt_events) == 3
+            fragment_events = attempt_events[:2]
+            assert {(event["type"], event["content"]) for event in fragment_events} == {
+                ("content", f"违规最终正文-{attempt}"),
+                ("reasoning", f"违规最终推理-{attempt}"),
+            }
+            attempt_response_id = fragment_events[0]["response_id"]
+            assert isinstance(attempt_response_id, str)
+            assert {event["response_id"] for event in fragment_events} == {attempt_response_id}
+            retraction_event = attempt_events[2]
+            assert retraction_event["type"] == "response_retracted"
+            assert retraction_event["response_id"] == attempt_response_id
+            assert retraction_event["reason"] == "generation_discarded"
+            response_ids.append(attempt_response_id)
+            event_index += 3
+
+        assert len(set(response_ids)) == 1
+        final_visible_events = generation_events[event_index:]
+        assert len(final_visible_events) == 1
+        final_visible_event = final_visible_events[0]
+        assert final_visible_event["type"] == "content"
+        assert final_visible_event["content"] == "纠正后的最终回复"
+        assert final_visible_event["response_id"] == response_ids[0]
+        turn_end_events = [event for event in result if event.get("type") == "turn_end"]
+        assert len(turn_end_events) == 1
+        assert turn_end_events[0]["content"] == "纠正后的最终回复"
+        assert response["choices"][0]["message"]["content"] == "纠正后的最终回复"
         assert not [event for event in result if event.get("type") in {"tool_start", "tool_end"}]
 
 
@@ -605,7 +637,29 @@ async def test_text_only_final_reply_stops_after_three_failed_corrections(
         error_events = [event for event in result if event.get("type") == "error"]
         assert len(error_events) == 1
         assert error_events[0]["message"] == t(ERR_LLM_FINAL_REPLY_TOOL_CORRECTION_FAILED)
-        assert not [event for event in result if event.get("type") in {"content", "reasoning", "turn_end", "tool_start", "tool_end"}]
+        generation_events = [event for event in result if event.get("type") in {"content", "reasoning", "response_retracted"}]
+        response_ids: list[str] = []
+        event_index = 0
+        for attempt in range(1, FINAL_REPLY_TOOL_CORRECTION_MAX_ATTEMPTS + 2):
+            attempt_events = generation_events[event_index : event_index + 3]
+            assert len(attempt_events) == 3
+            fragment_events = attempt_events[:2]
+            assert {(event["type"], event["content"]) for event in fragment_events} == {
+                ("content", f"错误最终正文-{attempt}"),
+                ("reasoning", f"错误最终推理-{attempt}"),
+            }
+            attempt_response_id = fragment_events[0]["response_id"]
+            assert isinstance(attempt_response_id, str)
+            assert {event["response_id"] for event in fragment_events} == {attempt_response_id}
+            retraction_event = attempt_events[2]
+            assert retraction_event["type"] == "response_retracted"
+            assert retraction_event["response_id"] == attempt_response_id
+            assert retraction_event["reason"] == "generation_discarded"
+            response_ids.append(attempt_response_id)
+            event_index += 3
+        assert event_index == len(generation_events)
+        assert len(set(response_ids)) == 1
+        assert not [event for event in result if event.get("type") in {"done", "turn_end", "tool_start", "tool_end"}]
     else:
         with pytest.raises(LLMModelCapabilityException) as exc_info:
             await _dispatch(
@@ -636,7 +690,8 @@ async def test_text_only_final_reply_stops_after_three_failed_corrections(
             assert feedback["executed"] is False
             assert feedback["instruction"] == TEXT_ONLY_REPLY_TOOL_CORRECTION_PROMPT
     if stream:
-        assert all(text not in json.dumps(result, ensure_ascii=False) for text in forbidden_texts)
+        non_content_events = [event for event in result if event.get("type") not in {"content", "reasoning"}]
+        assert all(text not in json.dumps(non_content_events, ensure_ascii=False) for text in forbidden_texts)
     else:
         assert all(text not in exc_info.value.render_message() for text in forbidden_texts)
     messages = await _list_messages(session_factory, session_id)

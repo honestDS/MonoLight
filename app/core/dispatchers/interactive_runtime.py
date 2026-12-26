@@ -24,6 +24,7 @@ from app.core.constants import (
     LOG_DISPATCHER_LLM_LOOP_TERMINATED,
     LOG_DISPATCHER_LLM_LOOP_TERMINATED_SKIP_REPLY,
     LOG_DISPATCHER_MAIN_AGENT_MESSAGE,
+    SESSION_REPLY_INPUT_WAKEUP_INFO_KEY,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
     TOOL_WORKFLOW_SUBAGENT,
 )
@@ -70,6 +71,7 @@ from app.core.utils.dispatcher.validate_profile_and_cfg import validate_profile_
 from app.core.utils.message_assembler import MessageAssembler
 from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.core.utils.reply_activity import ReplyActivityCallback, ReplyPhase, create_reply_phase_notifier
+from app.core.utils.time import get_local_time
 from app.models.message import InternalMessage, MessageRole, MessageType
 from app.schemas.response import LLMChoice, LLMChoiceMessage, LLMResponse
 
@@ -312,36 +314,205 @@ async def dispatch_interactive(
         if pending_generation is not None:
             state.latest_llm_request_metadata = pending_generation["llm_request_metadata"]
 
-        def _build_pending_generation(response_id: str, generation_result: InteractiveGenerationResult) -> dict[str, Any]:
-            return {
-                "response_id": response_id,
-                "result": generation_result_adapter.dump_python(generation_result, mode="json"),
-                "llm_request_metadata": state.latest_llm_request_metadata,
-            }
+        async def _send_yielded_turn_end(saved_msg: Any, response_id: str) -> None:
+            if stream_event_callback is None:
+                return
+            await stream_event_callback(
+                {
+                    "type": "turn_end",
+                    "message_id": saved_msg.id,
+                    "response_id": response_id,
+                    "turn": state.current_turn,
+                    "content": saved_msg.content,
+                    "reasoning_content": saved_msg.reasoning_content,
+                    "finish_reason": "stop",
+                    "finish_details": {"reason": "user_input"},
+                }
+            )
 
-        async def _yield_to_user_if_requested(current_pending_generation: dict[str, Any] | None) -> bool:
+        async def _save_yielded_generation(
+            response_id: str,
+            content_parts: list[str],
+            reasoning_content_parts: list[str],
+            created_at: datetime,
+        ) -> None:
+            content = "".join(content_parts)
+            reasoning_content = "".join(reasoning_content_parts)
+            if not content.strip() and not reasoning_content.strip():
+                await _save_execution_checkpoint(
+                    state.checkpoint_state,
+                    state.messages,
+                    state.current_turn,
+                    pending_generation=None,
+                    yield_to_user_pending=True,
+                )
+                return
+
+            display_msg = InternalMessage(
+                role=MessageRole.ASSISTANT,
+                content=content,
+                reasoning_content=reasoning_content,
+                type=MessageType.TEXT,
+                tool_calls=[],
+            )
+            saved_msg = await _save_generated_response(
+                db,
+                session_id,
+                uid,
+                profile.id,
+                display_msg,
+                dedupe_key=hashlib.sha256(f"yielded:{response_id}".encode()).hexdigest(),
+                created_at=created_at,
+                response_id=response_id,
+                turn=state.current_turn,
+                stream_event_callback=stream_event_callback,
+            )
+            display_msg.id = saved_msg.id
+            display_msg.type = saved_msg.type
+            display_msg.created_at = saved_msg.created_at
+            state.messages.append(display_msg)
+            state.turn_messages.append(display_msg)
+            await _send_yielded_turn_end(saved_msg, response_id)
+            await _save_execution_checkpoint(
+                state.checkpoint_state,
+                state.messages,
+                state.current_turn,
+                pending_generation=None,
+                yield_to_user_pending=True,
+            )
+
+        async def _yield_captured_generation_if_requested(
+            response_id: str,
+            content: list[str],
+            reasoning_content: list[str],
+            created_at: datetime,
+        ) -> bool:
+            if not await execution_yield_checker():
+                return False
+            await _save_yielded_generation(response_id, content, reasoning_content, created_at)
+            return True
+
+        async def _yield_to_user_if_requested() -> bool:
             if execution_yield_checker is None or not await execution_yield_checker():
                 return False
             await _save_execution_checkpoint(
                 state.checkpoint_state,
                 state.messages,
                 state.current_turn,
-                pending_generation=current_pending_generation,
+                pending_generation=None,
                 yield_to_user_pending=True,
             )
             return True
 
-        async def _yield_after_generation_if_requested(response_id: str, generation_result: InteractiveGenerationResult) -> bool:
-            if execution_yield_checker is None or not await execution_yield_checker():
-                return False
-            await _save_execution_checkpoint(
-                state.checkpoint_state,
-                state.messages,
-                state.current_turn,
-                pending_generation=_build_pending_generation(response_id, generation_result),
-                yield_to_user_pending=True,
-            )
-            return True
+        async def _run_generation(response_id: str) -> InteractiveGenerationResult | None:
+            if execution_yield_checker is None:
+                return await generate_interactive_turn(
+                    state,
+                    current_tools=state.tools,
+                    tool_choice="auto",
+                    response_id=response_id,
+                    cache_key=cache_key,
+                    preserve_resume_context=False,
+                )
+
+            original_stream_event_callback = state.stream_event_callback
+            captured_content: list[str] = []
+            captured_reasoning_content: list[str] = []
+            request_started_at = get_local_time()
+            tasks: list[asyncio.Task] = []
+
+            async def _capture_stream_event(event: dict[str, Any]) -> None:
+                nonlocal captured_content, captured_reasoning_content
+                await original_stream_event_callback(event)
+                if event.get("response_id") != response_id:
+                    return
+                if event.get("type") == "response_retracted" and event.get("reason") == "generation_discarded":
+                    captured_content.clear()
+                    captured_reasoning_content.clear()
+                    return
+                content = event.get("content")
+                if event.get("type") == "content" and isinstance(content, str):
+                    captured_content.append(content)
+                if event.get("type") == "reasoning" and isinstance(content, str):
+                    captured_reasoning_content.append(content)
+
+            async def _generate() -> InteractiveGenerationResult:
+                return await generate_interactive_turn(
+                    state,
+                    current_tools=state.tools,
+                    # 最终阶段由本地阶段拦截，避免依赖上游对 none 的处理差异。
+                    tool_choice="auto",
+                    response_id=response_id,
+                    cache_key=cache_key,
+                    preserve_resume_context=True,
+                )
+
+            async def _run_without_input_wakeup() -> InteractiveGenerationResult | None:
+                generation_result = await _generate()
+                if await _yield_captured_generation_if_requested(
+                    response_id,
+                    captured_content,
+                    captured_reasoning_content,
+                    request_started_at,
+                ):
+                    return None
+                return generation_result
+
+            input_wakeup = getattr(db, "info", {}).get(SESSION_REPLY_INPUT_WAKEUP_INFO_KEY)
+            if state.stream_event_callback is not None:
+                state.stream_event_callback = _capture_stream_event
+
+            try:
+                if not isinstance(input_wakeup, asyncio.Event):
+                    return await _run_without_input_wakeup()
+
+                async def _wait_for_user_input() -> bool:
+                    while True:
+                        input_wakeup.clear()
+                        if await execution_yield_checker():
+                            return True
+                        await input_wakeup.wait()
+
+                generation_task = asyncio.create_task(_generate())
+                tasks.append(generation_task)
+                input_task = asyncio.create_task(_wait_for_user_input())
+                tasks.append(input_task)
+                done, _ = await asyncio.wait(
+                    (generation_task, input_task),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if input_task in done:
+                    await input_task
+                    generation_task.cancel()
+                    await asyncio.gather(generation_task, return_exceptions=True)
+                    await _save_yielded_generation(
+                        response_id,
+                        captured_content,
+                        captured_reasoning_content,
+                        request_started_at,
+                    )
+                    return None
+
+                generation_result = await generation_task
+                input_task.cancel()
+                await asyncio.gather(input_task, return_exceptions=True)
+                if await _yield_captured_generation_if_requested(
+                    response_id,
+                    captured_content,
+                    captured_reasoning_content,
+                    request_started_at,
+                ):
+                    return None
+                return generation_result
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                try:
+                    if tasks:
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                finally:
+                    state.stream_event_callback = original_stream_event_callback
 
         async def append_external_results() -> bool:
             if state.execution_scope != END_SESSION_SCOPE_FOREGROUND:
@@ -636,7 +807,7 @@ async def dispatch_interactive(
                     state.current_turn = max_turns - 1
 
                 while pending_generation is not None or goal_mode or state.current_turn <= max_turns:
-                    if await _yield_to_user_if_requested(pending_generation):
+                    if await _yield_to_user_if_requested():
                         return {"status": "yielded_to_user"}
                     if context_summary_work_validity_checker is not None and not await context_summary_work_validity_checker():
                         raise RuntimeError(t(ERR_SESSION_REPLY_LEASE_LOST))
@@ -734,16 +905,8 @@ async def dispatch_interactive(
 
                         await _save_execution_checkpoint(state.checkpoint_state, state.messages, state.current_turn)
                         response_id = str(uuid.uuid4())
-                        generation_result = await generate_interactive_turn(
-                            state,
-                            current_tools=state.tools,
-                            # 最终阶段由本地阶段拦截，避免依赖上游对 none 的处理差异。
-                            tool_choice="auto",
-                            response_id=response_id,
-                            cache_key=cache_key,
-                            preserve_resume_context=execution_yield_checker is not None,
-                        )
-                        if await _yield_after_generation_if_requested(response_id, generation_result):
+                        generation_result = await _run_generation(response_id)
+                        if generation_result is None:
                             return {"status": "yielded_to_user"}
 
                     ai_msg = generation_result.message

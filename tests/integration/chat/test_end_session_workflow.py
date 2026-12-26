@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +22,17 @@ from app.core.constants import (
     MANAGE_TODO_TOOL_NAME,
 )
 from app.core.crud.session.message import message_crud
+from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.dispatchers import interactive_generation as interactive_generation_module
 from app.core.dispatchers.dispatcher import ChatDispatcher
 from app.core.exceptions import ServerException
 from app.core.i18n import t
 from app.core.i18n.context import reset_current_log_locale, set_current_log_locale
+from app.core.notifications.inbox import NotificationInbox
+from app.core.notifications.protocol import Notification, NotificationTopic
+from app.core.notifications.transactions import TransactionNotificationPublisher
 from app.core.prompts import GOAL_MODE_FINAL_RESPONSE_PROMPT, GOAL_MODE_SYSTEM_PROMPT
+from app.core.session_reply_queue import consumer as consumer_module
 from app.core.session_reply_queue import executor_interactive as executor_interactive_module
 from app.core.session_reply_queue import executor_lifecycle as executor_lifecycle_module
 from app.core.session_reply_queue import executor_metadata as executor_metadata_module
@@ -501,6 +507,45 @@ def _response_from_dispatch_result(result: dict[str, Any] | list[dict[str, Any]]
     return response
 
 
+def _assert_stream_generation_discarded_retraction(
+    events: list[dict[str, Any]],
+    *,
+    control_content: str,
+    control_reasoning: str,
+    final_content: str | None,
+) -> str:
+    reasoning_events = [(index, event) for index, event in enumerate(events) if event.get("type") == "reasoning" and event.get("content") == control_reasoning]
+    content_events = [(index, event) for index, event in enumerate(events) if event.get("type") == "content" and event.get("content") == control_content]
+    assert len(reasoning_events) == 1
+    assert len(content_events) == 1
+    reasoning_index, reasoning_event = reasoning_events[0]
+    content_index, content_event = content_events[0]
+    response_id = content_event.get("response_id")
+    assert isinstance(response_id, str) and response_id
+    assert reasoning_event.get("response_id") == response_id
+    assert reasoning_index < content_index
+
+    retraction_events = [(index, event) for index, event in enumerate(events) if event.get("type") == "response_retracted"]
+    assert len(retraction_events) == 1
+    retraction_index, retraction_event = retraction_events[0]
+    assert retraction_event.get("reason") == "generation_discarded"
+    assert retraction_event.get("response_id") == response_id
+    assert content_index < retraction_index
+
+    done_events = [(index, event) for index, event in enumerate(events) if event.get("type") == "done"]
+    assert len(done_events) == 1
+    done_index, _done_event = done_events[0]
+    assert retraction_index < done_index
+
+    if final_content is not None:
+        final_content_events = [(index, event) for index, event in enumerate(events) if event.get("type") == "content" and event.get("content") == final_content and index > retraction_index]
+        assert len(final_content_events) == 1
+        final_content_index, _final_content_event = final_content_events[0]
+        assert retraction_index < final_content_index < done_index
+
+    return response_id
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
 @pytest.mark.parametrize("show_tool_calls", [False, True], ids=["hide-tools", "show-tools"])
@@ -573,6 +618,7 @@ async def test_end_session_is_stored_as_final_text_and_streamed_as_final_reply(
     assert response["choices"][0]["finish_reason"] == "stop"
     assert response["history"][-1]["role"] == MessageRole.ASSISTANT
     assert response["history"][-1]["content"] == SUMMARY
+    assert response["history"][-1].get("reasoning_content") is None
     assert all(item.get("role") != MessageRole.TOOL for item in response["history"])
     assert all(not item.get("tool_calls") for item in response["history"])
     _assert_no_control_history(
@@ -586,6 +632,7 @@ async def test_end_session_is_stored_as_final_text_and_streamed_as_final_reply(
     assistant_text_messages = [message for message in assistant_messages if message.type == MessageType.TEXT]
     assert len(assistant_text_messages) == 1
     assert assistant_text_messages[0].content == SUMMARY
+    assert assistant_text_messages[0].reasoning_content is None
     control_messages = await _list_control_messages(session_factory, session_id)
     _assert_end_session_control_pair(
         control_messages,
@@ -603,15 +650,22 @@ async def test_end_session_is_stored_as_final_text_and_streamed_as_final_reply(
         reasoning_events = [event for event in events if event.get("type") == "reasoning"]
         turn_end_events = [event for event in events if event.get("type") == "turn_end"]
         done_events = [event for event in events if event.get("type") == "done"]
-        assert [event["content"] for event in content_events] == [SUMMARY]
-        assert reasoning_events == []
+        assert [event["content"] for event in content_events] == ["这段正文不应展示或持久化", SUMMARY]
+        assert [event["content"] for event in reasoning_events] == ["结束前检查已完成"]
+        control_response_id = _assert_stream_generation_discarded_retraction(
+            events,
+            control_content="这段正文不应展示或持久化",
+            control_reasoning="结束前检查已完成",
+            final_content=SUMMARY,
+        )
+        assert not [event for event in events if event.get("response_id") == control_response_id and event.get("type") in {"turn_end", "tool_start", "tool_end"}]
         assert len(turn_end_events) == 1
         assert turn_end_events[0]["content"] == SUMMARY
         assert turn_end_events[0]["message_id"] == assistant_text_messages[0].id
         assert len(done_events) == 1
         assert done_events[0]["response"]["choices"][0]["message"]["content"] == SUMMARY
         _assert_no_control_history(
-            [event for event in events if event.get("type") != "done"],
+            [event for event in events if event.get("type") not in {"done", "content", "reasoning"}],
             forbidden_texts=("final-end-session", "这段正文不应展示或持久化", "结束前检查已完成"),
         )
         assert not [event for event in events if event.get("name") == END_SESSION_TOOL_NAME]
@@ -763,26 +817,41 @@ async def test_end_session_skip_reply_signal_controls_final_generation_and_publi
     public_result = json.dumps(result, ensure_ascii=False)
     assert "internal_control" not in public_result
     assert "skip-reply-end-session" not in public_result
-    assert same_turn_content not in public_result
-    assert same_turn_reasoning not in public_result
+    control_response_id = None
+    if stream:
+        control_response_id = _assert_stream_generation_discarded_retraction(
+            result,
+            control_content=same_turn_content,
+            control_reasoning=same_turn_reasoning,
+            final_content=None if skip_reply else SUMMARY,
+        )
+        assert not [event for event in result if event.get("response_id") == control_response_id and event.get("type") in {"turn_end", "tool_start", "tool_end"}]
+    if not stream:
+        assert same_turn_content not in public_result
+        assert same_turn_reasoning not in public_result
     if skip_reply:
         assert response["skip_reply"] is True
         assert response["choices"] == []
         assert not [message for message in messages if message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT]
         if stream:
-            assert not [event for event in result if event.get("type") in {"content", "reasoning", "agent_loop_output", "turn_end"}]
+            assert not [event for event in result if event.get("type") == "turn_end"]
     else:
         assert response.get("skip_reply", False) is False
         assert response["choices"][0]["message"]["content"] == SUMMARY
+        assert response["choices"][0]["message"].get("reasoning_content") is None
         assert response["choices"][0]["finish_reason"] == "stop"
         assistant_text_rows = [message for message in messages if message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT]
         assert len(assistant_text_rows) == 1
         assert assistant_text_rows[0].content == SUMMARY
         if stream:
-            assert [event["content"] for event in result if event.get("type") == "content"] == [SUMMARY]
+            turn_end_events = [event for event in result if event.get("type") == "turn_end"]
+            assert len(turn_end_events) == 1
+            assert turn_end_events[0]["content"] == SUMMARY
+            assert turn_end_events[0]["response_id"] != control_response_id
+            assert turn_end_events[0]["message_id"] == assistant_text_rows[0].id
     if stream:
         _assert_no_control_history(
-            result,
+            [event for event in result if event.get("type") not in {"content", "reasoning"}],
             forbidden_texts=("skip-reply-end-session", same_turn_content, same_turn_reasoning),
         )
         assert not [event for event in result if event.get("name") == END_SESSION_TOOL_NAME]
@@ -1250,6 +1319,8 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
         messages = list(messages_result.scalars().all())
         events_result = await db.execute(select(SessionEvent).where(SessionEvent.session_id == session_id).order_by(SessionEvent.id.asc()))
         session_events = list(events_result.scalars().all())
+        stream_events_result = await db.execute(select(SessionReplyStreamEvent).where(SessionReplyStreamEvent.work_id == seeded_work.id).order_by(SessionReplyStreamEvent.sequence_no.asc()))
+        persisted_stream_events = list(stream_events_result.scalars().all())
         persisted_work = await db.get(SessionReplyWorkItem, seeded_work.id)
 
     assert persisted_work is not None
@@ -1276,6 +1347,31 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
     assert not [message for message in messages if message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT]
     assert not [message for message in messages if message.type in {MessageType.TOOL_CALL, MessageType.TOOL_RESULT} and message.id not in control_ids]
 
+    persisted_events = [row.event for row in persisted_stream_events]
+    control_fragment_events = [event for event in persisted_events if event.get("type") in {"content", "reasoning"} and event.get("content") in {"队列同轮正文不得泄漏", "队列同轮推理不得泄漏"}]
+    assert len(control_fragment_events) == 2
+    assert {event["type"] for event in control_fragment_events} == {"content", "reasoning"}
+    assert {event["content"] for event in control_fragment_events} == {"队列同轮正文不得泄漏", "队列同轮推理不得泄漏"}
+    control_response_ids = {event.get("response_id") for event in control_fragment_events}
+    assert len(control_response_ids) == 1
+    control_response_id = next(iter(control_response_ids))
+    assert isinstance(control_response_id, str) and control_response_id
+    assert all(isinstance(event.get("fragment_id"), str) and event["fragment_id"] for event in control_fragment_events)
+    control_fragment_ids = {event["fragment_id"] for event in control_fragment_events}
+    assert len(control_fragment_ids) == 2
+
+    retraction_events = [(index, event) for index, event in enumerate(persisted_events) if event.get("type") == "fragments_retracted" and event.get("reason") == "generation_discarded"]
+    assert len(retraction_events) == 1
+    retraction_index, retraction_event = retraction_events[0]
+    assert retraction_event.get("response_id") == control_response_id
+    assert isinstance(retraction_event.get("fragment_ids"), list)
+    assert len(retraction_event["fragment_ids"]) == 2
+    assert set(retraction_event["fragment_ids"]) == control_fragment_ids
+    control_fragment_indexes = [index for index, event in enumerate(persisted_events) if event.get("response_id") == control_response_id and event.get("type") in {"content", "reasoning"} and event.get("fragment_id") in control_fragment_ids]
+    assert len(control_fragment_indexes) == 2
+    assert max(control_fragment_indexes) < retraction_index
+    assert not [event for index, event in enumerate(persisted_events) if index > retraction_index and event.get("response_id") == control_response_id and event.get("type") in {"content", "reasoning"}]
+
     result_response = await session_reply_queue_manager.wait_for_result(seeded_work.id)
     assert result_response["skip_reply"] is True
     assert result_response["choices"] == []
@@ -1288,8 +1384,13 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
     assert stream_events
     assert stream_events[-1]["type"] == "done"
     assert stream_events[-1]["response"]["skip_reply"] is True
+    assert not [event for event in stream_events if event.get("type") == "turn_end"]
+    stream_retraction_indexes = [index for index, event in enumerate(stream_events) if event.get("type") == "fragments_retracted" and event.get("reason") == "generation_discarded" and event.get("response_id") == control_response_id]
+    assert len(stream_retraction_indexes) == 1
+    stream_retraction_index = stream_retraction_indexes[0]
+    assert not [event for index, event in enumerate(stream_events) if index > stream_retraction_index and event.get("response_id") == control_response_id and event.get("type") in {"content", "reasoning"}]
     _assert_no_control_history(
-        stream_events,
+        [event for event in stream_events if event.get("type") not in {"content", "reasoning"}],
         forbidden_texts=("queue-skip-end-session", "队列同轮正文不得泄漏", "队列同轮推理不得泄漏"),
     )
     assert not [event for event in stream_events if event.get("name") == END_SESSION_TOOL_NAME]
@@ -1434,3 +1535,341 @@ async def test_end_session_context_is_loaded_for_model_in_subsequent_turn_while_
             include_tool_messages=True,
         )
     assert all(not _is_end_session_control_message(message) for message in visible_history_all)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case_id", "partial_content", "partial_reasoning"),
+    [
+        ("content-and-reasoning", "已发布正文", "已发布思考"),
+        ("reasoning-only", None, "仅已发布思考"),
+        ("no-output", None, None),
+    ],
+    ids=["content-and-reasoning", "reasoning-only", "no-output"],
+)
+async def test_board_review_yields_after_new_input_and_preserves_published_fragments(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    partial_content: str | None,
+    partial_reasoning: str | None,
+) -> None:
+    _patch_runtime_database(monkeypatch, session_factory)
+    monkeypatch.setattr(consumer_module, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(executor_interactive_module, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(executor_lifecycle_module, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(executor_metadata_module, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(database_module, "AsyncSessionLocal", session_factory)
+    session_id = f"end-session-board-review-yield-{case_id}"
+    initial_message, seeded_work = await _seed_running_work(session_factory, session_id)
+
+    async with session_factory() as db:
+        work = await db.get(SessionReplyWorkItem, seeded_work.id)
+        assert work is not None
+        work.execution_state = {
+            **(work.execution_state or {}),
+            "subagent_board_review_pending": True,
+        }
+        work.status = SessionReplyWorkStatus.READY_FOR_LLM
+        work.locked_by = None
+        work.lock_until = None
+        work.attempt_count = 0
+        db.add(work)
+        allocated_sequence_no = await session_reply_work_item_crud.allocate_sequence_no(db, session_id)
+        assert allocated_sequence_no == work.sequence_no
+        await db.commit()
+
+    expected_fragment_events: list[tuple[str, str]] = []
+    if partial_reasoning is not None:
+        expected_fragment_events.append(("reasoning", partial_reasoning))
+    if partial_content is not None:
+        expected_fragment_events.append(("content", partial_content))
+    started = asyncio.Event()
+    upstream_stopped = asyncio.Event()
+    first_call_cancelled = asyncio.Event()
+    upstream_release = asyncio.Event()
+    upstream_returned = asyncio.Event()
+    received_fragments = asyncio.Event()
+    upstream_calls: list[dict[str, Any]] = []
+    published_notifications: list[Notification] = []
+    published_fragment_events: list[dict[str, Any]] = []
+
+    async def generate_with_stream_callback(**kwargs: Any) -> InternalResponse:
+        call_number = len(upstream_calls) + 1
+        upstream_calls.append(kwargs)
+        try:
+            if call_number == 1 and partial_reasoning is not None:
+                await kwargs["on_reasoning"](partial_reasoning)
+            if call_number == 1 and partial_content is not None:
+                await kwargs["on_content"](partial_content)
+            if call_number == 1:
+                started.set()
+            await upstream_release.wait()
+            if call_number == 1:
+                upstream_returned.set()
+            return InternalResponse(
+                message=InternalMessage(
+                    role=MessageRole.ASSISTANT,
+                    content="意外释放正文",
+                    tool_calls=[_todo_write_call("unexpected-board-review-todo")],
+                ),
+                model=MODEL_ID,
+                usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+                finish_reason="tool_calls",
+            )
+        finally:
+            upstream_stopped.set()
+            if call_number == 1 and not upstream_returned.is_set():
+                first_call_cancelled.set()
+
+    monkeypatch.setattr(interactive_generation_module.LLMClient, "generate_with_stream_callback", generate_with_stream_callback)
+
+    def capture_stream_notification(notification: Notification) -> bool:
+        published_notifications.append(notification)
+        event = notification.data.get("event")
+        if not isinstance(event, dict) or event.get("type") not in {"content", "reasoning"}:
+            return True
+        published_fragment_events.append(event)
+        received_fragments_set = {(item.get("type"), item.get("content")) for item in published_fragment_events}
+        if expected_fragment_events and set(expected_fragment_events).issubset(received_fragments_set):
+            received_fragments.set()
+        return True
+
+    inbox = NotificationInbox()
+
+    class _TestNotificationClient:
+        @asynccontextmanager
+        async def publisher(self):
+            async def publish(notification: Notification) -> None:
+                if notification.topic == NotificationTopic.SESSION_REPLY:
+                    inbox.wake(notification)
+
+            yield publish
+
+    transaction_publisher = TransactionNotificationPublisher(
+        _TestNotificationClient(),
+        bind=session_factory.kw["bind"].sync_engine,
+    )
+    consumer = consumer_module.SessionReplyConsumer(stream_publisher=capture_stream_notification)
+    original_yield_board_review = session_reply_work_item_crud.yield_board_review
+    yielded = asyncio.Event()
+
+    async def observe_yield_board_review(*args: Any, **kwargs: Any) -> bool:
+        result = await original_yield_board_review(*args, **kwargs)
+        if kwargs.get("work_id") == seeded_work.id and result:
+            yielded.set()
+        return result
+
+    monkeypatch.setattr(session_reply_work_item_crud, "yield_board_review", observe_yield_board_review)
+    transaction_publisher.start()
+    consumer_task = consumer.start(inbox=inbox)
+    queued_work_id: int | None = None
+    try:
+        if expected_fragment_events:
+            await asyncio.wait_for(received_fragments.wait(), timeout=5)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert not upstream_release.is_set()
+        assert not upstream_returned.is_set()
+
+        async with session_factory() as db:
+            profile = await db.get(Profile, PROFILE_ID)
+            assert profile is not None
+            _new_message, queued_work, submission_status, _confirmation_events = await session_reply_queue_manager.submit_user_message(
+                db,
+                uid=UID,
+                session_id=session_id,
+                profile=profile,
+                message="新用户输入",
+                attachments=None,
+                source="ws",
+                stream_requested=True,
+                context_summary_events_requested=False,
+                request_id=f"request-{session_id}-new",
+            )
+            await db.commit()
+            queued_work_id = queued_work.id
+            assert submission_status == "queued"
+
+        await asyncio.wait_for(upstream_stopped.wait(), timeout=5)
+        await asyncio.wait_for(first_call_cancelled.wait(), timeout=5)
+        await asyncio.wait_for(yielded.wait(), timeout=5)
+    finally:
+        try:
+            await consumer.stop()
+        finally:
+            await transaction_publisher.stop()
+
+    assert queued_work_id is not None
+    assert not upstream_release.is_set()
+    assert not upstream_returned.is_set()
+    assert consumer_task.done()
+
+    async with session_factory() as db:
+        parent_work = await db.get(SessionReplyWorkItem, seeded_work.id)
+        checkpoint = await session_reply_work_item_crud.get_checkpoint(db, seeded_work.id)
+        queued_work = await db.get(SessionReplyWorkItem, queued_work_id)
+        messages_result = await db.execute(select(Message).where(Message.session_id == session_id).order_by(Message.id.asc()))
+        messages = list(messages_result.scalars().all())
+        stream_result = await db.execute(select(SessionReplyStreamEvent).where(SessionReplyStreamEvent.work_id == seeded_work.id).order_by(SessionReplyStreamEvent.sequence_no.asc()))
+        persisted_events = [row.event for row in stream_result.scalars().all()]
+        todo_plan = await db.get(SessionTodoPlan, session_id)
+        history = await message_crud.get_history_paged(
+            db,
+            session_id=session_id,
+            uid=UID,
+            limit=100,
+            include_tool_messages=True,
+        )
+
+    assert parent_work is not None
+    assert parent_work.status == SessionReplyWorkStatus.READY_FOR_LLM
+    assert parent_work.attempt_count == 0
+    assert parent_work.result_message_id is None
+    assert checkpoint is not None
+    assert checkpoint.get("yield_to_user_pending") is True
+    assert "pending_generation" not in checkpoint
+    assert queued_work is not None
+    assert queued_work.status in {SessionReplyWorkStatus.READY_FOR_LLM, SessionReplyWorkStatus.RUNNING}
+    assert queued_work.result_message_id is None
+    assert todo_plan is None
+    assert not [message for message in messages if message.type in {MessageType.TOOL_CALL, MessageType.TOOL_RESULT}]
+
+    notification_events = [notification.data["event"] for notification in published_notifications if isinstance(notification.data.get("event"), dict)]
+    assert not [event for event in notification_events if event.get("type") in {"response_retracted", "fragments_retracted"}]
+    assert not [event for event in persisted_events if event.get("type") in {"response_retracted", "fragments_retracted"}]
+
+    assistant_text_messages = [message for message in messages if message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT]
+    turn_end_events = [(index, event) for index, event in enumerate(persisted_events) if event.get("type") == "turn_end"]
+    response_saved_events = [(index, event) for index, event in enumerate(persisted_events) if event.get("type") == "response_saved"]
+    persisted_fragment_events = [(event.get("type"), event.get("content")) for event in persisted_events if event.get("type") in {"content", "reasoning"}]
+    if not expected_fragment_events:
+        assert assistant_text_messages == []
+        assert persisted_fragment_events == []
+        assert turn_end_events == []
+        assert response_saved_events == []
+        return
+
+    assert len(assistant_text_messages) == 1
+    assistant_message = assistant_text_messages[0]
+    assert assistant_message.content == (partial_content or "")
+    assert assistant_message.reasoning_content == (partial_reasoning or "")
+    assert {(event.get("type"), event.get("content")) for event in published_fragment_events} == set(expected_fragment_events)
+    assert [(event_type, content) for event_type, content in persisted_fragment_events] == expected_fragment_events
+    assert len(turn_end_events) == 1
+    turn_end_index, turn_end = turn_end_events[0]
+    assert turn_end["message_id"] == assistant_message.id
+    assert turn_end["content"] == (partial_content or "")
+    assert turn_end["reasoning_content"] == (partial_reasoning or "")
+    assert len(response_saved_events) == 1
+    response_saved_index, response_saved = response_saved_events[0]
+    assert turn_end_index < response_saved_index
+    assert response_saved["response_id"] == turn_end["response_id"]
+    assert response_saved["message_id"] == assistant_message.id
+    assert response_saved["through_event_sequence_no"] == turn_end["event_sequence_no"]
+    assert assistant_message.dedupe_key != _result_message_dedupe_key(parent_work)
+    assert any(message.id == assistant_message.id and message.content == assistant_message.content and message.reasoning_content == assistant_message.reasoning_content for message in history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("show_tool_calls", [False, True], ids=["hide-tools", "show-tools"])
+@pytest.mark.parametrize("goal_mode", [False, True], ids=["legacy-mode", "goal-mode"])
+async def test_stream_delivers_initial_fragments_before_upstream_generation_finishes(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    show_tool_calls: bool,
+    goal_mode: bool,
+) -> None:
+    _patch_runtime_database(monkeypatch, session_factory)
+    session_id = f"end-session-stream-fragments-{int(show_tool_calls)}-{int(goal_mode)}"
+    initial_message = await _seed_conversation(session_factory, session_id, goal_mode=goal_mode)
+    first_two_fragments_received = asyncio.Event()
+    release_upstream = asyncio.Event()
+    upstream_blocked = asyncio.Event()
+    upstream_finished = asyncio.Event()
+    upstream_calls: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    fragment_events: list[dict[str, Any]] = []
+
+    async def generate_with_stream_callback(**kwargs: Any) -> InternalResponse:
+        upstream_calls.append(kwargs)
+        assert any(tool["function"]["name"] == END_SESSION_TOOL_NAME for tool in kwargs["tools"])
+        await kwargs["on_reasoning"]("即时思考")
+        await kwargs["on_content"]("第一段")
+        upstream_blocked.set()
+        await release_upstream.wait()
+        await kwargs["on_content"]("第二段")
+        upstream_finished.set()
+        return InternalResponse(
+            message=InternalMessage(
+                role=MessageRole.ASSISTANT,
+                content="第一段第二段",
+                reasoning_content="即时思考",
+            ),
+            model=MODEL_ID,
+            usage={"prompt_tokens": 13, "completion_tokens": 7, "total_tokens": 20},
+            finish_reason="stop",
+        )
+
+    monkeypatch.setattr(interactive_generation_module.LLMClient, "generate_with_stream_callback", generate_with_stream_callback)
+
+    async def consume_stream(db: AsyncSession) -> None:
+        async for stream_event in ChatDispatcher.dispatch_stream(
+            db=db,
+            message=INITIAL_MESSAGE,
+            uid=UID,
+            session_id=session_id,
+            request_id=f"request-{session_id}",
+            session_source="ws",
+            persisted_initial_message=initial_message,
+            frozen_user_message_ids=[initial_message.id],
+            persisted_profile_id=PROFILE_ID,
+            show_tool_calls=show_tool_calls,
+        ):
+            events.append(stream_event)
+            if stream_event.get("type") not in {"reasoning", "content"}:
+                continue
+            fragment_events.append(stream_event)
+            if len(fragment_events) == 2:
+                first_two_fragments_received.set()
+
+    async with session_factory() as db:
+        consumer_task = asyncio.create_task(consume_stream(db))
+        try:
+            await asyncio.wait_for(first_two_fragments_received.wait(), timeout=5)
+            assert [(event["type"], event["content"]) for event in fragment_events] == [
+                ("reasoning", "即时思考"),
+                ("content", "第一段"),
+            ]
+            assert upstream_blocked.is_set()
+            assert not upstream_finished.is_set()
+            assert not release_upstream.is_set()
+            assert not [event for event in events if event.get("type") == "done"]
+
+            release_upstream.set()
+            await asyncio.wait_for(consumer_task, timeout=5)
+        finally:
+            release_upstream.set()
+            if not consumer_task.done():
+                consumer_task.cancel()
+            await asyncio.gather(consumer_task, return_exceptions=True)
+
+    assert len(upstream_calls) == 1
+    assert upstream_finished.is_set()
+    assert [(event["type"], event["content"]) for event in fragment_events] == [
+        ("reasoning", "即时思考"),
+        ("content", "第一段"),
+        ("content", "第二段"),
+    ]
+    done_events = [event for event in events if event.get("type") == "done"]
+    assert len(done_events) == 1
+    done_response = done_events[0]["response"]
+    assert done_response["choices"][0]["message"]["content"] == "第一段第二段"
+    assert done_response["choices"][0]["message"]["reasoning_content"] == "即时思考"
+    assert done_response["history"][-1]["content"] == "第一段第二段"
+    assert done_response["history"][-1]["reasoning_content"] == "即时思考"
+
+    messages = await _list_messages(session_factory, session_id)
+    assistant_text_messages = [message for message in messages if message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT]
+    assert len(assistant_text_messages) == 1
+    assert assistant_text_messages[0].content == "第一段第二段"
+    assert assistant_text_messages[0].reasoning_content == "即时思考"

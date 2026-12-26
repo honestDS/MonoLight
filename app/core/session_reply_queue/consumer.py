@@ -76,6 +76,7 @@ class SessionReplyConsumer:
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._running: dict[int, tuple[asyncio.Task, str]] = {}
+        self._input_wakeups: dict[int, tuple[str, asyncio.Event]] = {}
         self._last_recovery_at = 0.0
         self._last_lease_renewal_at = 0.0
         self._next_cleanup_at = 0.0
@@ -108,12 +109,19 @@ class SessionReplyConsumer:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._running.clear()
+        self._input_wakeups.clear()
 
     def _discard_completed(self, work_id: int, finished_task: asyncio.Task) -> None:
         task_entry = self._running.get(work_id)
         if task_entry is not None and task_entry[0] is finished_task:
             self._running.pop(work_id, None)
             self._inbox.wake()
+
+    def _wake_input_wakeups(self, session_ids: set[str] | None) -> None:
+        for session_id, event in self._input_wakeups.values():
+            if session_ids is not None and session_id not in session_ids:
+                continue
+            event.set()
 
     async def _dispatch_pending(
         self,
@@ -261,6 +269,7 @@ class SessionReplyConsumer:
                 else:
                     session_ids, profile_ids = await self._dispatch_scope(batch)
                     full_scan = session_ids is None and profile_ids is None
+                self._wake_input_wakeups(session_ids)
 
                 claims = {work_id: worker_id for work_id, (_task, worker_id) in self._running.items()}
                 renew_due = bool(claims) and now - self._last_lease_renewal_at >= SESSION_REPLY_LEASE_RENEW_INTERVAL_SECONDS
@@ -329,6 +338,7 @@ class SessionReplyConsumer:
     async def _run_claimed(self, work_id: int, worker_id: str, attempt_count: int, max_attempts: int, language: str = "zh") -> None:
         """执行已领取回复工作并根据活动审计状态决定失败处理方式。"""
         locale_token = set_current_locale(language)
+        input_wakeup: asyncio.Event | None = None
         with ExitStack() as log_context:
             try:
                 async with AsyncSessionLocal() as db:
@@ -348,6 +358,9 @@ class SessionReplyConsumer:
                         if subagent is None:
                             raise ParameterException(ERR_SUBAGENT_CONTEXT_INVALID)
                         subagent_name = subagent.name
+                    if (work.execution_state or {}).get("subagent_board_review_pending") is True and work.subagent_id is None:
+                        input_wakeup = asyncio.Event()
+                        self._input_wakeups[work_id] = (work.session_id, input_wakeup)
 
                 log_context.enter_context(
                     agent_log_context(
@@ -361,6 +374,8 @@ class SessionReplyConsumer:
                 execution_kwargs = {}
                 if self._stream_publisher is not None:
                     execution_kwargs["stream_publisher"] = self._stream_publisher
+                if input_wakeup is not None:
+                    execution_kwargs["input_wakeup"] = input_wakeup
                 await execute_session_reply_work(work_id, worker_id, **execution_kwargs)
             except asyncio.CancelledError:
                 await mark_work_audit_execution_unknown(
@@ -403,6 +418,8 @@ class SessionReplyConsumer:
                         delay_seconds=retry_delay_seconds(attempt_count),
                     )
             finally:
+                if input_wakeup is not None:
+                    self._input_wakeups.pop(work_id, None)
                 reset_current_locale(locale_token)
 
     async def _recover_expired(self) -> None:
