@@ -30,7 +30,10 @@ from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.session.message_store import promote_chat_message
 from app.core.session.tool_cancellation import complete_cancelled_tool_results_for_work
 from app.core.session_reply_queue.child_checkpoint import recover_child_work_wait
-from app.core.session_reply_queue.child_delivery import deliver_child_work_results, resume_child_work_for_parent
+from app.core.session_reply_queue.child_delivery import (
+    deliver_child_work_results,
+    resume_child_work_for_parent,
+)
 from app.core.session_reply_queue.child_lifecycle import finish_child_work, prepare_child_completion
 from app.core.session_reply_queue.executor_agent_work import execute_agent_work, load_agent_work_spec
 from app.core.session_reply_queue.executor_common import (
@@ -463,6 +466,9 @@ async def fail_session_reply_work(
                     delivery_db,
                     child_work_id=child_work_id,
                 )
+        if updated and work.subagent_id is None and current_execution_state.get("has_child_work") is True:
+            async with AsyncSessionLocal() as delivery_db:
+                await resume_child_work_for_parent(delivery_db, parent_work_id=work_id)
 
 
 def retry_delay_seconds(attempt_count: int) -> int:

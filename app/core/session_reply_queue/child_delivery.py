@@ -37,6 +37,7 @@ from app.models.subagent import SubagentBoardPost
 
 __all__ = [
     "acknowledge_observed_child_results",
+    "complete_failed_parent_child_results",
     "supersede_child_reports",
     "resume_child_work_for_parent",
     "deliver_child_work_results",
@@ -176,6 +177,90 @@ def _build_resume_message(
     )
 
 
+def _child_delivery_key(value: Any) -> tuple[int, str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    child_work_id = value.get("child_work_id")
+    subagent_id = value.get("subagent_id")
+    tool_call_id = value.get("tool_call_id")
+    if not isinstance(child_work_id, int) or isinstance(child_work_id, bool) or not isinstance(subagent_id, str) or not isinstance(tool_call_id, str):
+        return None
+    return child_work_id, subagent_id, tool_call_id
+
+
+def _remove_completed_failed_child_slots(
+    state: dict[str, Any],
+    *,
+    completed_keys: set[tuple[int, str, str]],
+) -> None:
+    for key in ("child_work_waits", "child_work_receipts"):
+        slots = state.get(key)
+        if not isinstance(slots, list):
+            continue
+        state.pop(key, None)
+        remaining_slots: list[Any] = []
+        for slot in slots:
+            if _child_delivery_key(slot) not in completed_keys:
+                remaining_slots.append(slot)
+        if remaining_slots:
+            state[key] = remaining_slots
+
+    board_cursors = state.get("subagent_board_cursors")
+    if not isinstance(board_cursors, dict):
+        return
+    state.pop("subagent_board_cursors", None)
+    board_cursors = dict(board_cursors)
+    for completed_key in completed_keys:
+        child_work_id = completed_key[0]
+        board_cursors.pop(str(child_work_id), None)
+        board_cursors.pop(child_work_id, None)
+    if board_cursors:
+        state["subagent_board_cursors"] = board_cursors
+
+
+async def _save_failed_parent_child_result(
+    db: AsyncSession,
+    *,
+    work: SessionReplyWorkItem,
+    call,
+    round_row,
+    snapshot: dict[str, Any],
+    message_work_id: int | None,
+) -> None:
+    try:
+        child_result = build_subagent_work_result(call.subagent_id, snapshot)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ParameterException(ERR_SUBAGENT_CONTEXT_INVALID) from exc
+    call_id = call.tool_call_id
+    if call.tool_result_message_id is not None:
+        call_id = await _load_child_receipt_call_id(
+            db,
+            parent=work,
+            call=call,
+            round_row=round_row,
+        )
+    notification = _build_resume_message(
+        call_id=call_id,
+        arguments=call.arguments,
+        result=child_result,
+    )
+    marker = await save_message(
+        db,
+        work.session_id,
+        work.uid,
+        MessageRole.USER,
+        MessageType.SUBAGENT_RESULT,
+        notification,
+        work.profile_id,
+        is_processed=True,
+        dedupe_key=build_subagent_notification_key(work, SUBAGENT_RESULT_NOTIFICATION_KIND, f"{call.subagent_id}:{call.tool_call_id}"),
+        commit=False,
+        work_id=message_work_id,
+    )
+    if not _is_positive_int(marker.id):
+        _invalid_context()
+
+
 async def _load_child_receipt_call_id(
     db: AsyncSession,
     *,
@@ -225,6 +310,94 @@ async def _load_child_receipt_call_id(
         _invalid_context()
 
     return stored.tool_call_id
+
+
+async def complete_failed_parent_child_results(
+    db: AsyncSession,
+    *,
+    work: SessionReplyWorkItem,
+) -> None:
+    if work.status != SessionReplyWorkStatus.FAILED or work.subagent_id is not None:
+        return
+
+    calls = await subagent_crud.list_calls(
+        db,
+        parent_work_id=work.id,
+        undelivered_only=True,
+    )
+    if not calls:
+        return
+
+    original_state = work.execution_state
+    state = dict(original_state) if isinstance(original_state, dict) else {}
+    raw_receipt_slots = state.get("child_work_receipts")
+    receipt_slots = raw_receipt_slots if isinstance(raw_receipt_slots, list) else []
+    receipt_keys: set[tuple[int, str, str]] = set()
+    for slot in receipt_slots:
+        slot_key = _child_delivery_key(slot)
+        if slot_key is None:
+            continue
+        receipt_keys.add(slot_key)
+    message_work_id = await reply_work_crud.get_message_work_id(db, work)
+
+    completed_keys: set[tuple[int, str, str]] = set()
+    for call in calls:
+        if (
+            call.parent_work_id != work.id
+            or call.delivered is not False
+            or not _is_positive_int(call.child_work_id)
+            or not isinstance(call.subagent_id, str)
+            or not call.subagent_id.strip()
+            or not isinstance(call.tool_call_id, str)
+            or not call.tool_call_id.strip()
+            or not isinstance(call.arguments, dict)
+            or (call.tool_result_message_id is not None and not _is_positive_int(call.tool_result_message_id))
+        ):
+            _invalid_context()
+
+        subagent = await subagent_crud.get_scoped(
+            db,
+            subagent_id=call.subagent_id,
+            uid=work.uid,
+            session_id=work.session_id,
+            profile_id=work.profile_id,
+            lock=False,
+            touch=False,
+        )
+        if subagent is None:
+            _invalid_context()
+        round_row = await subagent_crud.get_round(
+            db,
+            child_work_id=call.child_work_id,
+            subagent_id=call.subagent_id,
+        )
+        if round_row is None:
+            _invalid_context()
+        await load_child_work(db, subagent=subagent, round_row=round_row)
+        snapshot = round_row.result
+        if not isinstance(snapshot, dict) or snapshot.get("completed") is not True:
+            continue
+
+        call_key = (call.child_work_id, call.subagent_id, call.tool_call_id)
+        if call_key not in receipt_keys:
+            await _save_failed_parent_child_result(
+                db,
+                work=work,
+                call=call,
+                round_row=round_row,
+                snapshot=snapshot,
+                message_work_id=message_work_id,
+            )
+        call.delivered = True
+        db.add(call)
+        completed_keys.add(call_key)
+
+    if not completed_keys:
+        return
+    _remove_completed_failed_child_slots(state, completed_keys=completed_keys)
+    if state != original_state:
+        work.execution_state = state
+    db.add(work)
 
 
 async def acknowledge_observed_child_results(
@@ -443,7 +616,7 @@ async def supersede_child_reports(
             profile_id=parent.profile_id,
             identity=candidate.dedupe_key,
         )
-        if work is None or work.work_category != SessionReplyWorkCategory.FOREGROUND:
+        if work is None or work.status == SessionReplyWorkStatus.FAILED or work.work_category != SessionReplyWorkCategory.FOREGROUND:
             continue
 
         state = dict(work.execution_state) if isinstance(work.execution_state, dict) else {}
@@ -606,6 +779,11 @@ async def resume_child_work_for_parent(
             await db.rollback()
             return False
         parent = work
+
+        if work.status == SessionReplyWorkStatus.FAILED:
+            await complete_failed_parent_child_results(db, work=work)
+            await db.commit()
+            return False
 
         state = dict(work.execution_state) if isinstance(work.execution_state, dict) else {}
         child_slots = state.get("child_work_waits")
