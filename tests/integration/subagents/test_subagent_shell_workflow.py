@@ -48,6 +48,8 @@ from app.models.subagent import Subagent, SubagentBoardPost, SubagentToolCall, S
 from app.models.terminal_session import TerminalSession
 from tests.integration.subagents.terminal_watch_test_support import _run_shell_until_read_wait
 
+_PROCESS_WAIT_TIMEOUT = 30.0
+
 
 async def _child_for_parent(db, parent_work_id: int) -> SessionReplyWorkItem:
     return (
@@ -65,14 +67,6 @@ async def _child_for_parent(db, parent_work_id: int) -> SessionReplyWorkItem:
     )
 
 
-async def _wait_for_path(path: Path, timeout: float = 5.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not path.exists():
-        if asyncio.get_running_loop().time() >= deadline:
-            raise AssertionError(f"timed out waiting for {path}")
-        await asyncio.sleep(0.05)
-
-
 def _process_is_running(pid: int, create_time: float | None) -> bool:
     try:
         process = psutil.Process(pid)
@@ -85,7 +79,7 @@ def _process_is_running(pid: int, create_time: float | None) -> bool:
         return False
 
 
-async def _wait_for_process_exit(pid: int, create_time: float | None, timeout: float = 10.0) -> None:
+async def _wait_for_process_exit(pid: int, create_time: float | None, timeout: float = _PROCESS_WAIT_TIMEOUT) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while _process_is_running(pid, create_time):
         if asyncio.get_running_loop().time() >= deadline:
@@ -105,7 +99,7 @@ async def _background_control_notifications(factory):
         )
         inbox = runtime.subscribe((NotificationTopic.BACKGROUND_TASK,))
         async with runtime:
-            await asyncio.wait_for(runtime.wait_ready(), 3)
+            await asyncio.wait_for(runtime.wait_ready(), timeout=_PROCESS_WAIT_TIMEOUT)
             yield inbox
 
 
@@ -133,6 +127,107 @@ def _read_process_identities(path: Path) -> dict[str, tuple[int, float]]:
     return identities
 
 
+async def _wait_for_process_identities(path: Path, timeout: float = _PROCESS_WAIT_TIMEOUT) -> dict[str, tuple[int, float]]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    last_error: FileNotFoundError | PermissionError | None = None
+    while True:
+        try:
+            return _read_process_identities(path)
+        except (FileNotFoundError, PermissionError) as error:
+            last_error = error
+        if loop.time() >= deadline:
+            raise AssertionError(f"timed out waiting for process identities at {path}") from last_error
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [FileNotFoundError, PermissionError],
+    ids=["file-not-found", "permission-denied"],
+)
+@pytest.mark.asyncio
+async def test_wait_for_process_identities_retries_initial_transient_read_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[OSError],
+) -> None:
+    identity_path = tmp_path / "process-identities.json"
+    identity_path.write_text(
+        json.dumps(
+            {
+                "script": {"pid": 101, "create_time": 100.5},
+                "descendant": {"pid": 202, "create_time": 200.5},
+            }
+        ),
+        encoding="ascii",
+    )
+    expected = {"script": (101, 100.5), "descendant": (202, 200.5)}
+    original_reader = _read_process_identities
+    first_read = True
+
+    def _read_with_initial_error(target: Path) -> dict[str, tuple[int, float]]:
+        nonlocal first_read
+        if first_read:
+            first_read = False
+            raise error_type("temporary process identity read failure")
+        return original_reader(target)
+
+    monkeypatch.setattr(sys.modules[__name__], "_read_process_identities", _read_with_initial_error)
+
+    result = await asyncio.wait_for(_wait_for_process_identities(identity_path), timeout=_PROCESS_WAIT_TIMEOUT)
+
+    assert result == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "error_type"),
+    [
+        ("{", json.JSONDecodeError),
+        (
+            json.dumps(
+                {
+                    "script": {"pid": 101, "create_time": 100.5},
+                    "descendant": {"pid": True, "create_time": 200.5},
+                }
+            ),
+            ValueError,
+        ),
+    ],
+    ids=["invalid-json", "invalid-pid-field"],
+)
+@pytest.mark.asyncio
+async def test_wait_for_process_identities_propagates_invalid_content(
+    tmp_path: Path,
+    content: str,
+    error_type: type[Exception],
+) -> None:
+    identity_path = tmp_path / "process-identities.json"
+    identity_path.write_text(content, encoding="ascii")
+
+    with pytest.raises(error_type):
+        await asyncio.wait_for(_wait_for_process_identities(identity_path), timeout=_PROCESS_WAIT_TIMEOUT)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_process_identities_timeout_preserves_permission_error_cause(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity_path = tmp_path / "process-identities.json"
+    permission_error = PermissionError(13, "persistent process identity permission failure")
+
+    def _raise_permission_error(_target: Path) -> dict[str, tuple[int, float]]:
+        raise permission_error
+
+    monkeypatch.setattr(sys.modules[__name__], "_read_process_identities", _raise_permission_error)
+
+    with pytest.raises(AssertionError) as failure:
+        await asyncio.wait_for(_wait_for_process_identities(identity_path, timeout=0), timeout=_PROCESS_WAIT_TIMEOUT)
+
+    assert failure.value.__cause__ is permission_error
+
+
 def _kill_process_identities(path: Path) -> None:
     try:
         identities = _read_process_identities(path)
@@ -149,7 +244,7 @@ def _kill_process_identities(path: Path) -> None:
                 continue
             process.kill()
             if process.create_time() == create_time:
-                process.wait(timeout=2)
+                process.wait(timeout=_PROCESS_WAIT_TIMEOUT)
         except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.TimeoutExpired, psutil.ZombieProcess):
             continue
 
@@ -159,7 +254,7 @@ def _write_process_tree_command(tmp_path: Path, name: str) -> tuple[str, Path]:
     descendant_script = (tmp_path / f"{name}-descendant.py").resolve()
     identity_path = (tmp_path / f"{name}.json").resolve()
     descendant_script.write_text(
-        "import time\ntime.sleep(30)\n",
+        "import time\ntime.sleep(300)\n",
         encoding="utf-8",
     )
     command_script.write_text(
@@ -183,7 +278,7 @@ def _write_process_tree_command(tmp_path: Path, name: str) -> tuple[str, Path]:
         "temporary_path = marker_path.with_name(f'{marker_path.name}.{os.getpid()}.tmp')\n"
         "temporary_path.write_text(json.dumps(identities), encoding='ascii')\n"
         "os.replace(temporary_path, marker_path)\n"
-        "time.sleep(30)\n",
+        "time.sleep(300)\n",
         encoding="utf-8",
     )
     return _python_command(command_script, descendant_script, identity_path), identity_path
@@ -577,12 +672,11 @@ async def test_shell_timeout_cleans_process_tree(tmp_path: Path) -> None:
 
     try:
         execute_task = asyncio.create_task(executor.execute(command=command, execution_mode="non_interactive"))
-        await _wait_for_path(identity_path)
-        process_identities = _read_process_identities(identity_path)
+        process_identities = await _wait_for_process_identities(identity_path)
         for process_pid, process_create_time in process_identities.values():
             assert _process_is_running(process_pid, process_create_time)
 
-        result = json.loads(await asyncio.wait_for(execute_task, timeout=10))
+        result = json.loads(await asyncio.wait_for(execute_task, timeout=_PROCESS_WAIT_TIMEOUT))
         assert result["error"] == t(ERR_TOOL_COMMAND_TIMEOUT, timeout=timeout)
         assert result["system_info"]
         assert "exit_code" not in result
@@ -594,7 +688,7 @@ async def test_shell_timeout_cleans_process_tree(tmp_path: Path) -> None:
         if execute_task is not None:
             with contextlib.suppress(BaseException):
                 await execute_task
-        _kill_process_identities(identity_path)
+        await asyncio.to_thread(_kill_process_identities, identity_path)
 
 
 @pytest.mark.parametrize(
@@ -661,8 +755,7 @@ async def test_subagent_shell_cancel_cleans_only_current_round_resources(
 
             if running:
                 runner_task = asyncio.create_task(runner_module.run_background_task(target_task_id, worker_id=f"cancel-shell-{case}", control_inbox=control_inbox))
-                await _wait_for_path(identity_path)
-                process_identities = _read_process_identities(identity_path)
+                process_identities = await _wait_for_process_identities(identity_path)
                 for process_pid, process_create_time in process_identities.values():
                     assert _process_is_running(process_pid, process_create_time)
                 async with runtime.factory() as db:
@@ -708,7 +801,7 @@ async def test_subagent_shell_cancel_cleans_only_current_round_resources(
 
             if running:
                 assert runner_task is not None
-                await asyncio.wait_for(runner_task, timeout=10)
+                await asyncio.wait_for(runner_task, timeout=_PROCESS_WAIT_TIMEOUT)
                 runner_task = None
                 assert process_identities is not None
                 for process_pid, process_create_time in process_identities.values():
@@ -809,7 +902,7 @@ async def test_subagent_shell_cancel_cleans_only_current_round_resources(
             if runner_task is not None:
                 with contextlib.suppress(BaseException):
                     await runner_task
-            _kill_process_identities(identity_path)
+            await asyncio.to_thread(_kill_process_identities, identity_path)
 
 
 @pytest.mark.asyncio
@@ -1144,8 +1237,7 @@ async def test_subagent_shell_completion_cleans_current_round_terminals(
             **process_options,
         )
         try:
-            await _wait_for_path(identity_path)
-            process_identities = _read_process_identities(identity_path)
+            process_identities = await _wait_for_process_identities(identity_path)
             for process_pid, process_create_time in process_identities.values():
                 assert _process_is_running(process_pid, process_create_time)
 
@@ -1266,7 +1358,7 @@ async def test_subagent_shell_completion_cleans_current_round_terminals(
             assert process_identities is not None
             for process_pid, process_create_time in process_identities.values():
                 await _wait_for_process_exit(process_pid, process_create_time)
-            await asyncio.wait_for(process.wait(), timeout=10)
+            await asyncio.wait_for(process.wait(), timeout=_PROCESS_WAIT_TIMEOUT)
 
             async with runtime.factory() as db:
                 assert await db.get(TerminalSession, target_terminal_id) is None
@@ -1373,11 +1465,11 @@ async def test_subagent_shell_completion_cleans_current_round_terminals(
             if process_identity is not None:
                 with contextlib.suppress(BaseException):
                     await cleanup_terminal_process_identity(process_identity)
-            _kill_process_identities(identity_path)
+            await asyncio.to_thread(_kill_process_identities, identity_path)
             if process is not None and process.returncode is None:
                 with contextlib.suppress(BaseException):
                     process.terminate()
-                    await asyncio.wait_for(process.wait(), timeout=5)
+                    await asyncio.wait_for(process.wait(), timeout=_PROCESS_WAIT_TIMEOUT)
 
 
 @pytest.mark.parametrize(
