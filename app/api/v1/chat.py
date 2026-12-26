@@ -1,6 +1,7 @@
 import asyncio
 import time
 import uuid
+from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
@@ -221,40 +222,47 @@ async def _run_websocket_resume(
     running_task = asyncio.current_task()
     resume_failed = False
     try:
-        while session_id == state.current_session_id:
-            await state.stream_wakeup.wait()
-            state.stream_wakeup.clear()
-            if session_id != state.current_session_id:
-                break
-
-            async for response in session_reply_queue_manager.wait_for_session_stream(
-                uid=uid,
-                session_id=session_id,
-                history_message_id=state.history_message_id,
-                after_work_sequence_no=state.after_work_sequence_no,
-                interactive_only=True,
-                delivered_event_sequence_by_work_id=state.delivered_event_sequence_by_work_id,
-            ):
+        async with AsyncExitStack() as stack:
+            hub = getattr(websocket.app.state, "session_reply_stream_hub", None)
+            stream_inbox = None
+            if hub is not None:
+                stream_inbox = await stack.enter_async_context(hub.subscribe(uid, session_id, wakeup=state.stream_wakeup))
+            while session_id == state.current_session_id:
+                await state.stream_wakeup.wait()
+                state.stream_wakeup.clear()
                 if session_id != state.current_session_id:
-                    continue
-                if not _event_matches_session(response, session_id):
-                    continue
-                await send_chat_json(websocket, response)
-                if response.get("type") in {"done", "error", "cancelled", "work_suspended"}:
-                    work_sequence_no = response.get("work_sequence_no")
-                    if type(work_sequence_no) is int and work_sequence_no >= 0 and session_id == state.current_session_id and state.stream_task is running_task:
-                        state.after_work_sequence_no = work_sequence_no
+                    break
 
-            if session_id != state.current_session_id:
-                break
-            if not state.stream_wakeup.is_set():
-                await send_chat_json(
-                    websocket,
-                    {
-                        "type": "resume_complete",
-                        "session_id": session_id,
-                    },
-                )
+                async for response in session_reply_queue_manager.wait_for_session_stream(
+                    uid=uid,
+                    session_id=session_id,
+                    history_message_id=state.history_message_id,
+                    after_work_sequence_no=state.after_work_sequence_no,
+                    interactive_only=True,
+                    delivered_event_sequence_by_work_id=state.delivered_event_sequence_by_work_id,
+                    stream_hub=hub,
+                    stream_inbox=stream_inbox,
+                ):
+                    if session_id != state.current_session_id:
+                        continue
+                    if not _event_matches_session(response, session_id):
+                        continue
+                    await send_chat_json(websocket, response)
+                    if response.get("type") in {"done", "error", "cancelled", "work_suspended"}:
+                        work_sequence_no = response.get("work_sequence_no")
+                        if type(work_sequence_no) is int and work_sequence_no >= 0 and session_id == state.current_session_id and state.stream_task is running_task:
+                            state.after_work_sequence_no = work_sequence_no
+
+                if session_id != state.current_session_id:
+                    break
+                if not state.stream_wakeup.is_set():
+                    await send_chat_json(
+                        websocket,
+                        {
+                            "type": "resume_complete",
+                            "session_id": session_id,
+                        },
+                    )
 
     except RuntimeError as exc:
         resume_failed = True

@@ -18,9 +18,12 @@ const lifecycleEventTypes = new Set([
   'agent_loop_output',
   'llm_request_metadata',
   'reply_activity',
+  'stream_start',
   'reasoning',
   'content',
+  'fragments_retracted',
   'response_retracted',
+  'response_saved',
   'turn_end',
   'tool_start',
   'tool_end',
@@ -208,7 +211,10 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
   const handleWsMessage = (data, options = {}) => {
     const {
       onContent,
+      onStreamStart,
+      onFragmentsRetracted,
       onResponseRetracted,
+      onResponseSaved,
       onReasoning,
       onToolStart,
       onToolEnd,
@@ -299,9 +305,15 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
       return
     }
 
+    if (type === 'stream_start') {
+      onStreamStart?.(data, requestId)
+      scrollToBottom?.()
+      return
+    }
+
     if (type === 'reasoning') {
       if (onReasoning) {
-        onReasoning(data.content, data.turn, data.response_id, requestId, data.work_id, getStreamEventIdentity(data))
+        onReasoning(data.content, data.turn, data.response_id, requestId, data.work_id, getStreamEventIdentity(data), data)
       }
       if (scrollToBottom) scrollToBottom()
       return
@@ -310,7 +322,7 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
     // 1. 处理增量文本推送
     if (type === 'content') {
       if (onContent) {
-        onContent(data.content, data.turn, null, data.finish_reason, data.response_id, requestId, data.work_id, getStreamEventIdentity(data))
+        onContent(data.content, data.turn, null, data.finish_reason, data.response_id, requestId, data.work_id, getStreamEventIdentity(data), data)
       }
       if (scrollToBottom) {
         scrollToBottom()
@@ -318,9 +330,20 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
       return
     }
 
+    if (type === 'fragments_retracted') {
+      onFragmentsRetracted?.(data, requestId)
+      scrollToBottom?.()
+      return
+    }
+
     if (type === 'response_retracted') {
       onResponseRetracted?.(data, requestId)
       scrollToBottom?.()
+      return
+    }
+
+    if (type === 'response_saved') {
+      onResponseSaved?.(data, requestId)
       return
     }
 

@@ -1,7 +1,8 @@
 """Publish compact database notifications only after transaction commits."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import cast
 
@@ -10,14 +11,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
-from app.core.constants import (
-    NOTIFICATION_INBOX_MAX_ITEMS,
-    NOTIFICATION_IO_TIMEOUT_SECONDS,
-    NOTIFICATION_PUBLISH_QUEUE_SIZE,
-)
+from app.core.constants import NOTIFICATION_IO_TIMEOUT_SECONDS
 from app.core.log import get_logger
 from app.core.notifications.client import NotificationClient
-from app.core.notifications.protocol import Notification, NotificationResource, NotificationScope
+from app.core.notifications.protocol import (
+    Notification,
+    NotificationResource,
+    NotificationScope,
+    PublishedFrame,
+)
 
 logger = get_logger(__name__)
 _SESSION_NOTIFICATION_BUFFERS_KEY = "_database_notification_buffers"
@@ -44,36 +46,6 @@ def _notification_key(notification: Notification) -> _NotificationKey:
         resource_type,
         resource_id,
     )
-
-
-def _log_dropped_notification(reason: str, notification: Notification) -> None:
-    resource = notification.resource
-    resource_type = None
-    resource_id = None
-    if resource is not None:
-        resource_type = resource.type
-        resource_id = resource.id
-    logger.warning(
-        "{} topic={} resource_type={} resource_id={}; database reconciliation will recover",
-        reason,
-        notification.topic,
-        resource_type,
-        resource_id,
-    )
-
-
-def _store_notification(
-    pending: _PendingNotifications,
-    key: _NotificationKey,
-    notification: Notification,
-) -> None:
-    if key in pending:
-        pending[key] = notification
-        return
-    if len(pending) >= NOTIFICATION_INBOX_MAX_ITEMS:
-        _log_dropped_notification("transaction notification inbox full", notification)
-        return
-    pending[key] = notification
 
 
 def notify_after_commit(
@@ -115,11 +87,11 @@ def notify_after_commit(
     if pending is None:
         pending = {}
         buffers[transaction] = pending
-    _store_notification(pending, _notification_key(notification), notification)
+    pending[_notification_key(notification)] = notification
 
 
 class TransactionNotificationPublisher:
-    """Move committed transaction notifications to one bounded async publisher."""
+    """Move committed transaction notifications to one async publisher."""
 
     def __init__(
         self,
@@ -131,7 +103,8 @@ class TransactionNotificationPublisher:
         self._client = client
         self._bind = bind
         self._session_class = session_class
-        self._queue: asyncio.Queue[Notification] = asyncio.Queue(maxsize=NOTIFICATION_PUBLISH_QUEUE_SIZE)
+        self._queue: asyncio.Queue[_NotificationKey] = asyncio.Queue()
+        self._pending_notifications: _PendingNotifications = {}
         self._task: asyncio.Task[None] | None = None
         self._started = False
         self._listeners_registered = False
@@ -162,6 +135,7 @@ class TransactionNotificationPublisher:
         self._remove_listeners()
         task = self._task
         if task is None:
+            self._clear_queue()
             return
         try:
             await asyncio.wait_for(self.flush(), timeout=NOTIFICATION_IO_TIMEOUT_SECONDS)
@@ -212,7 +186,7 @@ class TransactionNotificationPublisher:
             parent_pending = {}
             buffers[parent] = parent_pending
         for key, notification in pending.items():
-            _store_notification(parent_pending, key, notification)
+            parent_pending[key] = notification
 
     def _handle_after_transaction_end(self, session: Session, transaction: SessionTransaction) -> None:
         if not self._matches_bind(session):
@@ -230,39 +204,49 @@ class TransactionNotificationPublisher:
         self,
         notifications: _PendingNotifications,
     ) -> None:
-        for notification in notifications.values():
-            try:
-                self._queue.put_nowait(notification)
-            except asyncio.QueueFull:
-                _log_dropped_notification("notification publish queue full", notification)
+        for key, notification in notifications.items():
+            if key in self._pending_notifications:
+                self._pending_notifications[key] = notification
+                continue
+            self._pending_notifications[key] = notification
+            self._queue.put_nowait(key)
 
     async def _publish_loop(self) -> None:
-        while True:
-            notification = await self._queue.get()
-            try:
-                await self._client.publish(notification)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                resource = notification.resource
-                resource_type = None
-                resource_id = None
-                if resource is not None:
-                    resource_type = resource.type
-                    resource_id = resource.id
-                logger.error(
-                    "notification publish failed topic={} resource_type={} resource_id={}",
-                    notification.topic,
-                    resource_type,
-                    resource_id,
-                )
-            finally:
-                self._queue.task_done()
+        publish: Callable[[Notification], Awaitable[PublishedFrame]] | None = None
+        async with AsyncExitStack() as publisher_stack:
+            while True:
+                key = await self._queue.get()
+                try:
+                    notification = self._pending_notifications.pop(key)
+                    try:
+                        if publish is None:
+                            publish = await publisher_stack.enter_async_context(self._client.publisher())
+                        await publish(notification)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        resource = notification.resource
+                        resource_type = None
+                        resource_id = None
+                        if resource is not None:
+                            resource_type = resource.type
+                            resource_id = resource.id
+                        logger.error(
+                            "notification publish failed topic={} resource_type={} resource_id={}",
+                            notification.topic,
+                            resource_type,
+                            resource_id,
+                        )
+                        publish = None
+                        await publisher_stack.aclose()
+                finally:
+                    self._queue.task_done()
 
     def _clear_queue(self) -> None:
         while True:
             try:
                 self._queue.get_nowait()
             except asyncio.QueueEmpty:
-                return
+                break
             self._queue.task_done()
+        self._pending_notifications.clear()

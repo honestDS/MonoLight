@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -252,10 +253,68 @@ async def test_transaction_coalesces_and_routes_topics(notification_context):
 
 
 @pytest.mark.asyncio
+async def test_committed_notifications_reuse_one_publisher_connection(
+    notification_context,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    context = notification_context
+    original_open_connection = asyncio.open_connection
+    opened_connections: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
+
+    async def tracked_open_connection(*args, **kwargs):
+        connection = await original_open_connection(*args, **kwargs)
+        opened_connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(asyncio, "open_connection", tracked_open_connection)
+
+    cases = (
+        ("connection-setting-1", "connection-value-1", "session.reply", "setting_created_1"),
+        ("connection-setting-2", "connection-value-2", "task.background", "setting_created_2"),
+        ("connection-setting-3", "connection-value-3", "memory.job", "setting_created_3"),
+    )
+    for key, value, topic, event in cases:
+        async with context.factory() as writer:
+            setting = SystemSetting(key=key, value=value)
+            writer.add(setting)
+            await writer.flush()
+            _notify_setting(writer, setting, topic, event)
+            await writer.commit()
+
+        await context.runtime.flush()
+        notifications = await _collect_notifications(context.inboxes["primary"], 1)
+        assert len(notifications) == 1
+        notification = notifications[0]
+        assert notification.topic == topic
+        assert notification.event == event
+        assert notification.resource is not None
+        assert notification.resource.type == "system_setting"
+        assert notification.resource.id == str(setting.id)
+        assert await _read_values(context.factory, (key,)) == {key: value}
+
+    assert len(opened_connections) == 1
+    await context.runtime.stop()
+    assert opened_connections[0][1].is_closing()
+
+
+@pytest.mark.asyncio
 async def test_publish_failure_reconnect_wakes_full_scan(notification_context, monkeypatch: pytest.MonkeyPatch):
     context = notification_context
     monkeypatch.setattr(notification_client_module, "NOTIFICATION_RECONNECT_MIN_SECONDS", 0.02)
     monkeypatch.setattr(notification_client_module, "NOTIFICATION_RECONNECT_MAX_SECONDS", 0.05)
+
+    async with context.factory() as writer:
+        warmup = SystemSetting(key="warmup-commit", value="connected")
+        writer.add(warmup)
+        await writer.flush()
+        _notify_setting(writer, warmup, "session.reply", "warmup_created")
+        await writer.commit()
+
+    await asyncio.wait_for(context.runtime.flush(), timeout=_WAIT_SECONDS * 2)
+    warmup_primary = await _collect_notifications(context.inboxes["primary"], 1)
+    warmup_session_copy = await _collect_notifications(context.inboxes["session_copy"], 1)
+    assert _resource_events(warmup_primary) == {(str(warmup.id), "warmup_created")}
+    assert warmup_session_copy == warmup_primary
 
     await asyncio.wait_for(context.server.stop(), timeout=_WAIT_SECONDS * 2)
     async with context.factory() as writer:
@@ -275,6 +334,23 @@ async def test_publish_failure_reconnect_wakes_full_scan(notification_context, m
     for inbox in context.inboxes.values():
         await _take_full_scan(inbox)
     assert await _read_values(context.factory, ("offline-commit",)) == {"offline-commit": "durable"}
+
+    async with context.factory() as writer:
+        restored = SystemSetting(key="restored-commit", value="delivered")
+        writer.add(restored)
+        await writer.flush()
+        _notify_setting(writer, restored, "session.reply", "restored_created")
+        await writer.commit()
+
+    await asyncio.wait_for(context.runtime.flush(), timeout=_WAIT_SECONDS * 2)
+    restored_primary = await _collect_notifications(context.inboxes["primary"], 1)
+    restored_session_copy = await _collect_notifications(context.inboxes["session_copy"], 1)
+    assert _resource_events(restored_primary) == {(str(restored.id), "restored_created")}
+    assert restored_session_copy == restored_primary
+    assert await _read_values(context.factory, ("offline-commit", "restored-commit")) == {
+        "offline-commit": "durable",
+        "restored-commit": "delivered",
+    }
 
 
 @pytest.mark.asyncio
@@ -316,3 +392,124 @@ async def test_stopped_runtime_restarts_subscriptions_once(notification_context)
     }
     await _assert_quiet(context.inboxes["primary"], context.runtime)
     await _assert_quiet(context.inboxes["session_copy"], context.runtime)
+
+
+@pytest.mark.asyncio
+async def test_committed_notification_backlog_delivers_and_coalesces_latest(
+    notification_context,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    context = notification_context
+    gate = asyncio.Event()
+    anchor_started = asyncio.Event()
+    anchor_id: str | None = None
+    first_anchor = True
+    original_publisher = NotificationClient.publisher
+
+    @asynccontextmanager
+    async def gated_publisher(self: NotificationClient):
+        async with original_publisher(self) as publish:
+
+            async def _publish(notification: Notification):
+                nonlocal first_anchor
+                if first_anchor and anchor_id is not None and notification.event == "anchor" and notification.resource is not None and notification.resource.id == anchor_id:
+                    first_anchor = False
+                    anchor_started.set()
+                    await gate.wait()
+                return await publish(notification)
+
+            yield _publish
+
+    monkeypatch.setattr(NotificationClient, "publisher", gated_publisher)
+    tasks: list[asyncio.Task] = []
+    try:
+        async with context.factory() as writer:
+            anchor = SystemSetting(key="notification-anchor", value="anchor")
+            writer.add(anchor)
+            await writer.flush()
+            assert anchor.id is not None
+            anchor_id = str(anchor.id)
+            _notify_setting(writer, anchor, "session.reply", "anchor")
+            await writer.commit()
+
+        await asyncio.wait_for(anchor_started.wait(), timeout=_WAIT_SECONDS)
+
+        backlog_settings: list[SystemSetting] = []
+        async with context.factory() as writer:
+            for index in range(300):
+                setting = SystemSetting(
+                    key=f"notification-backlog-{index}",
+                    value=f"backlog-{index}",
+                )
+                writer.add(setting)
+                backlog_settings.append(setting)
+            await writer.flush()
+            for setting in backlog_settings:
+                _notify_setting(writer, setting, "session.reply", "backlog_created")
+            await writer.commit()
+
+        target = backlog_settings[0]
+        assert target.id is not None
+        target_id = target.id
+        for update_index in range(3):
+            async with context.factory() as writer:
+                persisted_target = await writer.get(SystemSetting, target_id)
+                assert persisted_target is not None
+                persisted_target.value = f"backlog-update-{update_index}"
+                _notify_setting(
+                    writer,
+                    persisted_target,
+                    "session.reply",
+                    f"backlog_updated_{update_index}",
+                )
+                await writer.commit()
+
+        collector_started = asyncio.Event()
+
+        async def collect_primary() -> list[Notification]:
+            collector_started.set()
+            return await _collect_notifications(context.inboxes["primary"], 301)
+
+        collector_task = asyncio.create_task(collect_primary())
+        tasks.append(collector_task)
+        await collector_started.wait()
+
+        flush_started = asyncio.Event()
+
+        async def flush_runtime() -> None:
+            flush_started.set()
+            await context.runtime.flush()
+
+        flush_task = asyncio.create_task(flush_runtime())
+        tasks.append(flush_task)
+        await flush_started.wait()
+        assert not flush_task.done()
+
+        gate.set()
+        notifications = await asyncio.wait_for(collector_task, timeout=_WAIT_SECONDS)
+        await asyncio.wait_for(flush_task, timeout=_WAIT_SECONDS)
+
+        assert len(notifications) == 301
+        assert {notification.topic for notification in notifications} == {"session.reply"}
+        assert _resource_events(notifications) == {(str(anchor.id), "anchor")} | {(str(setting.id), "backlog_created") for setting in backlog_settings[1:]} | {(str(target.id), "backlog_updated_2")}
+
+        target_notifications: list[Notification] = []
+        for notification in notifications:
+            resource = notification.resource
+            if resource is not None and resource.id == str(target.id):
+                target_notifications.append(notification)
+        assert len(target_notifications) == 1
+        assert target_notifications[0].event == "backlog_updated_2"
+
+        expected_values = {"notification-anchor": "anchor"}
+        for index in range(300):
+            expected_values[f"notification-backlog-{index}"] = f"backlog-{index}"
+        expected_values[target.key] = "backlog-update-2"
+        assert await _read_values(context.factory, tuple(expected_values)) == expected_values
+        await _assert_quiet(context.inboxes["primary"], context.runtime)
+    finally:
+        gate.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

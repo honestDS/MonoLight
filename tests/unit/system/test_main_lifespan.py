@@ -3,6 +3,8 @@ import pytest
 from fastapi import FastAPI
 
 import main
+from app.core.notifications.protocol import NotificationTopic
+from app.core.notifications.stream import NotificationStreamInbox
 
 
 def test_register_dashboard_skips_mount_when_index_is_missing(tmp_path):
@@ -41,6 +43,13 @@ async def test_lifespan_creates_tables_before_starting_database_pollers(monkeypa
     session = object()
 
     class _FakeNotificationRuntime:
+        def subscribe_stream(self, topics):
+            assert topics == (
+                NotificationTopic.SESSION_REPLY_STREAM,
+                NotificationTopic.SESSION_REPLY,
+            )
+            return NotificationStreamInbox()
+
         async def __aenter__(self):
             events.append("start_notifications")
             return self

@@ -734,6 +734,7 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
     class FakeDb:
         def __init__(self):
             self.flush_calls = 0
+            self.info = {}
 
         async def refresh(self, instance):
             return None
@@ -742,8 +743,19 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
             self.flush_calls += 1
 
     class EventDb:
+        def __init__(self):
+            transaction = object()
+            self.sync_session = SimpleNamespace(
+                info={},
+                get_nested_transaction=lambda: None,
+                get_transaction=lambda: transaction,
+            )
+
         async def commit(self):
             event_db_commits.append(self)
+
+        async def rollback(self):
+            return None
 
     class SessionContext:
         async def __aenter__(self):
@@ -762,9 +774,11 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
         assert work_id == work.id
         return SimpleNamespace(**deepcopy(vars(work)))
 
-    async def publish(db, *, work_id, sequence_no, event, commit=True):
+    async def publish_batch(db, *, work_id, events, commit=True):
+        assert work_id == work.id
         assert commit is False
-        published.append((sequence_no, event))
+        for event in events:
+            published.append((event["event_sequence_no"], event))
 
     async def update_llm_request_metadata(db, *, session_id, uid, metadata, commit=True):
         metadata_updates.append(
@@ -879,8 +893,8 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
     )
     monkeypatch.setattr(
         executor_interactive_module.session_reply_stream_event_crud,
-        "publish",
-        publish,
+        "publish_batch",
+        publish_batch,
     )
     monkeypatch.setattr(
         executor_interactive_module.session_crud,
@@ -909,8 +923,9 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
 
     assert result == {"history": [], "files": None, "response_id": "response-turn-2"}
     assert dispatch_kwargs["expose_tool_call_content"] is False
-    assert [sequence_no for sequence_no, _event in published] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert [sequence_no for sequence_no, _event in published] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     assert [event["type"] for _sequence_no, event in published] == [
+        "stream_start",
         "llm_request_metadata",
         "input_dequeued",
         "agent_loop_start",
@@ -923,18 +938,18 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
         "agent_loop_start",
         "content",
     ]
-    assert published[1][1]["request_ids"] == ["request-1"]
-    assert published[0][1]["response_id"] == "response-turn-1"
-    assert published[0][1]["work_sequence_no"] == 1
-    assert published[0][1]["event_sequence_no"] == 1
-    assert published[3][1]["response_id"] == "response-turn-1"
-    assert [event["tool_call_id"] for _sequence_no, event in published[4:6]] == ["call-1", "call-2"]
-    assert published[6][1]["tool_call_id"] == "call-1"
-    assert published[8][1]["request_ids"] == ["request-2"]
-    assert published[7][1]["response_id"] == "response-turn-2"
-    assert published[7][1]["work_sequence_no"] == 1
-    assert published[7][1]["event_sequence_no"] == 8
-    assert published[10][1]["response_id"] == "response-turn-2"
+    assert published[2][1]["request_ids"] == ["request-1"]
+    assert published[1][1]["response_id"] == "response-turn-1"
+    assert published[1][1]["work_sequence_no"] == 1
+    assert published[1][1]["event_sequence_no"] == 2
+    assert published[4][1]["response_id"] == "response-turn-1"
+    assert [event["tool_call_id"] for _sequence_no, event in published[5:7]] == ["call-1", "call-2"]
+    assert published[7][1]["tool_call_id"] == "call-1"
+    assert published[9][1]["request_ids"] == ["request-2"]
+    assert published[8][1]["response_id"] == "response-turn-2"
+    assert published[8][1]["work_sequence_no"] == 1
+    assert published[8][1]["event_sequence_no"] == 9
+    assert published[11][1]["response_id"] == "response-turn-2"
     assert all(event["session_id"] == "session-1" for _sequence_no, event in published)
     assert all(event["work_id"] == 7 for _sequence_no, event in published)
     assert db.flush_calls == 0
@@ -942,8 +957,12 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
     assert len(stream_event_calls) == 1
     assert stream_event_calls[0]["event"]["tool_names"] == ["execute_shell", "read_text_file"]
     assert stream_event_calls[0]["event"]["content"] == "我先检查"
-    assert stream_event_calls[0]["persisted_event_count"] == 6
-    assert metadata_updates == [
+    assert stream_event_calls[0]["persisted_event_count"] == 7
+    metadata_updates_without_random_ids = deepcopy(metadata_updates)
+    for update in metadata_updates_without_random_ids:
+        update["metadata"].pop("execution_id", None)
+        update["metadata"].pop("event_id", None)
+    assert metadata_updates_without_random_ids == [
         {
             "db_type": "EventDb",
             "session_id": "session-1",
@@ -958,7 +977,7 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
                 "session_id": "session-1",
                 "work_id": 7,
                 "work_sequence_no": 1,
-                "event_sequence_no": 1,
+                "event_sequence_no": 2,
             },
             "commit": False,
         },
@@ -976,7 +995,7 @@ async def test_execute_foreground_persists_each_tool_event_with_original_respons
                 "session_id": "session-1",
                 "work_id": 7,
                 "work_sequence_no": 1,
-                "event_sequence_no": 8,
+                "event_sequence_no": 9,
             },
             "commit": False,
         },
@@ -1000,15 +1019,30 @@ async def test_execute_foreground_stream_reraises_llm_exception(monkeypatch, no_
     )
 
     class FakeDb:
+        def __init__(self):
+            self.info = {}
+
         async def refresh(self, instance):
             return None
 
-    class EventDb:
-        pass
+    class FakeStreamWriter:
+        def __init__(self, *, next_sequence, **_kwargs):
+            self.next_sequence = next_sequence
+
+        def start(self):
+            return None
+
+        async def publish(self, event):
+            numbered_event = {**event, "event_sequence_no": self.next_sequence}
+            self.next_sequence += 1
+            return numbered_event
+
+        async def close(self, abort=False):
+            return None
 
     class SessionContext:
         async def __aenter__(self):
-            return EventDb()
+            return None
 
         async def __aexit__(self, exc_type, exc, traceback):
             return False
@@ -1025,6 +1059,7 @@ async def test_execute_foreground_stream_reraises_llm_exception(monkeypatch, no_
         yield
 
     monkeypatch.setattr(executor_interactive_module, "AsyncSessionLocal", SessionContext)
+    monkeypatch.setattr(executor_interactive_module, "SessionReplyStreamWriter", FakeStreamWriter)
     monkeypatch.setattr(
         executor_replies_module.session_reply_queue_manager,
         "freeze_foreground_input",

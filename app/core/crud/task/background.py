@@ -23,6 +23,7 @@ from app.models.background_task import (
     BackgroundTaskStatus,
 )
 from app.models.terminal_session import TerminalSession
+from app.providers.database.client import ensure_sqlite_outer_transaction
 from app.providers.database.time import get_database_time, get_database_timestamp
 
 
@@ -590,6 +591,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return list(result.scalars().all())
 
     async def try_claim_reply(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> BackgroundTask | None:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
             update(BackgroundTask)
@@ -612,6 +614,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return await self.get(db, task_id)
 
     async def renew_reply_lease(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> bool:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
             update(BackgroundTask)
@@ -656,6 +659,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         status: BackgroundTaskReplyStatus,
         error: str | None = None,
     ) -> bool:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         values: dict[str, Any] = {
             "reply_status": status,
@@ -679,6 +683,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return result.rowcount == 1
 
     async def recover_expired_replies(self, db: AsyncSession) -> int:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
             update(BackgroundTask)
@@ -1074,6 +1079,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return result.scalars().first()
 
     async def try_claim(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> BackgroundTask | None:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         started_at = await get_database_time(db)
         stmt = (
@@ -1096,6 +1102,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return await self.get(db, task_id)
 
     async def renew_lease(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> bool:
+        await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
             update(BackgroundTask)

@@ -1040,7 +1040,7 @@ async def test_interactive_metadata_boundary_is_cumulative_without_leaking_non_m
             assert session.llm_request_metadata["context_window_tokens"] == 4096
             assert session.llm_request_metadata["max_output_tokens"] == 512
             assert session.llm_request_metadata_work_sequence_no == 9
-            assert session.llm_request_metadata_event_sequence_no == (2 if stream_requested else 0)
+            assert session.llm_request_metadata_event_sequence_no == (3 if stream_requested else 0)
         else:
             for key in (
                 "input_tokens",
@@ -1064,9 +1064,10 @@ async def test_interactive_metadata_boundary_is_cumulative_without_leaking_non_m
             assert session.llm_request_metadata_event_sequence_no == 4
 
         if stream_requested:
-            assert len(stream_events) == 2
-            assert [item.sequence_no for item in stream_events] == [1, 2]
-            for expected_sequence_no, stream_item in enumerate(stream_events, start=1):
+            assert len(stream_events) == 3
+            assert [item.sequence_no for item in stream_events] == [1, 2, 3]
+            assert stream_events[0].event["type"] == "stream_start"
+            for expected_sequence_no, stream_item in enumerate(stream_events[1:], start=2):
                 metadata_event = stream_item.event
                 assert stream_item.work_id == 7
                 assert metadata_event["type"] == "llm_request_metadata"

@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import AsyncExitStack
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.constants import (
     ERR_SESSION_REPLY_WORK_ENDED,
     ERR_SESSION_REPLY_WORK_NOT_FOUND,
+    NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
 )
 from app.core.crud.session.message import message_crud
 from app.core.crud.session.reply_stream_event import session_reply_stream_event_crud
@@ -13,6 +15,7 @@ from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.session import session_crud
 from app.core.exceptions import ResourceNotFoundException
 from app.core.i18n import t
+from app.core.notifications.stream import NotificationStreamInbox
 from app.core.utils.time import to_timestamp
 from app.models.message import Message, MessageRole, MessageType
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
@@ -29,6 +32,8 @@ from .manager_common import (
     build_session_reply_work_event_id,
     get_work_request_ids,
 )
+from .stream_hub import SessionReplyStreamHub
+from .stream_reader import merge_session_reply_stream
 
 __all__ = [
     "SessionReplyResult",
@@ -160,6 +165,33 @@ class SessionReplyResult:
         after_work_sequence_no: int = 0,
         interactive_only: bool = False,
         delivered_event_sequence_by_work_id: dict[int, int] | None = None,
+        stream_hub: SessionReplyStreamHub | None = None,
+        stream_inbox: NotificationStreamInbox | None = None,
+    ):
+        async with AsyncExitStack() as stack:
+            if stream_inbox is None and stream_hub is not None:
+                stream_inbox = await stack.enter_async_context(stream_hub.subscribe(uid, session_id))
+            async for event in self._wait_for_session_stream(
+                uid=uid,
+                session_id=session_id,
+                history_message_id=history_message_id,
+                after_work_sequence_no=after_work_sequence_no,
+                interactive_only=interactive_only,
+                delivered_event_sequence_by_work_id=delivered_event_sequence_by_work_id,
+                stream_inbox=stream_inbox,
+            ):
+                yield event
+
+    async def _wait_for_session_stream(
+        self,
+        *,
+        uid: str,
+        session_id: str,
+        history_message_id: int,
+        after_work_sequence_no: int,
+        interactive_only: bool,
+        delivered_event_sequence_by_work_id: dict[int, int] | None,
+        stream_inbox: NotificationStreamInbox | None,
     ):
         from app.providers.database import AsyncSessionLocal
 
@@ -192,17 +224,25 @@ class SessionReplyResult:
                 delivered_event_sequence_by_work_id.get(work.id, 0),
             )
             after_work_sequence_no = work.sequence_no
+            wait_for_stream_kwargs: dict[str, Any] = {
+                "after_sequence_no": resume_after_sequence_no,
+                "resume_mode": True,
+                "history_message_id": history_message_id,
+                "through_work_sequence_no": work.sequence_no,
+                "include_turn_message_types": True,
+            }
+            if stream_inbox is not None:
+                wait_for_stream_kwargs["stream_inbox"] = stream_inbox
             async for event in self.wait_for_stream(
                 work.id,
-                after_sequence_no=resume_after_sequence_no,
-                resume_mode=True,
-                history_message_id=history_message_id,
-                through_work_sequence_no=work.sequence_no,
-                include_turn_message_types=True,
+                **wait_for_stream_kwargs,
             ):
                 response_event = dict(event)
+                is_persisted_event = response_event.get("persisted") is True
+                if stream_inbox is None and "persisted" not in response_event:
+                    is_persisted_event = True
                 event_sequence_no = response_event.get("event_sequence_no")
-                if type(event_sequence_no) is int:
+                if is_persisted_event and type(event_sequence_no) is int:
                     event_work_id = response_event.get("work_id", work.id)
                     if type(event_work_id) is not int:
                         event_work_id = work.id
@@ -246,11 +286,63 @@ class SessionReplyResult:
         history_message_id: int = 0,
         through_work_sequence_no: int | None = None,
         include_turn_message_types: bool = False,
+        stream_inbox: NotificationStreamInbox | None = None,
+    ):
+        if stream_inbox is None:
+            async for event in self._wait_for_persisted_stream(
+                work_id,
+                after_sequence_no=after_sequence_no,
+                resume_mode=resume_mode,
+                history_message_id=history_message_id,
+                through_work_sequence_no=through_work_sequence_no,
+                include_turn_message_types=include_turn_message_types,
+            ):
+                yield event
+            return
+
+        wakeup = asyncio.Event()
+        persisted_stream = self._wait_for_persisted_stream(
+            work_id,
+            after_sequence_no=after_sequence_no,
+            resume_mode=resume_mode,
+            history_message_id=history_message_id,
+            through_work_sequence_no=through_work_sequence_no,
+            include_turn_message_types=include_turn_message_types,
+            wakeup=wakeup,
+        )
+        try:
+            merged_stream = merge_session_reply_stream(
+                persisted_stream=persisted_stream,
+                inbox=stream_inbox,
+                work_id=work_id,
+                after_sequence_no=after_sequence_no,
+                wakeup=wakeup,
+            )
+            try:
+                async for event in merged_stream:
+                    yield event
+            finally:
+                await merged_stream.aclose()
+        finally:
+            await persisted_stream.aclose()
+
+    async def _wait_for_persisted_stream(
+        self,
+        work_id: int,
+        *,
+        after_sequence_no: int = 0,
+        resume_mode: bool = False,
+        history_message_id: int = 0,
+        through_work_sequence_no: int | None = None,
+        include_turn_message_types: bool = False,
+        wakeup: asyncio.Event | None = None,
     ):
         from app.providers.database import AsyncSessionLocal
 
         target_work_id = work_id
         while True:
+            if wakeup is not None:
+                wakeup.clear()
             async with AsyncSessionLocal() as db:
                 work = await session_reply_work_item_crud.resolve_merged_target(db, target_work_id)
                 if work is None:
@@ -361,4 +453,13 @@ class SessionReplyResult:
                         "request_ids": get_work_request_ids(work),
                     }
                     return
-            await asyncio.sleep(WORK_RESULT_POLL_INTERVAL_SECONDS)
+            if wakeup is None:
+                await asyncio.sleep(WORK_RESULT_POLL_INTERVAL_SECONDS)
+                continue
+            try:
+                await asyncio.wait_for(
+                    wakeup.wait(),
+                    timeout=NOTIFICATION_RECONCILE_INTERVAL_SECONDS,
+                )
+            except TimeoutError:
+                continue

@@ -1,7 +1,9 @@
 # Monolight 开发规范 (v1.1)
 
 ## 一、 项目概况
-Monolight 是一个基于 **FastAPI** 与 **SQLAlchemy** 的轻量级 AI 转发框架。本项目遵循严格的异步编程范式，所有 IO 操作必须使用 `await` 关键字。
+MonoLight 是一个能执行命令、编辑文件和自动运行任务的自托管 AI 助手。
+
+后端基于 **FastAPI** 与 **SQLAlchemy**，前端使用 **Vue**。本项目遵循严格的异步编程范式，所有 IO 操作必须使用 `await` 关键字。
 
 ## 二、 命名规范
 - **类名**：使用大驼峰命名法（PascalCase），例如 `ChatDispatcher`、`AsyncSessionLocal`。

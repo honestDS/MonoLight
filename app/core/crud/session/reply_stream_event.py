@@ -1,12 +1,13 @@
 from typing import Any
 
-from sqlalchemy import and_, case, exists, func
+from sqlalchemy import and_, case, exists, func, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.core.constants import SESSION_REPLY_ACTIVITY_EVENTS, SESSION_REPLY_NON_OUTPUT_EVENTS
 from app.core.utils.reply_activity import build_reply_activity, resolve_reply_event_phase, resolve_reply_work_phase
+from app.core.utils.time import get_local_time
 from app.models.session import ChatSession
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
@@ -55,6 +56,31 @@ def context_summary_running_expression():
 
 
 class CRUDSessionReplyStreamEvent:
+    async def publish_batch(
+        self,
+        db: AsyncSession,
+        *,
+        work_id: int,
+        events: list[dict[str, Any]],
+        commit: bool = True,
+    ) -> None:
+        if not events:
+            return
+
+        created_at = get_local_time()
+        mappings = []
+        previous_sequence_no = 0
+        for item in events:
+            sequence_no = item["event_sequence_no"]
+            if not isinstance(sequence_no, int) or isinstance(sequence_no, bool) or sequence_no <= previous_sequence_no:
+                raise ValueError("session_reply_stream_event_batch_sequence_no_invalid")
+            mappings.append({"work_id": work_id, "sequence_no": sequence_no, "event": item, "created_at": created_at})
+            previous_sequence_no = sequence_no
+
+        await db.execute(insert(SessionReplyStreamEvent), mappings)
+        if commit:
+            await db.commit()
+
     async def publish(
         self,
         db: AsyncSession,

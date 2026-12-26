@@ -92,21 +92,11 @@ async def _expand_mysql_enums(session: AsyncSession) -> tuple[list[str] | None, 
 
     if work_enum is not None and "AGENT_WORK" not in work_enum[0]:
         expanded_work_values = [*work_enum[0], "AGENT_WORK"]
-        await session.execute(
-            text(
-                "ALTER TABLE session_reply_work_item MODIFY COLUMN work_type "
-                + _mysql_enum_definition(expanded_work_values, nullable=work_enum[1])
-            )
-        )
+        await session.execute(text("ALTER TABLE session_reply_work_item MODIFY COLUMN work_type " + _mysql_enum_definition(expanded_work_values, nullable=work_enum[1])))
 
     if source_enum is not None and "PARENT_WORK" not in source_enum[0]:
         expanded_source_values = [*source_enum[0], "PARENT_WORK"]
-        await session.execute(
-            text(
-                "ALTER TABLE session_reply_work_item MODIFY COLUMN source_type "
-                + _mysql_enum_definition(expanded_source_values, nullable=source_enum[1])
-            )
-        )
+        await session.execute(text("ALTER TABLE session_reply_work_item MODIFY COLUMN source_type " + _mysql_enum_definition(expanded_source_values, nullable=source_enum[1])))
 
     return original_work_values, work_enum[1] if work_enum is not None else False
 
@@ -122,12 +112,7 @@ async def _tighten_mysql_work_enum(
     final_values = [value for value in original_work_values if value not in _OLD_WORK_TYPES]
     if "AGENT_WORK" not in final_values:
         final_values.append("AGENT_WORK")
-    await session.execute(
-        text(
-            "ALTER TABLE session_reply_work_item MODIFY COLUMN work_type "
-            + _mysql_enum_definition(final_values, nullable=nullable)
-        )
-    )
+    await session.execute(text("ALTER TABLE session_reply_work_item MODIFY COLUMN work_type " + _mysql_enum_definition(final_values, nullable=nullable)))
 
 
 def _strip_checkpoint_history(
@@ -143,20 +128,12 @@ def _strip_checkpoint_history(
         return migrated
 
     trigger_index = next(
-        (
-            index
-            for index, item in enumerate(messages)
-            if isinstance(item, dict)
-            and item.get("id") == instruction_message_id
-            and _is_role(item, "user")
-        ),
+        (index for index, item in enumerate(messages) if isinstance(item, dict) and item.get("id") == instruction_message_id and _is_role(item, "user")),
         None,
     )
     if trigger_index is None:
         if active:
-            raise RuntimeError(
-                f"cannot isolate active scheduled work {work_id}: trigger message is missing from dispatcher checkpoint"
-            )
+            raise RuntimeError(f"cannot isolate active scheduled work {work_id}: trigger message is missing from dispatcher checkpoint")
         migrated["messages"] = []
         migrated["turn_messages"] = []
         return migrated
@@ -171,43 +148,51 @@ async def migrate(session: AsyncSession) -> None:
     last_id = 0
     while True:
         rows = (
-            await session.execute(
-                select(
-                    _WORK.c.id,
-                    _WORK.c.uid,
-                    _WORK.c.session_id,
-                    _WORK.c.profile_id,
-                    _WORK.c.source_type,
-                    _WORK.c.source_id,
-                    _WORK.c.status,
-                    _WORK.c.execution_state,
+            (
+                await session.execute(
+                    select(
+                        _WORK.c.id,
+                        _WORK.c.uid,
+                        _WORK.c.session_id,
+                        _WORK.c.profile_id,
+                        _WORK.c.source_type,
+                        _WORK.c.source_id,
+                        _WORK.c.status,
+                        _WORK.c.execution_state,
+                    )
+                    .where(
+                        _WORK.c.id > last_id,
+                        _WORK.c.work_type.in_(sorted(_OLD_WORK_TYPES)),
+                    )
+                    .order_by(_WORK.c.id.asc())
+                    .limit(_BATCH_SIZE)
                 )
-                .where(
-                    _WORK.c.id > last_id,
-                    _WORK.c.work_type.in_(sorted(_OLD_WORK_TYPES)),
-                )
-                .order_by(_WORK.c.id.asc())
-                .limit(_BATCH_SIZE)
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         if not rows:
             break
 
         trigger_ids = {_parse_positive_int(row["source_id"]) for row in rows}
         trigger_ids.discard(None)
         message_rows = (
-            await session.execute(
-                select(
-                    _MESSAGE_TABLE.c.id,
-                    _MESSAGE_TABLE.c.uid,
-                    _MESSAGE_TABLE.c.session_id,
-                    _MESSAGE_TABLE.c.profile_id,
-                    _MESSAGE_TABLE.c.role,
-                    _MESSAGE_TABLE.c.type,
-                    _MESSAGE_TABLE.c.content,
-                ).where(_MESSAGE_TABLE.c.id.in_(sorted(trigger_ids)))
+            (
+                await session.execute(
+                    select(
+                        _MESSAGE_TABLE.c.id,
+                        _MESSAGE_TABLE.c.uid,
+                        _MESSAGE_TABLE.c.session_id,
+                        _MESSAGE_TABLE.c.profile_id,
+                        _MESSAGE_TABLE.c.role,
+                        _MESSAGE_TABLE.c.type,
+                        _MESSAGE_TABLE.c.content,
+                    ).where(_MESSAGE_TABLE.c.id.in_(sorted(trigger_ids)))
+                )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         messages_by_id = {row["id"]: row for row in message_rows}
 
         for row in rows:

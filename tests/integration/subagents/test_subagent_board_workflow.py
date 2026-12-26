@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import aclosing
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -242,6 +243,7 @@ async def test_websocket_subagent_resume_does_not_replay_delivered_parent_stream
 
     class _Socket:
         def __init__(self) -> None:
+            self.app = SimpleNamespace(state=SimpleNamespace())
             self.sent: list[dict] = []
             self.resume_completes: asyncio.Queue[dict] = asyncio.Queue()
 

@@ -201,25 +201,12 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
                 or fragment.model_id != stage.model_id
                 or fragment.status != ContextSummaryFragmentStatus.COMPLETED
                 or fragment.message_start_id > fragment.message_end_id
-                or (
-                    previous_message_end_id is not None
-                    and fragment.message_start_id < previous_message_end_id
-                    and (
-                        fragment.message_start_id != previous_message_start_id
-                        or fragment.message_end_id != previous_message_end_id
-                    )
-                )
-                or (
-                    is_task_snapshot
-                    and fragment.message_start_id > (previous_message_end_id or 0) + 1
-                )
+                or (previous_message_end_id is not None and fragment.message_start_id < previous_message_end_id and (fragment.message_start_id != previous_message_start_id or fragment.message_end_id != previous_message_end_id))
+                or (is_task_snapshot and fragment.message_start_id > (previous_message_end_id or 0) + 1)
             ):
                 await db.rollback()
                 return False
-            if fragment_count == 0 and (
-                fragment.message_start_id <= (stage.expected_summary_message_id or 0)
-                or (is_task_snapshot and fragment.message_start_id != 1)
-            ):
+            if fragment_count == 0 and (fragment.message_start_id <= (stage.expected_summary_message_id or 0) or (is_task_snapshot and fragment.message_start_id != 1)):
                 await db.rollback()
                 return False
             previous_message_start_id = fragment.message_start_id

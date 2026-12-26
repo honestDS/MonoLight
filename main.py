@@ -23,9 +23,11 @@ from app.api.v1.users import router as user_router
 from app.core.event_loop import get_uvicorn_loop
 from app.core.log import LogManager, get_logger
 from app.core.log.broadcaster import log_broadcaster
+from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.runtime import create_notification_runtime
 from app.core.paths import DASHBOARD_STATIC_DIR, DATA_DIR, DEFAULT_LOG_FILE_PATH, TEMP_DIR
 from app.core.session.notifier import session_notifier
+from app.core.session_reply_queue.stream_hub import SessionReplyStreamHub
 from app.core.utils.time import get_local_time
 from app.handler import register_handlers, register_middlewares
 from app.providers.database import AsyncSessionLocal, engine
@@ -39,27 +41,37 @@ async def lifespan(app: FastAPI):
         await init_database_schema(session)
 
     notifications = await create_notification_runtime("web", bind=engine.sync_engine)
-    async with notifications:
-        await session_notifier.start()
+    inbox = notifications.subscribe_stream((NotificationTopic.SESSION_REPLY_STREAM, NotificationTopic.SESSION_REPLY))
+    hub = SessionReplyStreamHub(inbox)
+    try:
+        app.state.session_reply_stream_hub = hub
+        async with notifications:
+            hub.start()
+            await session_notifier.start()
 
-        # 记录启动时的信息，确保此时异步环境已就绪，日志能够入库
-        now_aware = get_local_time()
-        log_file_path = os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH))
-        LogManager.setup(
-            log_path=log_file_path,
-            level=os.getenv("LOG_LEVEL", "INFO"),
-        )
-        await log_broadcaster.start()
+            # 记录启动时的信息，确保此时异步环境已就绪，日志能够入库
+            now_aware = get_local_time()
+            log_file_path = os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH))
+            LogManager.setup(
+                log_path=log_file_path,
+                level=os.getenv("LOG_LEVEL", "INFO"),
+            )
+            await log_broadcaster.start()
 
-        get_logger("app.core.log").info(f"Log system initialized. Path: {log_file_path} | Time: {now_aware.isoformat()}")
+            get_logger("app.core.log").info(f"Log system initialized. Path: {log_file_path} | Time: {now_aware.isoformat()}")
 
-        try:
-            yield
-        finally:
             try:
-                await log_broadcaster.stop()
+                yield
             finally:
-                await session_notifier.stop()
+                try:
+                    await log_broadcaster.stop()
+                finally:
+                    await session_notifier.stop()
+    finally:
+        try:
+            await hub.stop()
+        finally:
+            app.state.session_reply_stream_hub = None
 
 
 def register_routers(app: FastAPI) -> None:

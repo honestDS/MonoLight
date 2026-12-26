@@ -1,6 +1,7 @@
 import asyncio
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import ExitStack
 
 from app.core.constants import (
@@ -70,7 +71,7 @@ def _resource_id(notification: Notification, resource_type: str) -> int | None:
 
 
 class SessionReplyConsumer:
-    def __init__(self) -> None:
+    def __init__(self, *, stream_publisher: Callable[[Notification], bool] | None = None) -> None:
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._running: dict[int, tuple[asyncio.Task, str]] = {}
@@ -79,6 +80,7 @@ class SessionReplyConsumer:
         self._next_cleanup_at = 0.0
         self._notification_cleanup_after_id = 0
         self._inbox = NotificationInbox()
+        self._stream_publisher = stream_publisher
 
     def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task:
         if self._task and not self._task.done():
@@ -355,7 +357,10 @@ class SessionReplyConsumer:
                         work_id=work_id,
                     )
                 )
-                await execute_session_reply_work(work_id, worker_id)
+                execution_kwargs = {}
+                if self._stream_publisher is not None:
+                    execution_kwargs["stream_publisher"] = self._stream_publisher
+                await execute_session_reply_work(work_id, worker_id, **execution_kwargs)
             except asyncio.CancelledError:
                 await mark_work_audit_execution_unknown(
                     work_id,

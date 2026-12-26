@@ -27,6 +27,7 @@ import * as contextSummaryTracker from '../src/composables/chat/contextSummaryTr
 import * as historyMergeTracker from '../src/composables/chat/historyMergeTracker.js'
 import * as historyIncrementalSync from '../src/composables/chat/historyIncrementalSync.js'
 import * as streamResume from '../src/composables/chat/streamResume.js'
+import { createStreamFragmentTracker } from '../src/composables/chat/streamFragments.js'
 import * as sessionActivity from '../src/composables/chat/sessionActivity.js'
 import * as workLifecycleTracker from '../src/composables/chat/workLifecycleTracker.js'
 import * as sessionAgentSettings from '../src/composables/chat/sessionAgentSettings.js'
@@ -666,6 +667,7 @@ export const createHarness = async (t, options = {}) => {
       processStreamToolStart: terminalHistory.processStreamToolStart,
       applyResumedTurnEnd: streamResume.applyResumedTurnEnd,
       applyResponseRetraction: streamResume.applyResponseRetraction,
+      createStreamFragmentTracker,
       ...toolOutputVisibility,
       ...toolResultState
     },
