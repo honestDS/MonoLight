@@ -202,6 +202,22 @@ async def send_session_completion_once(uid: str, session_id: str, source: str, *
 
     try:
         async with asyncio.timeout(MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS):
+            session = await session_crud.get_by_session_id(db, session_id)
+            if session is None:
+                return
+            if (
+                session.message_platform_id is not None
+                and session.message_platform_user_id
+                and await session_crud.has_active_interactive_work_for_platform_user(
+                    db,
+                    uid=uid,
+                    source=source,
+                    message_platform_id=session.message_platform_id,
+                    message_platform_user_id=session.message_platform_user_id,
+                )
+            ):
+                return
+
             lock = await get_session_activity_delivery_lock(uid, session_id)
             await lock.acquire()
 

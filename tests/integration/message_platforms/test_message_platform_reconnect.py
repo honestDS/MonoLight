@@ -244,7 +244,7 @@ async def test_weixin_openclaw_polling_preserves_concurrent_platform_changes(
         monkeypatch.setattr(
             weixin_module,
             "asyncio",
-            SimpleNamespace(CancelledError=asyncio.CancelledError, sleep=controlled_sleep),
+            SimpleNamespace(CancelledError=asyncio.CancelledError, Lock=asyncio.Lock, sleep=controlled_sleep),
         )
 
         async def change_platform():
@@ -393,7 +393,7 @@ async def test_weixin_openclaw_polling_stops_after_platform_change_during_retry_
         monkeypatch.setattr(
             weixin_module,
             "asyncio",
-            SimpleNamespace(CancelledError=asyncio.CancelledError, sleep=controlled_sleep),
+            SimpleNamespace(CancelledError=asyncio.CancelledError, Lock=asyncio.Lock, sleep=controlled_sleep),
         )
 
         async def request_json(adapter, method, endpoint, *, payload=None, **kwargs):

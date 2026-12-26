@@ -559,9 +559,8 @@ async def test_send_session_event_sends_typing_protocol_for_reply_activity_phase
     message_platform_user_id,
     expected_user_id,
 ):
-    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter = WeixinOpenClawAdapter(WeixinOpenClawConfig(channel_version="1.2.3"))
     adapter.context_tokens = {"weixin-user": "context-token"}
-    adapter.config = SimpleNamespace(channel_version="1.2.3")
     request_calls = []
 
     async def _request_json(method, path, **kwargs):
@@ -572,12 +571,15 @@ async def test_send_session_event_sends_typing_protocol_for_reply_activity_phase
 
     monkeypatch.setattr(adapter, "request_json", _request_json)
 
-    sent = await adapter.send_session_event(
-        uid="owner",
-        session_id=session_id,
-        event={"type": "reply_activity", "phase": phase},
-        message_platform_user_id=message_platform_user_id,
-    )
+    try:
+        sent = await adapter.send_session_event(
+            uid="owner",
+            session_id=session_id,
+            event={"type": "reply_activity", "phase": phase},
+            message_platform_user_id=message_platform_user_id,
+        )
+    finally:
+        await adapter.close()
 
     assert sent is True
     assert len(request_calls) == 2
@@ -714,9 +716,8 @@ async def test_send_session_event_consumes_empty_error_reply_without_typing(monk
     ["ilink/bot/getconfig", "ilink/bot/sendtyping"],
 )
 async def test_send_session_event_propagates_thinking_typing_request_failure(monkeypatch, failed_path):
-    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter = WeixinOpenClawAdapter(WeixinOpenClawConfig(channel_version="1"))
     adapter.context_tokens = {"weixin-user": "context-token"}
-    adapter.config = SimpleNamespace(channel_version="1")
     request_calls = []
 
     async def _request_json(method, path, **kwargs):
@@ -727,12 +728,15 @@ async def test_send_session_event_propagates_thinking_typing_request_failure(mon
 
     monkeypatch.setattr(adapter, "request_json", _request_json)
 
-    with pytest.raises(RuntimeError, match="typing request failed"):
-        await adapter.send_session_event(
-            "owner",
-            "weixin-openclaw:weixin-user",
-            {"type": "reply_activity", "phase": "thinking"},
-        )
+    try:
+        with pytest.raises(RuntimeError, match="typing request failed"):
+            await adapter.send_session_event(
+                "owner",
+                "weixin-openclaw:weixin-user",
+                {"type": "reply_activity", "phase": "thinking"},
+            )
+    finally:
+        await adapter.close()
 
     assert failed_path in [path for _method, path, _kwargs in request_calls]
 

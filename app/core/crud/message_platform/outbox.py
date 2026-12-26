@@ -169,6 +169,25 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
             return None
         return await self.get(db, item_id)
 
+    async def fail_abandoned_auxiliary_deliveries(self, db: AsyncSession, *, worker_id: str) -> int:
+        result = await db.execute(
+            update(MessagePlatformOutbox)
+            .where(
+                MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                MessagePlatformOutbox.status == MessagePlatformOutboxStatus.PROCESSING,
+                MessagePlatformOutbox.locked_by != worker_id,
+            )
+            .values(
+                status=MessagePlatformOutboxStatus.FAILED,
+                locked_by=None,
+                lock_until=None,
+                last_error="Auxiliary delivery interrupted by worker restart",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        return result.rowcount or 0
+
     async def mark_sent(self, db: AsyncSession, *, item_id: int, worker_id: str, event: dict[str, Any] | None = None) -> bool:
         now = get_local_time()
         values: dict[str, Any] = {

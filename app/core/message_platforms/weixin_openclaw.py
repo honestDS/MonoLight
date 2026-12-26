@@ -14,6 +14,7 @@ from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.base import MessagePlatformHandler
 from app.core.message_platforms.inbound_collector import InboundMessageCollector
+from app.core.utils.reply_activity import ReplyPhase
 from app.models.message_platform import MessagePlatform, MessagePlatformStatus, MessagePlatformType
 from app.providers.database import AsyncSessionLocal
 
@@ -23,6 +24,11 @@ logger = get_logger(__name__)
 class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
     platform_type = MessagePlatformType.WEIXIN_OPENCLAW
     sources = frozenset({"weixin-openclaw"})
+
+    def __init__(self) -> None:
+        self._activity_adapters: dict[int, tuple[tuple, WeixinOpenClawAdapter]] = {}
+        self._activity_sessions: dict[tuple[str, str], tuple[int, str]] = {}
+        self._activity_lock = asyncio.Lock()
 
     async def run(self, platform_id: int) -> None:
         adapter: WeixinOpenClawAdapter | None = None
@@ -116,6 +122,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                     await self._mark_error(platform_id, str(exc) or type(exc).__name__, adapter_signature=adapter_signature)
                     await asyncio.sleep(MESSAGE_PLATFORM_RECONNECT_INTERVAL_SECONDS)
         finally:
+            await self._close_platform_activity(platform_id)
             if collector is not None:
                 await collector.close()
             if adapter is not None:
@@ -214,6 +221,19 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             config["max_inbound_media_size_mb"],
         )
 
+    async def _close_platform_activity(self, platform_id: int) -> None:
+        async with self._activity_lock:
+            await self._close_platform_activity_locked(platform_id)
+
+    async def _close_platform_activity_locked(self, platform_id: int) -> None:
+        for scope, activity in tuple(self._activity_sessions.items()):
+            if activity[0] == platform_id:
+                self._activity_sessions.pop(scope, None)
+        activity_entry = self._activity_adapters.pop(platform_id, None)
+        if activity_entry is None:
+            return
+        await activity_entry[1].close()
+
     async def _mark_error(self, platform_id: int, error: str, *, adapter_signature: tuple | None = None) -> None:
         async with AsyncSessionLocal() as db:
             platform = await message_platform_crud.get_for_update(db, platform_id=platform_id)
@@ -238,7 +258,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                 return False
 
     @asynccontextmanager
-    async def _build_session_adapter(self, uid: str, session_id: str, source: str):
+    async def _build_session_adapter(self, uid: str, session_id: str, source: str, *, retain_for_activity: bool = False):
         async with AsyncSessionLocal() as db:
             platform = await message_platform_crud.get_platform_for_session(db, uid=uid, session_id=session_id, source=source)
             if platform is None or platform.status != MessagePlatformStatus.CONNECTED or not self.is_pollable(platform):
@@ -255,12 +275,36 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                 yield None
                 return
             assert platform is not None
-            adapter = self._build_adapter(platform)
-            self._restore_context_tokens(adapter, platform)
+            assert platform.id is not None
+            platform_id = platform.id
+            adapter: WeixinOpenClawAdapter | None = None
+            if retain_for_activity:
+                adapter = await self._get_activity_adapter(platform)
+            if not retain_for_activity:
+                adapter = self._build_adapter(platform)
+                self._restore_context_tokens(adapter, platform)
+            assert adapter is not None
         try:
-            yield adapter, user_id
+            yield adapter, user_id, platform_id
         finally:
-            await adapter.close()
+            if not retain_for_activity:
+                await adapter.close()
+
+    async def _get_activity_adapter(self, platform: MessagePlatform) -> WeixinOpenClawAdapter:
+        assert platform.id is not None
+        platform_id = platform.id
+        signature = self._adapter_signature(platform)
+        activity_entry = self._activity_adapters.get(platform_id)
+        if activity_entry is not None and activity_entry[0] == signature:
+            adapter = activity_entry[1]
+            self._restore_context_tokens(adapter, platform)
+            return adapter
+        if activity_entry is not None:
+            await self._close_platform_activity_locked(platform_id)
+        adapter = self._build_adapter(platform)
+        self._activity_adapters[platform_id] = (signature, adapter)
+        self._restore_context_tokens(adapter, platform)
+        return adapter
 
     @staticmethod
     def _restore_context_tokens(adapter: WeixinOpenClawAdapter, platform: MessagePlatform) -> None:
@@ -293,14 +337,80 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             context_tokens[message.user_id] = message.context_token
             await message_platform_crud.update_runtime_state(db, platform=platform, state={"context_tokens": context_tokens})
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
-        if source not in self.sources:
-            return False
+    async def _send_temporary_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
         async with self._build_session_adapter(uid, session_id, source) as session_adapter:
             if session_adapter is None:
                 return False
-            adapter, user_id = session_adapter
+            adapter, user_id, _ = session_adapter
             return await adapter.send_session_event(uid, session_id, event, message_platform_user_id=user_id)
 
+    async def _send_activity_thinking(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        async with self._build_session_adapter(uid, session_id, source, retain_for_activity=True) as session_adapter:
+            if session_adapter is None:
+                return False
+            adapter, user_id, platform_id = session_adapter
+            self._activity_sessions[(uid, session_id)] = (platform_id, user_id)
+            return await adapter.send_session_event(uid, session_id, event, message_platform_user_id=user_id)
 
-weixin_openclaw_platform_handler = WeixinOpenClawPlatformHandler()
+    async def _send_activity_completed(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        activity_session = self._activity_sessions.get((uid, session_id))
+        if activity_session is None:
+            return await self._send_temporary_event(uid, session_id, source, event)
+        platform_id, user_id = activity_session
+        activity_entry = self._activity_adapters.get(platform_id)
+        for scope, activity in tuple(self._activity_sessions.items()):
+            if activity == activity_session:
+                self._activity_sessions.pop(scope, None)
+        if activity_entry is None:
+            return False
+        adapter = activity_entry[1]
+        return await adapter.send_session_event(uid, session_id, event, message_platform_user_id=user_id)
+
+    async def _send_activity_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        reply_phase: str,
+    ) -> bool:
+        async with self._activity_lock:
+            if reply_phase == ReplyPhase.THINKING.value:
+                return await self._send_activity_thinking(uid, session_id, source, event)
+            return await self._send_activity_completed(uid, session_id, source, event)
+
+    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        if source not in self.sources:
+            return False
+        reply_phase = event.get("phase")
+        if event.get("type") == "reply_activity" and reply_phase in (ReplyPhase.THINKING.value, ReplyPhase.COMPLETED.value):
+            return await self._send_activity_event(uid, session_id, source, event, reply_phase)
+        return await self._send_temporary_event(uid, session_id, source, event)
+
+    async def close_session(self, uid: str, session_id: str) -> None:
+        """释放指定会话关联的资源，不发送消息。"""
+        async with self._activity_lock:
+            activity_session = self._activity_sessions.pop((uid, session_id), None)
+            if activity_session is None:
+                return
+            platform_id, user_id = activity_session
+            if any(activity == activity_session for activity in self._activity_sessions.values()):
+                return
+            activity_entry = self._activity_adapters.get(platform_id)
+            if activity_entry is None:
+                return
+            adapter = activity_entry[1]
+            await adapter.cancel_typing(user_id)
+            if any(activity[0] == platform_id for activity in self._activity_sessions.values()):
+                return
+            self._activity_adapters.pop(platform_id, None)
+            await adapter.close()
+
+    async def close(self) -> None:
+        """关闭处理器持有的全部资源。"""
+        async with self._activity_lock:
+            activity_adapters = tuple(activity_entry[1] for activity_entry in self._activity_adapters.values())
+            self._activity_adapters.clear()
+            self._activity_sessions.clear()
+            for adapter in activity_adapters:
+                await adapter.close()

@@ -60,6 +60,14 @@ class MessagePlatformHandler(ABC):
     def _resolve_use_stream_dispatch(platform: MessagePlatform | None) -> bool:
         return bool(platform.use_stream_dispatch) if platform is not None else False
 
+    async def close_session(self, uid: str, session_id: str) -> None:
+        """释放指定会话关联的资源，不发送消息。"""
+        return None
+
+    async def close(self) -> None:
+        """关闭处理器持有的全部资源。"""
+        return None
+
     @abstractmethod
     def is_pollable(self, platform: MessagePlatform | None) -> bool:
         raise NotImplementedError

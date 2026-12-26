@@ -21,7 +21,7 @@ from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.base import MessagePlatformHandler, UnsupportedMessagePlatformEvent
 from app.core.message_platforms.notifier import get_session_activity_delivery_lock
-from app.core.message_platforms.weixin_openclaw import weixin_openclaw_platform_handler
+from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.core.notifications.inbox import NotificationInbox
 from app.core.notifications.protocol import NotificationTopic
 from app.core.utils.reply_activity import ReplyPhase
@@ -40,9 +40,10 @@ OUTBOX_DELIVERY_TIMEOUT_SECONDS = 300
 
 class MessagePlatformPollingManager:
     def __init__(self, handlers: tuple[MessagePlatformHandler, ...] | None = None) -> None:
-        registered_handlers = handlers if handlers is not None else (weixin_openclaw_platform_handler,)
+        registered_handlers = handlers if handlers is not None else (WeixinOpenClawPlatformHandler(),)
         self._handlers = {handler.platform_type: handler for handler in registered_handlers}
         self._source_handlers = {source: handler for handler in registered_handlers for source in handler.sources}
+        self._activity_scopes: dict[tuple[str, str], str] = {}
         self._platform_tasks: dict[int, asyncio.Task] = {}
         self._platform_configs: dict[int, dict[str, Any]] = {}
         self._supervisor_task: asyncio.Task | None = None
@@ -113,6 +114,8 @@ class MessagePlatformPollingManager:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(handler.close() for handler in self._handlers.values()), return_exceptions=True)
+        self._activity_scopes.clear()
 
     async def reload(
         self,
@@ -173,6 +176,7 @@ class MessagePlatformPollingManager:
             platform_configs[platform.id] = platform_config
 
         tasks_to_wait: list[asyncio.Task] = []
+        platform_task_created = False
         for platform_id, task in list(self._platform_tasks.items()):
             if platform_ids is not None and platform_id not in platform_ids:
                 continue
@@ -193,6 +197,9 @@ class MessagePlatformPollingManager:
                 continue
             self._platform_configs[platform_id] = platform_configs[platform_id]
             self._platform_tasks[platform_id] = asyncio.create_task(self._run_platform(handler, platform_id))
+            platform_task_created = True
+        if platform_task_created:
+            self._outbox_inbox.wake()
 
     async def _run_platform(self, handler: MessagePlatformHandler, platform_id: int) -> None:
         try:
@@ -220,15 +227,20 @@ class MessagePlatformPollingManager:
                     self._primary_outbox_wakeup.set()
                     self._auxiliary_outbox_wakeup.set()
                 if should_reconcile:
-                    await self._enqueue_reply_activity_reconciliation()
+                    await self._enqueue_reply_activity_reconciliation(force_refresh=batch.full_scan)
                 reply_activity_scopes: dict[tuple[str, str], str] = {}
                 for notification in batch.notifications:
                     uid = notification.scope.uid
                     session_id = notification.scope.session_id
-                    if notification.topic != NotificationTopic.SESSION_REPLY or uid is None or session_id is None:
+                    if notification.topic != NotificationTopic.SESSION_REPLY or session_id is None:
                         continue
-                    scope = (uid, session_id)
-                    reply_activity_scopes[scope] = notification.notification_id
+                    if uid is not None:
+                        reply_activity_scopes[(uid, session_id)] = notification.notification_id
+                        continue
+                    for activity_uid, activity_session_id in self._activity_scopes:
+                        if activity_session_id != session_id:
+                            continue
+                        reply_activity_scopes[(activity_uid, activity_session_id)] = notification.notification_id
                 for (uid, session_id), notification_id in reply_activity_scopes.items():
                     event_id = f"reply_activity_refresh:{notification_id}"
                     event = {
@@ -254,27 +266,42 @@ class MessagePlatformPollingManager:
     async def _enqueue_active_reply_activity_refreshes(self) -> None:
         await self._enqueue_reply_activity_reconciliation()
 
-    async def _enqueue_reply_activity_reconciliation(self) -> None:
+    async def _enqueue_reply_activity_reconciliation(self, *, force_refresh: bool = False) -> None:
+        tracked_activity_scopes = dict(self._activity_scopes)
+        scopes_to_close: set[tuple[str, str]] = set()
         async with AsyncSessionLocal() as db:
+            if force_refresh:
+                await message_platform_outbox_crud.fail_abandoned_auxiliary_deliveries(db, worker_id=self._worker_id)
             active_scopes = await session_reply_work_item_crud.list_active_interactive_scopes(db)
+            active_scope_set = set(active_scopes)
             latest_events = await message_platform_outbox_crud.list_latest_sent_reply_activity(db)
             latest_sent_by_scope: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
             for uid, session_id, source, last_event in latest_events:
                 latest_sent_by_scope[(uid, session_id)] = (source, last_event)
 
             events_to_enqueue: list[tuple[str, str, dict[str, str]]] = []
-            for uid, session_id in active_scopes:
+            queued_scopes: set[tuple[str, str]] = set()
+            for uid, session_id in sorted(active_scope_set | set(tracked_activity_scopes)):
                 scope = (uid, session_id)
                 latest_sent = latest_sent_by_scope.get(scope)
-                if latest_sent is not None and isinstance(latest_sent[1], dict) and latest_sent[1].get("phase") == ReplyPhase.THINKING.value:
-                    continue
-
+                tracked_source = tracked_activity_scopes.get(scope)
                 session = await session_crud.get_by_session_id(db, session_id)
                 if session is None or session.uid != uid or self._source_handlers.get(session.source) is None:
+                    scopes_to_close.add(scope)
+                    continue
+                if tracked_source is not None and session.source != tracked_source:
+                    scopes_to_close.add(scope)
                     continue
                 if latest_sent is not None and session.source != latest_sent[0]:
                     continue
-                if await message_platform_outbox_crud.has_pending_reply_activity_refresh(db, uid=uid, session_id=session_id):
+                if latest_sent is not None and isinstance(latest_sent[1], dict) and latest_sent[1].get("phase") == ReplyPhase.THINKING.value and (scope not in active_scope_set or not force_refresh):
+                    continue
+                if await message_platform_outbox_crud.has_pending_reply_activity_refresh(
+                    db,
+                    uid=uid,
+                    session_id=session_id,
+                    include_processing=not force_refresh,
+                ):
                     continue
 
                 events_to_enqueue.append(
@@ -287,17 +314,26 @@ class MessagePlatformPollingManager:
                         },
                     )
                 )
+                queued_scopes.add(scope)
 
             for (uid, session_id), (source, last_event) in latest_sent_by_scope.items():
                 if not isinstance(last_event, dict) or last_event.get("phase") != ReplyPhase.THINKING.value:
+                    continue
+                if (uid, session_id) in queued_scopes:
                     continue
                 last_event_id = last_event.get("event_id")
                 if not isinstance(last_event_id, str) or not last_event_id:
                     continue
                 session = await session_crud.get_by_session_id(db, session_id)
                 if session is None or session.uid != uid or session.source != source or self._source_handlers.get(session.source) is None:
+                    scopes_to_close.add((uid, session_id))
                     continue
-                if await message_platform_outbox_crud.has_pending_reply_activity_refresh(db, uid=uid, session_id=session_id):
+                if await message_platform_outbox_crud.has_pending_reply_activity_refresh(
+                    db,
+                    uid=uid,
+                    session_id=session_id,
+                    include_processing=not force_refresh,
+                ):
                     continue
                 if await self._has_active_interactive_work(db, uid=uid, session=session):
                     continue
@@ -311,15 +347,20 @@ class MessagePlatformPollingManager:
                         },
                     )
                 )
+                queued_scopes.add((uid, session_id))
+        for uid, session_id in scopes_to_close:
+            await self._close_session_activity(uid, session_id)
         for uid, session_id, event in events_to_enqueue:
             await self._enqueue_auxiliary_event(uid, session_id, event)
 
     async def _enqueue_auxiliary_event(self, uid: str, session_id: str, event: dict[str, str]) -> None:
         async with AsyncSessionLocal() as db:
             session = await session_crud.get_by_session_id(db, session_id)
-            if session is None or session.uid != uid or self._source_handlers.get(session.source) is None:
-                return
-            source = session.source
+        if session is None or session.uid != uid or self._source_handlers.get(session.source) is None:
+            await self._close_session_activity(uid, session_id)
+            return
+        source = session.source
+        async with AsyncSessionLocal() as db:
             event_id = event["event_id"]
             dedupe_key = hashlib.sha256(f"{uid}:{session_id}:{event_id}".encode()).hexdigest()
             try:
@@ -448,6 +489,16 @@ class MessagePlatformPollingManager:
                 timeout=OUTBOX_DELIVERY_TIMEOUT_SECONDS,
             )
         except asyncio.CancelledError:
+            if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY:
+                async with AsyncSessionLocal() as db:
+                    await message_platform_outbox_crud.mark_retry_or_failed(
+                        db,
+                        item_id=item.id,
+                        worker_id=self._worker_id,
+                        attempt_count=item.attempt_count,
+                        error="Auxiliary delivery interrupted",
+                        delivery=item.delivery,
+                    )
             raise
         except Exception as exc:
             async with AsyncSessionLocal() as db:
@@ -545,6 +596,10 @@ class MessagePlatformPollingManager:
         handler = self._source_handlers.get(source)
         if handler is None:
             return False
+        if event.get("type") == "reply_activity" and event.get("phase") == ReplyPhase.THINKING.value:
+            self._activity_scopes[(uid, session_id)] = source
+        if event.get("type") == "reply_activity" and event.get("phase") == ReplyPhase.COMPLETED.value:
+            self._activity_scopes.pop((uid, session_id), None)
         display_event = event
         if event.get("type") == "proactive_reply_error":
             async with AsyncSessionLocal() as db:
@@ -555,6 +610,15 @@ class MessagePlatformPollingManager:
         except UnsupportedMessagePlatformEvent as exc:
             logger.bind(uid=uid, session_id=session_id, source=source, event_type=exc.event_type).debug("Unsupported message platform event ignored")
             return True
+
+    async def _close_session_activity(self, uid: str, session_id: str) -> None:
+        source = self._activity_scopes.pop((uid, session_id), None)
+        if source is None:
+            return
+        handler = self._source_handlers.get(source)
+        if handler is None:
+            return
+        await handler.close_session(uid, session_id)
 
     def get_handler(self, platform_type: MessagePlatformType) -> MessagePlatformHandler | None:
         return self._handlers.get(platform_type)

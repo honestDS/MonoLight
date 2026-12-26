@@ -57,6 +57,9 @@ from app.models.message_platform import MessagePlatformSessionSettings, MessageP
 
 logger = get_logger(__name__)
 
+_TYPING_REFRESH_INTERVAL_SECONDS = 10.0
+_TYPING_REFRESH_TIMEOUT_SECONDS = 3.0
+
 
 def _get_outbound_text_metrics(text: str) -> tuple[int, int]:
     return len(text), len(text.encode("utf-8"))
@@ -68,8 +71,17 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         self.client = WeixinOpenClawClient(config)
         self.sync_buf = config.sync_buf.strip()
         self.context_tokens: dict[str, str] = {}
+        self._typing_tasks: dict[str, asyncio.Task[None]] = {}
+        self._typing_locks: dict[str, asyncio.Lock] = {}
 
     async def close(self) -> None:
+        typing_tasks = tuple(self._typing_tasks.values())
+        for task in typing_tasks:
+            task.cancel()
+        if typing_tasks:
+            await asyncio.gather(*typing_tasks, return_exceptions=True)
+        self._typing_tasks.clear()
+        self._typing_locks.clear()
         await self.client.close()
 
     async def request_json(
@@ -141,6 +153,51 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             token_required=True,
         )
 
+    async def _cancel_typing_task(self, user_id: str) -> None:
+        task = self._typing_tasks.pop(user_id, None)
+        if task is None:
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def cancel_typing(self, user_id: str) -> None:
+        if not user_id:
+            return
+        lock = self._typing_locks.setdefault(user_id, asyncio.Lock())
+        async with lock:
+            await self._cancel_typing_task(user_id)
+
+    async def _renew_typing(self, user_id: str) -> None:
+        while True:
+            await asyncio.sleep(_TYPING_REFRESH_INTERVAL_SECONDS)
+            try:
+                async with asyncio.timeout(_TYPING_REFRESH_TIMEOUT_SECONDS):
+                    lock = self._typing_locks.setdefault(user_id, asyncio.Lock())
+                    async with lock:
+                        await self._send_typing(user_id, 1)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.bind(user_id=user_id).exception("Weixin OpenClaw typing renewal failed")
+
+    async def _send_typing_activity(self, user_id: str, status: int) -> None:
+        if not user_id or (status == 1 and not self.context_tokens.get(user_id, "")):
+            return
+        if status == 2:
+            await self._cancel_typing_task(user_id)
+            lock = self._typing_locks.setdefault(user_id, asyncio.Lock())
+            async with lock:
+                async with asyncio.timeout(_TYPING_REFRESH_TIMEOUT_SECONDS):
+                    await self._send_typing(user_id, 2)
+            return
+        lock = self._typing_locks.setdefault(user_id, asyncio.Lock())
+        async with lock:
+            task = self._typing_tasks.get(user_id)
+            if task is None or task.done():
+                self._typing_tasks[user_id] = asyncio.create_task(self._renew_typing(user_id))
+            async with asyncio.timeout(_TYPING_REFRESH_TIMEOUT_SECONDS):
+                await self._send_typing(user_id, 1)
+
     async def poll_qrcode_status(self, qrcode: str) -> dict[str, Any]:
         data = await self.request_json(
             "GET",
@@ -184,7 +241,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             ReplyPhase.THINKING.value,
             ReplyPhase.COMPLETED.value,
         }:
-            await self._send_typing(user_id, status)
+            await self._send_typing_activity(user_id, status)
             return True
         if event_type not in {"proactive_reply", "proactive_reply_error"}:
             logger.bind(uid=uid, session_id=session_id, event_type=event_type).debug(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_IGNORED"))

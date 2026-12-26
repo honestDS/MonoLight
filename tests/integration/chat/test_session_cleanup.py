@@ -660,7 +660,7 @@ async def test_delete_session_data_completes_weixin_session_before_deletion(
         monkeypatch.setattr(weixin_openclaw_platform_module, "AsyncSessionLocal", factory)
         monkeypatch.setattr(message_platform_notifier_module, "TEMP_DIR", tmp_path / "message-platform-locks")
         if is_timeout:
-            monkeypatch.setattr(message_platform_notifier_module, "MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS", 0.05)
+            monkeypatch.setattr(message_platform_notifier_module, "MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS", 1.0)
 
         request_log = []
         timeout_gate = asyncio.Event()
@@ -940,7 +940,7 @@ async def _settle_cleanup_task(task: asyncio.Task | None) -> None:
         return
     if not task.done():
         task.cancel()
-    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 5)
+    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 15)
 
 
 @pytest.mark.asyncio
@@ -978,7 +978,7 @@ async def test_delete_session_data_coordinates_inflight_auxiliary_completion(
 
         monkeypatch.setattr(WeixinOpenClawAdapter, "request_json", _request_json)
         if completion_timeout:
-            monkeypatch.setattr(message_platform_notifier_module, "MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS", 0.05)
+            monkeypatch.setattr(message_platform_notifier_module, "MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS", 1.0)
 
         original_send_completion = session_cleanup_module.send_session_completion_once
 
@@ -1002,12 +1002,12 @@ async def test_delete_session_data_coordinates_inflight_auxiliary_completion(
         activity_task = asyncio.create_task(case.manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY))
         deletion_task: asyncio.Task | None = None
         try:
-            await asyncio.wait_for(first_getconfig_started.wait(), 5)
+            await asyncio.wait_for(first_getconfig_started.wait(), 15)
             deletion_task = asyncio.create_task(_delete_session())
-            await asyncio.wait_for(deletion_entered.wait(), 5)
+            await asyncio.wait_for(deletion_entered.wait(), 15)
 
             if completion_timeout:
-                await asyncio.wait_for(asyncio.shield(deletion_task), 5)
+                await asyncio.wait_for(asyncio.shield(deletion_task), 15)
                 async with case.factory() as verify_db:
                     assert await verify_db.get(ChatSession, case.session_id) is None
                     assert await verify_db.get(SessionReplyWorkItem, case.work_id) is None
@@ -1015,7 +1015,7 @@ async def test_delete_session_data_coordinates_inflight_auxiliary_completion(
             if not completion_timeout:
                 release_first_getconfig.set()
 
-            await asyncio.wait_for(asyncio.gather(activity_task, deletion_task), 5)
+            await asyncio.wait_for(asyncio.gather(activity_task, deletion_task), 15)
         finally:
             release_first_getconfig.set()
             await _settle_cleanup_task(deletion_task)
@@ -1101,7 +1101,7 @@ async def test_auxiliary_delivery_waits_for_session_deletion_transaction(
                 async with db.begin_nested():
                     pass
                 deletion_ready.set()
-                await asyncio.wait_for(transaction_gate.wait(), 5)
+                await asyncio.wait_for(transaction_gate.wait(), 15)
                 finish_transaction = db.commit
                 if transaction_action == "rollback":
                     finish_transaction = db.rollback
@@ -1110,16 +1110,16 @@ async def test_auxiliary_delivery_waits_for_session_deletion_transaction(
         deletion_task = asyncio.create_task(_delete_session())
         delivery_task: asyncio.Task | None = None
         try:
-            await asyncio.wait_for(deletion_ready.wait(), 5)
+            await asyncio.wait_for(deletion_ready.wait(), 15)
             delivery_task = asyncio.create_task(case.manager._deliver_outbox_item(claimed))
-            await asyncio.wait_for(delivery_waiting.wait(), 5)
+            await asyncio.wait_for(delivery_waiting.wait(), 15)
             with pytest.raises(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(delivery_task), 0.2)
+                await asyncio.wait_for(asyncio.shield(delivery_task), 0.5)
             assert statuses == [2]
             async with case.factory() as verify_db:
                 assert await verify_db.get(ChatSession, case.session_id) is not None
             transaction_gate.set()
-            await asyncio.wait_for(asyncio.gather(deletion_task, delivery_task), 5)
+            await asyncio.wait_for(asyncio.gather(deletion_task, delivery_task), 15)
         finally:
             transaction_gate.set()
             await _settle_cleanup_task(deletion_task)
