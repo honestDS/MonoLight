@@ -627,6 +627,7 @@ class CRUDSubagent:
                         SessionReplyWorkStatus.WAITING_EXTERNAL_WORK,
                         SessionReplyWorkStatus.READY_FOR_LLM,
                         SessionReplyWorkStatus.SUCCEEDED,
+                        SessionReplyWorkStatus.FAILED,
                     )
                 ),
                 SessionReplyWorkItem.subagent_id.is_(None),
@@ -906,17 +907,21 @@ class CRUDSubagent:
                         SessionReplyWorkStatus.WAITING_EXTERNAL_WORK,
                         SessionReplyWorkStatus.READY_FOR_LLM,
                         SessionReplyWorkStatus.SUCCEEDED,
+                        SessionReplyWorkStatus.FAILED,
                     )
                 ),
                 or_(
                     SubagentWork.result.is_not(None),
-                    exists(
-                        select(1)
-                        .select_from(SubagentBoardPost)
-                        .where(
-                            SubagentBoardPost.child_work_id == SubagentWork.child_work_id,
-                            SubagentBoardPost.subagent_id == SubagentWork.subagent_id,
-                        )
+                    and_(
+                        SessionReplyWorkItem.status != SessionReplyWorkStatus.FAILED,
+                        exists(
+                            select(1)
+                            .select_from(SubagentBoardPost)
+                            .where(
+                                SubagentBoardPost.child_work_id == SubagentWork.child_work_id,
+                                SubagentBoardPost.subagent_id == SubagentWork.subagent_id,
+                            )
+                        ),
                     ),
                 ),
                 SubagentToolCall.parent_work_id > after_id,
