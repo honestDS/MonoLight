@@ -1,6 +1,6 @@
 <!--
 提交前请阅读仓库根目录 CONTRIBUTING_ZH.md。
-Read CONTRIBUTING_ZH.md in the repository root before submitting.
+Read CONTRIBUTING.md in the repository root before submitting.
 PR 仅向 `dev` 提交；`test` 和 `main` 由维护者按 `dev` → `test` → `main` 流程更新。
 Submit PRs only to `dev`; maintainers update `test` and `main` following the `dev` → `test` → `main` flow.
 PR 标题格式：`类型(业务域): 描述`，例如：`fix(ui): 修复配置页面显示问题`。
@@ -33,7 +33,7 @@ Provide verifiable evidence, including the verification environment, test comman
 ### Checklist / 检查清单
 
 - [ ] 已阅读并遵循 CONTRIBUTING_ZH.md 及适用的 DEVELOPMENT_GUIDE.md
-  / I have read and followed CONTRIBUTING_ZH.md and the applicable requirements of DEVELOPMENT_GUIDE.md.
+  / I have read and followed CONTRIBUTING.md and the applicable requirements of DEVELOPMENT_GUIDE.md.
 - [ ] 基于最新 dev 开发，且 PR 目标为 dev
   / The changes are based on the latest `dev`, and this PR targets `dev`.
 - [ ] 标题符合“类型(业务域): 描述”格式
