@@ -5,9 +5,8 @@ from sqlmodel import select
 
 from app.core.message_platforms import manager as manager_module
 from app.core.message_platforms import notifier as notifier_module
-from app.core.message_platforms.base import MessagePlatformHandler
+from app.core.message_platforms.base import MessagePlatformHandler, UnsupportedMessagePlatformEvent
 from app.core.message_platforms.manager import MessagePlatformPollingManager
-from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.models.message_platform import MessagePlatform, MessagePlatformCreate, MessagePlatformType
 from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
 from app.models.profile import Profile
@@ -46,7 +45,6 @@ async def test_message_platform_orm_saves_and_reads_stream_dispatch_setting(data
 class RecordingRetractionHandler(MessagePlatformHandler):
     platform_type = MessagePlatformType.WEIXIN_OPENCLAW
     sources = frozenset({"future-stream"})
-    supports_response_retraction = True
 
     def __init__(self) -> None:
         self.sent_events: list[tuple[str, str, str, dict[str, Any]]] = []
@@ -58,6 +56,28 @@ class RecordingRetractionHandler(MessagePlatformHandler):
         return None
 
     async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        self.sent_events.append((uid, session_id, source, event))
+        return True
+
+
+class UnsupportedRetractionHandler(MessagePlatformHandler):
+    platform_type = MessagePlatformType.WEIXIN_OPENCLAW
+    sources = frozenset({"weixin-openclaw"})
+
+    def __init__(self) -> None:
+        self.received_events: list[tuple[str, str, str, dict[str, Any]]] = []
+        self.sent_events: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    def is_pollable(self, platform: MessagePlatform | None) -> bool:
+        return False
+
+    async def run(self, platform_id: int) -> None:
+        return None
+
+    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        self.received_events.append((uid, session_id, source, event))
+        if event.get("type") == "response_retracted":
+            raise UnsupportedMessagePlatformEvent("response_retracted")
         self.sent_events.append((uid, session_id, source, event))
         return True
 
@@ -103,13 +123,9 @@ async def test_response_retraction_is_deduplicated_and_dispatched(database_facto
         assert len(items) == 1
         assert (items[0].uid, items[0].session_id, items[0].source, items[0].event) == ("uid", "session", source, expected_event)
 
-        async def _unexpected_send(*args, **kwargs):
-            pytest.fail("Unsupported retraction must not reach the platform handler")
-
-        weixin_handler = WeixinOpenClawPlatformHandler()
-        monkeypatch.setattr(weixin_handler, "send_session_event", _unexpected_send)
         recording_handler = RecordingRetractionHandler()
-        handler = weixin_handler
+        unsupported_handler = UnsupportedRetractionHandler()
+        handler = unsupported_handler
         expected_sent = []
         if source == "future-stream":
             handler = recording_handler
@@ -118,6 +134,9 @@ async def test_response_retraction_is_deduplicated_and_dispatched(database_facto
 
         assert await manager.process_outbox_batch() == 1
         assert recording_handler.sent_events == expected_sent
+        if source == "weixin-openclaw":
+            assert unsupported_handler.received_events == [("uid", "session", source, expected_event)]
+            assert unsupported_handler.sent_events == []
         async with factory() as db:
             saved = await db.get(MessagePlatformOutbox, items[0].id)
             assert saved.status == MessagePlatformOutboxStatus.SENT

@@ -50,7 +50,7 @@ async def run_message_platform_worker() -> None:
         bind=engine.sync_engine,
     )
     config_inbox = notifications.subscribe((NotificationTopic.MESSAGE_PLATFORM,))
-    outbox_inbox = notifications.subscribe((NotificationTopic.OUTBOX,))
+    outbox_inbox = notifications.subscribe((NotificationTopic.OUTBOX, NotificationTopic.SESSION_REPLY))
     scheduled_inbox = notifications.subscribe((NotificationTopic.SCHEDULED_TASK,))
 
     async with notifications:

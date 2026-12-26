@@ -46,7 +46,12 @@ async def run_general_worker() -> None:
         )
     )
     platform_inbox = notifications.subscribe((NotificationTopic.MESSAGE_PLATFORM,))
-    outbox_inbox = notifications.subscribe((NotificationTopic.OUTBOX,))
+    outbox_inbox = notifications.subscribe(
+        (
+            NotificationTopic.OUTBOX,
+            NotificationTopic.SESSION_REPLY,
+        )
+    )
     scheduled_inbox = notifications.subscribe((NotificationTopic.SCHEDULED_TASK,))
 
     async def _run_role(name, callback) -> None:

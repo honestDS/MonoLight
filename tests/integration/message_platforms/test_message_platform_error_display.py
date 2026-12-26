@@ -18,7 +18,7 @@ from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.models.message import Message, MessageRole
 from app.models.message_platform import MessagePlatform, MessagePlatformStatus, MessagePlatformType
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
 from app.models.profile import Profile
 from app.models.session import ChatSession
 from app.models.system_log import SystemLog
@@ -228,15 +228,19 @@ async def test_weixin_openclaw_outbound_error_is_truncated_before_enqueue(
 
         async with factory() as verification_db:
             outbox_items = (await verification_db.execute(select(MessagePlatformOutbox))).scalars().all()
-            assert len(outbox_items) == 1
-            assert outbox_items[0].status == MessagePlatformOutboxStatus.PENDING
-            assert outbox_items[0].event == {**original_event, "content": expected_text}
+            primary_items = [item for item in outbox_items if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            auxiliary_items = [item for item in outbox_items if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY]
+            assert len(primary_items) == 1
+            assert len(auxiliary_items) == 0
+            primary_outbox = primary_items[0]
+            assert primary_outbox.status == MessagePlatformOutboxStatus.PENDING
+            assert primary_outbox.event == {**original_event, "content": expected_text}
 
         expected_sent_text = expected_text
         if custom_message is not None:
             expected_sent_text = custom_message
         manager = MessagePlatformPollingManager((WeixinOpenClawPlatformHandler(),))
-        assert await manager.process_outbox_batch() == 1
+        assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.PRIMARY) == 1
         assert len(sent_payloads) == 1
         sent_message = sent_payloads[0]["msg"]
         assert sent_message["to_user_id"] == "external-user"
@@ -247,8 +251,11 @@ async def test_weixin_openclaw_outbound_error_is_truncated_before_enqueue(
 
         async with factory() as verification_db:
             outbox_items = (await verification_db.execute(select(MessagePlatformOutbox))).scalars().all()
-            assert len(outbox_items) == 1
-            outbox = outbox_items[0]
+            primary_items = [item for item in outbox_items if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            auxiliary_items = [item for item in outbox_items if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY]
+            assert len(primary_items) == 1
+            assert len(auxiliary_items) == 0
+            outbox = primary_items[0]
             assert outbox.status == MessagePlatformOutboxStatus.SENT
             assert outbox.attempt_count == 1
             assert outbox.event["content"] == expected_text

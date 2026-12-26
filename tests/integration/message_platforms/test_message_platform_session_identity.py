@@ -24,11 +24,12 @@ from app.core.exceptions import BaseBusinessException
 from app.core.i18n import t
 from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
+from app.core.utils.reply_activity import ReplyPhase
 from app.models.message import Message, MessageRole
 from app.models.message_platform import MessagePlatform, MessagePlatformStatus
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
 from app.models.session import ChatSession
-from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
+from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
 from app.models.user import User
 from tests.integration.message_platforms.test_message_platform_session_settings import (
     EXTERNAL_USER,
@@ -342,9 +343,9 @@ async def test_weixin_openclaw_same_platform_user_supports_opaque_multi_sessions
             assert [message.content for message in second_session_messages] == ["second", "follow-up"]
             assert replies == []
 
-        requests: list[tuple[str, dict[str, Any]]] = []
+        requests: list[tuple[str, str, dict[str, Any]]] = []
 
-        async def capture_request(
+        async def _capture_request(
             self: WeixinOpenClawAdapter,
             method: str,
             endpoint: str,
@@ -356,10 +357,12 @@ async def test_weixin_openclaw_same_platform_user_supports_opaque_multi_sessions
             headers: dict[str, str] | None = None,
         ) -> dict[str, Any]:
             assert payload is not None
-            requests.append((self.config.token, payload))
+            requests.append((endpoint, self.config.token, payload))
+            if endpoint == "ilink/bot/getconfig":
+                return {"typing_ticket": "typing-ticket"}
             return {}
 
-        monkeypatch.setattr(WeixinOpenClawAdapter, "request_json", capture_request)
+        monkeypatch.setattr(WeixinOpenClawAdapter, "request_json", _capture_request)
         await message_platform_notifier_module.send_session_event(
             UID,
             session_a_id,
@@ -380,16 +383,24 @@ async def test_weixin_openclaw_same_platform_user_supports_opaque_multi_sessions
         )
 
         polling_manager = MessagePlatformPollingManager((WeixinOpenClawPlatformHandler(),))
-        assert await polling_manager.process_outbox_batch() == 2
+        assert await polling_manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.PRIMARY) == 2
+        assert [endpoint for endpoint, _, _ in requests] == ["ilink/bot/sendmessage", "ilink/bot/sendmessage"]
+        assert await polling_manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 0
 
         async with factory() as db:
             outbox_items = (await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.uid == UID).order_by(MessagePlatformOutbox.session_id))).scalars().all()
+            primary_items = [item for item in outbox_items if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            auxiliary_items = [item for item in outbox_items if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY]
             assert len(outbox_items) == 2
+            assert len(primary_items) == 2
+            assert {item.status for item in primary_items} == {MessagePlatformOutboxStatus.SENT}
+            assert auxiliary_items == []
             assert {item.session_id for item in outbox_items} == {session_a_id, session_b_id}
-            assert {item.status for item in outbox_items} == {MessagePlatformOutboxStatus.SENT}
 
-        assert len(requests) == 2
-        requests_by_text = {payload["msg"]["item_list"][0]["text_item"]["text"]: (token, payload) for token, payload in requests}
+        sendmessage_requests = [(token, payload) for endpoint, token, payload in requests if endpoint == "ilink/bot/sendmessage"]
+        sendtyping_requests = [payload for endpoint, _, payload in requests if endpoint == "ilink/bot/sendtyping"]
+        assert len(sendmessage_requests) == 2
+        requests_by_text = {payload["msg"]["item_list"][0]["text_item"]["text"]: (token, payload) for token, payload in sendmessage_requests}
         assert set(requests_by_text) == {"reply-a", "reply-b"}
         for text in ("reply-a", "reply-b"):
             token, payload = requests_by_text[text]
@@ -397,6 +408,164 @@ async def test_weixin_openclaw_same_platform_user_supports_opaque_multi_sessions
             assert payload["msg"]["to_user_id"] == EXTERNAL_USER
             assert payload["msg"]["context_token"] == "second-context-token"
             assert [item["text_item"]["text"] for item in payload["msg"]["item_list"]] == [text]
+        assert sendtyping_requests == []
+
+
+@pytest.mark.asyncio
+async def test_weixin_openclaw_typing_refresh_stays_thinking_until_all_platform_user_sessions_finish(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_external_dependencies(monkeypatch)
+    async with database_factory(wal=True, foreign_keys=True) as factory:
+        data = await _seed_platform_data(
+            factory,
+            stream_llm_request=False,
+            session_settings=_session_settings(enable_markdown=False),
+        )
+        _patch_runtime_database(monkeypatch, factory)
+        monkeypatch.setattr(message_platform_manager_module, "AsyncSessionLocal", factory)
+        monkeypatch.setattr(weixin_openclaw_platform_module, "AsyncSessionLocal", factory)
+
+        adapter = object.__new__(WeixinOpenClawAdapter)
+        session_a_id = "opaque-typing-session-a"
+        session_b_id = "opaque-typing-session-b"
+        for session_id, text in ((session_a_id, "first"), (session_b_id, "second")):
+            async with factory() as db:
+                result = await adapter.chat(
+                    db,
+                    text,
+                    UID,
+                    session_id,
+                    message_platform_id=data["platform_id"],
+                    message_platform_user_id=EXTERNAL_USER,
+                )
+                assert result.text == ""
+
+        async with factory() as db:
+            sessions = (
+                (
+                    await db.execute(
+                        select(ChatSession)
+                        .where(
+                            ChatSession.uid == UID,
+                            ChatSession.message_platform_id == data["platform_id"],
+                            ChatSession.message_platform_user_id == EXTERNAL_USER,
+                        )
+                        .order_by(ChatSession.session_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert [session.session_id for session in sessions] == [session_a_id, session_b_id]
+            assert all(session.source == "weixin-openclaw" for session in sessions)
+            assert all(session.message_platform_id == data["platform_id"] for session in sessions)
+            assert all(session.message_platform_user_id == EXTERNAL_USER for session in sessions)
+
+            works = (
+                (
+                    await db.execute(
+                        select(SessionReplyWorkItem)
+                        .where(
+                            SessionReplyWorkItem.uid == UID,
+                            SessionReplyWorkItem.session_id.in_((session_a_id, session_b_id)),
+                        )
+                        .order_by(SessionReplyWorkItem.session_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert [work.session_id for work in works] == [session_a_id, session_b_id]
+            assert all(work.work_type == SessionReplyWorkType.FOREGROUND_REPLY for work in works)
+            assert all(work.status == SessionReplyWorkStatus.READY_FOR_LLM for work in works)
+
+        requests: list[tuple[str, str, dict[str, Any]]] = []
+
+        async def _capture_request(
+            self: WeixinOpenClawAdapter,
+            method: str,
+            endpoint: str,
+            *,
+            params: dict[str, Any] | None = None,
+            payload: dict[str, Any] | None = None,
+            token_required: bool = True,
+            timeout_ms: int | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> dict[str, Any]:
+            assert payload is not None
+            requests.append((endpoint, self.config.token, payload))
+            if endpoint == "ilink/bot/getconfig":
+                return {"typing_ticket": "typing-ticket"}
+            return {}
+
+        monkeypatch.setattr(WeixinOpenClawAdapter, "request_json", _capture_request)
+
+        handler = WeixinOpenClawPlatformHandler()
+        delivered_events: list[tuple[str, str, str, dict[str, Any]]] = []
+        original_send_session_event = handler.send_session_event
+
+        async def _capture_session_event(
+            uid: str,
+            session_id: str,
+            source: str,
+            event: dict[str, Any],
+        ) -> bool:
+            delivered_events.append((uid, session_id, source, dict(event)))
+            return await original_send_session_event(uid, session_id, source, event)
+
+        monkeypatch.setattr(handler, "send_session_event", _capture_session_event)
+        polling_manager = MessagePlatformPollingManager((handler,))
+
+        async with factory() as db:
+            first_work = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.session_id == session_a_id))).scalar_one()
+            first_work.status = SessionReplyWorkStatus.SUCCEEDED
+            await db.commit()
+
+        await polling_manager._enqueue_auxiliary_event(
+            UID,
+            session_a_id,
+            {"event_id": "idle-refresh-session-a", "type": "reply_activity_refresh"},
+        )
+        assert await polling_manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+        assert [(payload["status"], payload["ilink_user_id"]) for endpoint, _, payload in requests if endpoint == "ilink/bot/sendtyping"] == [(1, EXTERNAL_USER)]
+        assert [(uid, session_id, event["type"], event["phase"]) for uid, session_id, _, event in delivered_events] == [(UID, session_a_id, "reply_activity", ReplyPhase.THINKING.value)]
+
+        async with factory() as db:
+            second_work = (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.session_id == session_b_id))).scalar_one()
+            second_work.status = SessionReplyWorkStatus.SUCCEEDED
+            await db.commit()
+
+        await polling_manager._enqueue_reply_activity_reconciliation()
+        await polling_manager._enqueue_auxiliary_event(
+            UID,
+            session_b_id,
+            {"event_id": "idle-refresh-session-b", "type": "reply_activity_refresh"},
+        )
+        assert await polling_manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 2
+
+        assert [(uid, session_id, source, event["type"], event["phase"]) for uid, session_id, source, event in delivered_events] == [
+            (UID, session_a_id, "weixin-openclaw", "reply_activity", ReplyPhase.THINKING.value),
+            (UID, session_a_id, "weixin-openclaw", "reply_activity", ReplyPhase.COMPLETED.value),
+            (UID, session_b_id, "weixin-openclaw", "reply_activity", ReplyPhase.COMPLETED.value),
+        ]
+        sendtyping_requests = [(token, payload) for endpoint, token, payload in requests if endpoint == "ilink/bot/sendtyping"]
+        assert [(payload["status"], payload["ilink_user_id"]) for _, payload in sendtyping_requests] == [(1, EXTERNAL_USER), (2, EXTERNAL_USER), (2, EXTERNAL_USER)]
+        assert [token for token, _ in sendtyping_requests] == ["weixin-session-token"] * 3
+        assert [payload["typing_ticket"] for _, payload in sendtyping_requests] == ["typing-ticket"] * 3
+
+        async with factory() as db:
+            outbox_items = (await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.uid == UID).order_by(MessagePlatformOutbox.id))).scalars().all()
+            assert [item.session_id for item in outbox_items] == [session_a_id, session_a_id, session_b_id]
+            assert all(item.source == "weixin-openclaw" for item in outbox_items)
+            assert all(item.delivery == MessagePlatformOutboxDelivery.AUXILIARY for item in outbox_items)
+            assert all(item.status == MessagePlatformOutboxStatus.SENT for item in outbox_items)
+            assert [item.event["phase"] for item in outbox_items] == [
+                ReplyPhase.THINKING.value,
+                ReplyPhase.COMPLETED.value,
+                ReplyPhase.COMPLETED.value,
+            ]
 
 
 @pytest.mark.asyncio

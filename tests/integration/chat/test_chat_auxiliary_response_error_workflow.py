@@ -11,6 +11,7 @@ from app.core.i18n import t
 from app.core.session_reply_queue.consumer import SessionReplyConsumer
 from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
 from app.models.message import InternalMessage, MessageRole, MessageType
+from app.models.message_platform_outbox import MessagePlatformOutboxDelivery
 from app.models.provider_usage import ProviderUsageType
 from app.models.session import ChatSession
 from app.models.session_reply_work_item import SessionReplySourceType, SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
@@ -141,18 +142,26 @@ async def test_auxiliary_response_error_workflow(database_factory, monkeypatch, 
             assert delivered[0].event["content"] == error.content
             assert snapshot["outbox"] == []
         if source == "weixin-openclaw":
-            assert len(snapshot["outbox"]) == 1
-            event = snapshot["outbox"][0].event
+            primary_errors = [item for item in snapshot["outbox"] if item.delivery == MessagePlatformOutboxDelivery.PRIMARY and item.event.get("type") == "proactive_reply_error"]
+            assert len(primary_errors) == 1
+            event = primary_errors[0].event
             assert event["type"] == "proactive_reply_error"
             assert event["message_id"] == error.id
             assert event["content"] == error.content
             await _send_outbox(monkeypatch, factory, error.id, error.content)
 
+        outbox_before_repeat = snapshot["outbox"]
+        if source == "weixin-openclaw":
+            outbox_before_repeat = (await _snapshot(factory, work_id))["outbox"]
         await consumer._run_claimed(work_id, WORKER_ID, 1, 2, "zh")
         repeated = await _snapshot(factory, work_id)
         assert calls == [(MODEL_ID, 40960)] * request_count
         assert [item.id for item in repeated["messages"]] == [item.id for item in snapshot["messages"]]
-        assert [item.id for item in repeated["outbox"]] == [item.id for item in snapshot["outbox"]]
+        if source == "http":
+            assert [item.id for item in repeated["outbox"]] == [item.id for item in outbox_before_repeat]
+        if source == "weixin-openclaw":
+            assert [item.id for item in repeated["outbox"] if item.delivery == MessagePlatformOutboxDelivery.PRIMARY] == [item.id for item in outbox_before_repeat if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            assert [item.id for item in repeated["outbox"] if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY] == [item.id for item in outbox_before_repeat if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY]
         assert [item.id for item in repeated["notifications"]] == [item.id for item in snapshot["notifications"]]
         assert [item.provider_request_id for item in repeated["usage"]] == [item.provider_request_id for item in usage]
         assert repeated["session"].llm_request_metadata == main_metadata

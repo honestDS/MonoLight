@@ -507,7 +507,7 @@ async def test_error_display_settings_cover_http_websocket_storage_and_weixin(
 
         @asynccontextmanager
         async def build_session_adapter(uid: str, session_id: str, source: str):
-            yield adapter, "external-user"
+            yield adapter, "external-user", 1
 
         monkeypatch.setattr(handler, "_build_session_adapter", build_session_adapter)
         weixin_event = {

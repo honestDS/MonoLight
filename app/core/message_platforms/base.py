@@ -16,10 +16,15 @@ from app.models.message_platform import MessagePlatform, MessagePlatformType
 logger = get_logger(__name__)
 
 
+class UnsupportedMessagePlatformEvent(Exception):
+    def __init__(self, event_type: str) -> None:
+        self.event_type = event_type
+        super().__init__(event_type)
+
+
 class MessagePlatformHandler(ABC):
     platform_type: MessagePlatformType
     sources: frozenset[str]
-    supports_response_retraction: bool = False
 
     async def _dispatch_inbound_message(
         self,
@@ -54,6 +59,14 @@ class MessagePlatformHandler(ABC):
     @staticmethod
     def _resolve_use_stream_dispatch(platform: MessagePlatform | None) -> bool:
         return bool(platform.use_stream_dispatch) if platform is not None else False
+
+    async def close_session(self, uid: str, session_id: str) -> None:
+        """释放指定会话关联的资源，不发送消息。"""
+        return None
+
+    async def close(self) -> None:
+        """关闭处理器持有的全部资源。"""
+        return None
 
     @abstractmethod
     def is_pollable(self, platform: MessagePlatform | None) -> bool:

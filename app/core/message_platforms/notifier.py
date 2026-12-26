@@ -1,9 +1,17 @@
+import asyncio
 import hashlib
 import json
 from functools import lru_cache
 from typing import Any
 
-from app.core.constants import MSG_MESSAGE_PLATFORM_TOOL_USED
+from filelock import AsyncFileLock
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.constants import (
+    MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS,
+    MSG_MESSAGE_PLATFORM_TOOL_USED,
+)
 from app.core.crud.message_platform.outbox import message_platform_outbox_crud
 from app.core.crud.message_platform.platform import message_platform_crud
 from app.core.crud.session.session import session_crud
@@ -14,8 +22,11 @@ from app.core.message_platforms.outbound_text import (
     process_outbound_text_event,
 )
 from app.core.message_platforms.tool_output import combine_proactive_reply_tool_output
+from app.core.paths import TEMP_DIR
 from app.core.session.notifier import session_notifier
 from app.core.session.source import is_web_session_source
+from app.core.utils.reply_activity import ReplyPhase
+from app.models.message_platform_outbox import MessagePlatformOutboxDelivery
 from app.providers.database import AsyncSessionLocal
 
 logger = get_logger(__name__)
@@ -49,6 +60,12 @@ def _has_deliverable_reply_payload(event: dict[str, Any]) -> bool:
     elif content:
         return True
     return isinstance(event.get("files"), list) and bool(event["files"])
+
+
+def _get_session_event_delivery(event: dict[str, Any]) -> MessagePlatformOutboxDelivery:
+    if event.get("type") == "reply_activity":
+        return MessagePlatformOutboxDelivery.AUXILIARY
+    return MessagePlatformOutboxDelivery.PRIMARY
 
 
 async def _get_message_platform_language(uid: str, session_id: str, source: str) -> str:
@@ -96,32 +113,53 @@ def build_outbox_dedupe_key(uid: str, session_id: str, source: str, event: dict[
 
 
 async def _send_session_event_for_session(uid: str, session_id: str, event: dict[str, Any], session: Any) -> None:
-    source = session.source if session and session.source else "http"
+    source = "http"
+    if session is not None and session.source:
+        source = session.source
     is_web_source = is_web_session_source(source)
     normalized_event = normalize_outbox_event(event)
     stream_requested = normalized_event.pop("_stream_requested", False) is True
-    if not is_web_source and normalized_event.get("type") == "proactive_reply" and not _has_deliverable_reply_payload(normalized_event):
+    is_proactive_reply_event = normalized_event.get("type") in {"proactive_reply", "proactive_reply_error"}
+    if is_proactive_reply_event and not is_web_source and not _has_deliverable_reply_payload(normalized_event):
         return
-    if normalized_event.get("type") == "proactive_reply":
-        if not is_web_source:
-            if stream_requested:
-                normalized_event.pop("history", None)
-            elif session is not None and session.show_tool_calls and _has_proactive_reply_tool_history(normalized_event):
-                language = await _get_message_platform_language(uid, session_id, source)
-                normalized_event = combine_proactive_reply_tool_output(normalized_event, language=language)
+    if normalized_event.get("type") == "proactive_reply" and not is_web_source and stream_requested:
+        normalized_event.pop("history", None)
+    if normalized_event.get("type") == "proactive_reply" and not is_web_source and not stream_requested and session is not None and session.show_tool_calls and _has_proactive_reply_tool_history(normalized_event):
+        language = await _get_message_platform_language(uid, session_id, source)
+        normalized_event = combine_proactive_reply_tool_output(normalized_event, language=language)
     policy = get_outbound_text_policy_registry().get(source)
     if policy is not None and normalized_event.get("type") != "response_retracted":
         normalized_event = await process_outbound_text_event(uid, session_id, source, normalized_event, policy)
-    if not is_web_source and normalized_event.get("type") == "proactive_reply" and not _has_deliverable_reply_payload(normalized_event):
+    if is_proactive_reply_event and not is_web_source and not _has_deliverable_reply_payload(normalized_event):
         return
     dedupe_key = build_outbox_dedupe_key(uid, session_id, source, normalized_event)
+    delivery = _get_session_event_delivery(normalized_event)
+    try:
+        if is_web_source:
+            created = await session_notifier.notify(
+                uid,
+                session_id,
+                normalized_event,
+                dedupe_key=dedupe_key,
+            )
+        if not is_web_source:
+            async with AsyncSessionLocal() as db:
+                outbox_item, created = await message_platform_outbox_crud.enqueue(
+                    db,
+                    dedupe_key=dedupe_key,
+                    uid=uid,
+                    session_id=session_id,
+                    source=source,
+                    event=normalized_event,
+                    delivery=delivery,
+                )
+    except Exception:
+        if delivery != MessagePlatformOutboxDelivery.AUXILIARY:
+            raise
+        logger.bind(uid=uid, session_id=session_id, event_type=normalized_event.get("type"), session_source=source).exception("Auxiliary session event notification failed and was ignored")
+        return
+
     if is_web_source:
-        created = await session_notifier.notify(
-            uid,
-            session_id,
-            normalized_event,
-            dedupe_key=dedupe_key,
-        )
         logger.bind(
             uid=uid,
             session_id=session_id,
@@ -130,17 +168,6 @@ async def _send_session_event_for_session(uid: str, session_id: str, event: dict
             session_event_created=created,
         ).debug("WebSocket session event notified")
         return
-
-    async with AsyncSessionLocal() as db:
-        outbox_item, created = await message_platform_outbox_crud.enqueue(
-            db,
-            dedupe_key=dedupe_key,
-            uid=uid,
-            session_id=session_id,
-            source=source,
-            event=normalized_event,
-        )
-
     logger.bind(
         uid=uid,
         session_id=session_id,
@@ -155,6 +182,66 @@ async def send_session_event(uid: str, session_id: str, event: dict[str, Any]) -
     async with AsyncSessionLocal() as db:
         session = await session_crud.get_by_session_id(db, session_id)
     await _send_session_event_for_session(uid, session_id, event, session)
+
+
+async def get_session_activity_delivery_lock(uid: str, session_id: str) -> AsyncFileLock:
+    await asyncio.to_thread(TEMP_DIR.mkdir, parents=True, exist_ok=True)
+    payload = json.dumps([uid, session_id], ensure_ascii=False, separators=(",", ":"))
+    lock_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return AsyncFileLock(
+        TEMP_DIR / f"session_activity_{lock_hash}.lock",
+        run_in_executor=False,
+    )
+
+
+async def send_session_completion_once(uid: str, session_id: str, source: str, *, db: AsyncSession) -> None:
+    if is_web_session_source(source):
+        return
+
+    from app.core.message_platforms.manager import MessagePlatformPollingManager
+
+    try:
+        async with asyncio.timeout(MESSAGE_PLATFORM_COMPLETION_TIMEOUT_SECONDS):
+            session = await session_crud.get_by_session_id(db, session_id)
+            if session is None:
+                return
+            if (
+                session.message_platform_id is not None
+                and session.message_platform_user_id
+                and await session_crud.has_active_interactive_work_for_platform_user(
+                    db,
+                    uid=uid,
+                    source=source,
+                    message_platform_id=session.message_platform_id,
+                    message_platform_user_id=session.message_platform_user_id,
+                )
+            ):
+                return
+
+            lock = await get_session_activity_delivery_lock(uid, session_id)
+            await lock.acquire()
+
+            def _release_lock_after_transaction_end(session: Any, transaction: Any) -> None:
+                if transaction.parent is not None:
+                    return
+                loop = asyncio.get_running_loop()
+                loop.create_task(lock.release())
+                loop.call_soon(event.remove, session, "after_transaction_end", _release_lock_after_transaction_end)
+
+            event.listen(db.sync_session, "after_transaction_end", _release_lock_after_transaction_end)
+            await MessagePlatformPollingManager().send_session_event(
+                uid,
+                session_id,
+                source,
+                {
+                    "type": "reply_activity",
+                    "phase": ReplyPhase.COMPLETED.value,
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.bind(uid=uid, session_id=session_id, session_source=source).exception("Session completion notification failed and was ignored")
 
 
 async def send_session_stream_event(uid: str, session_id: str, event: dict[str, Any]) -> None:

@@ -29,7 +29,7 @@ from app.core.session_reply_queue.manager import SessionReplyQueueManager
 from app.models.channel import ModelChannel
 from app.models.message import Message, MessageRole, MessageType
 from app.models.message_platform import MessagePlatform, MessagePlatformStatus, MessagePlatformType
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
 from app.models.profile import Profile
 from app.models.provider_usage import ProviderUsageDetail, ProviderUsageType
 from app.models.session import ChatSession
@@ -335,15 +335,16 @@ async def _send_outbox(monkeypatch, factory, error_id: int, expected_text: str, 
     manager = MessagePlatformPollingManager((WeixinOpenClawPlatformHandler(),))
     async with factory() as db:
         pending = list((await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.session_id == SESSION_ID))).scalars().all())
-    errors = [item for item in pending if item.event.get("type") == "proactive_reply_error"]
-    retractions = [item for item in pending if item.event.get("type") == "response_retracted"]
+    primary = [item for item in pending if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+    auxiliary = [item for item in pending if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY]
+    primary_events = [item for item in primary if item.event.get("type") in {"proactive_reply_error", "response_retracted"}]
+    errors = [item for item in primary_events if item.event.get("type") == "proactive_reply_error"]
+    retractions = [item for item in primary_events if item.event.get("type") == "response_retracted"]
     assert len(errors) == 1
-    assert len(pending) == len(errors) + len(retractions)
+    assert len(primary) == len(primary_events) == len(errors) + len(retractions)
     assert allow_retraction or not retractions
-    if retractions:
-        assert await manager.process_outbox_batch(item_ids={item.id for item in retractions}) == len(retractions)
-        assert payloads == []
-    assert await manager.process_outbox_batch(item_ids={errors[0].id}) == 1
+    assert all(item.status == MessagePlatformOutboxStatus.PENDING and item.attempt_count == 0 for item in primary_events)
+    assert await manager.process_outbox_batch(item_ids={item.id for item in primary_events}) == len(primary_events)
     assert len(payloads) == 1
     message = payloads[0]["msg"]
     assert message["to_user_id"] == "external-user"
@@ -351,9 +352,25 @@ async def _send_outbox(monkeypatch, factory, error_id: int, expected_text: str, 
     assert message["item_list"] == [{"type": 1, "text_item": {"text": expected_text}}]
     async with factory() as db:
         items = list((await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.session_id == SESSION_ID))).scalars().all())
-    assert len(items) == len(pending)
-    assert all(item.status == MessagePlatformOutboxStatus.SENT and item.attempt_count == 1 for item in items)
-    assert next(item for item in items if item.id == errors[0].id).event["message_id"] == error_id
+    primary_after = [item for item in items if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+    auxiliary_after = [item for item in items if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY]
+    assert {item.id for item in primary_after} == {item.id for item in primary}
+    assert all(item.status == MessagePlatformOutboxStatus.SENT and item.attempt_count == 1 for item in primary_after)
+    assert {item.id: (item.event, item.status, item.attempt_count) for item in auxiliary_after} == {item.id: (item.event, item.status, item.attempt_count) for item in auxiliary}
+    assert next(item for item in primary_after if item.id == errors[0].id).event["message_id"] == error_id
+
+
+def _assert_repeated_outbox_ids(original: list[MessagePlatformOutbox], repeated: list[MessagePlatformOutbox]) -> None:
+    for delivery in (MessagePlatformOutboxDelivery.PRIMARY, MessagePlatformOutboxDelivery.AUXILIARY):
+        original_items = {}
+        for item in original:
+            if item.delivery == delivery:
+                original_items[item.id] = (item.event, item.status, item.attempt_count)
+        repeated_items = {}
+        for item in repeated:
+            if item.delivery == delivery:
+                repeated_items[item.id] = (item.event, item.status, item.attempt_count)
+        assert repeated_items == original_items
 
 
 def _assert_usage(snapshot, expected_requests: int) -> None:
@@ -455,9 +472,10 @@ async def test_unfinished_response_preserves_partial_and_delivers_error(database
             assert events.index(turn_ends[0]) < events.index(error_events[0])
         if source == "weixin-openclaw":
             refused_stream = stream and error_key == ERR_LLM_RESPONSE_REFUSED
-            outbox_errors = [item for item in snapshot["outbox"] if item.event.get("type") == "proactive_reply_error"]
-            retractions = [item for item in snapshot["outbox"] if item.event.get("type") == "response_retracted"]
-            assert len(snapshot["outbox"]) == 1 + int(refused_stream)
+            primary = [item for item in snapshot["outbox"] if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            outbox_errors = [item for item in primary if item.event.get("type") == "proactive_reply_error"]
+            retractions = [item for item in primary if item.event.get("type") == "response_retracted"]
+            assert len(primary) == len(outbox_errors) + len(retractions)
             assert len(outbox_errors) == 1
             assert len(retractions) == int(refused_stream)
             assert all(item.status == MessagePlatformOutboxStatus.PENDING for item in retractions)
@@ -468,11 +486,14 @@ async def test_unfinished_response_preserves_partial_and_delivers_error(database
             assert item.event["content"] == error.content
             await _send_outbox(monkeypatch, factory, error.id, error.content, allow_retraction=refused_stream)
 
+        outbox_before_retry = snapshot["outbox"]
+        if source == "weixin-openclaw":
+            outbox_before_retry = (await _snapshot(factory, work_id))["outbox"]
         await consumer._run_claimed(work_id, WORKER_ID, 1, 2, "zh")
         repeated = await _snapshot(factory, work_id)
         assert calls == [(MODEL_ID, 40960)]
         assert [row.id for row in repeated["messages"]] == [row.id for row in messages]
-        assert [row.id for row in repeated["outbox"]] == [row.id for row in snapshot["outbox"]]
+        _assert_repeated_outbox_ids(outbox_before_retry, repeated["outbox"])
         assert [row.id for row in repeated["notifications"]] == [row.id for row in snapshot["notifications"]]
         assert [row.id for row in repeated["events"]] == [row.id for row in snapshot["events"]]
         _assert_usage(repeated, 1)
@@ -508,11 +529,12 @@ async def test_unfinished_response_respects_error_display_settings(database_fact
             safe_content = "" if reason == "content_filter" else "Partial answer"
             assert any(item["content"] == safe_content and item["reasoning_content"] == "Partial reasoning" for item in history)
         if source == "weixin-openclaw":
-            outbox_errors = [item for item in snapshot["outbox"] if item.event.get("type") == "proactive_reply_error"]
-            retractions = [item for item in snapshot["outbox"] if item.event.get("type") == "response_retracted"]
+            primary = [item for item in snapshot["outbox"] if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            outbox_errors = [item for item in primary if item.event.get("type") == "proactive_reply_error"]
+            retractions = [item for item in primary if item.event.get("type") == "response_retracted"]
+            assert len(primary) == len(outbox_errors) + len(retractions)
             assert len(outbox_errors) == 1
             assert len(retractions) == int(stream and reason == "content_filter")
-            assert len(snapshot["outbox"]) == len(outbox_errors) + len(retractions)
             assert outbox_errors[0].event["content"] == error.content
             await _send_outbox(monkeypatch, factory, error.id, CUSTOM_ERROR, allow_retraction=stream and reason == "content_filter")
 
@@ -627,14 +649,24 @@ async def test_streamed_refusal_emits_retraction_signal(database_factory, monkey
         _assert_usage(snapshot, 1)
 
         if source == "weixin-openclaw":
-            assert len([item for item in snapshot["outbox"] if item.event.get("type") == "response_retracted"]) == 1
+            primary = [item for item in snapshot["outbox"] if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
+            outbox_errors = [item for item in primary if item.event.get("type") == "proactive_reply_error"]
+            retractions = [item for item in primary if item.event.get("type") == "response_retracted"]
+            assert len(primary) == len(outbox_errors) + len(retractions)
+            assert len(outbox_errors) == 1
+            assert len(retractions) == 1
             await _send_outbox(monkeypatch, factory, errors[0].id, errors[0].content, allow_retraction=True)
 
+        outbox_before_retry = snapshot["outbox"]
+        if source == "weixin-openclaw":
+            outbox_before_retry = (await _snapshot(factory, work_id))["outbox"]
         await consumer._run_claimed(work_id, WORKER_ID, 1, 2, "zh")
         repeated = await _snapshot(factory, work_id)
         assert calls == [(MODEL_ID, 40960)]
         assert [item.id for item in repeated["messages"]] == [item.id for item in snapshot["messages"]]
         assert [item.id for item in repeated["events"]] == [item.id for item in snapshot["events"]]
+        if source == "weixin-openclaw":
+            _assert_repeated_outbox_ids(outbox_before_retry, repeated["outbox"])
         _assert_usage(repeated, 1)
 
 

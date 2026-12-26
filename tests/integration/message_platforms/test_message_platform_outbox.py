@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -9,6 +10,7 @@ from sqlalchemy import update
 from sqlmodel import select
 
 import app.core.crud.channel.cursor as channel_cursor_module
+import app.core.crud.session.reply_work_item as reply_work_item_module
 import app.core.message_platforms.manager as manager_module
 from app.adapters.weixin_openclaw.constants import WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT
 from app.core.constants import (
@@ -16,6 +18,7 @@ from app.core.constants import (
     MSG_WEIXIN_OPENCLAW_OUTBOUND_TEXT_REFINEMENT_FAILED,
 )
 from app.core.crud.message_platform.outbox import OUTBOX_LEASE_SECONDS, calculate_retry_delay_seconds, message_platform_outbox_crud
+from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.system.setting import system_setting_crud
 from app.core.i18n import message_platform_t, t
 from app.core.i18n.context import reset_current_locale, set_current_locale
@@ -26,13 +29,16 @@ from app.core.message_platforms.manager import OUTBOX_DELIVERY_TIMEOUT_SECONDS, 
 from app.core.message_platforms.notifier import build_outbox_dedupe_key, normalize_outbox_event
 from app.core.message_platforms.outbound_text import OutboundTextPolicy, process_outbound_text_event
 from app.core.message_platforms.tool_output import combine_proactive_reply_tool_output
+from app.core.notifications.inbox import NotificationInbox
+from app.core.notifications.protocol import Notification, NotificationScope, NotificationTopic
 from app.core.utils.time import get_local_time
 from app.models.channel import ModelChannel
 from app.models.message import InternalMessage, Message, MessageRole, MessageType
 from app.models.message_platform import MessagePlatform, MessagePlatformType
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
 from app.models.profile import Profile, ProfileConfig
 from app.models.session import ChatSession
+from app.models.session_reply_work_item import SessionReplySourceType, SessionReplyWorkStatus, SessionReplyWorkType
 from app.models.system_setting import SystemRuntimeSettings
 from app.providers.database import AsyncSessionLocal
 from app.providers.database.client import CancellationSafeAsyncSession
@@ -365,6 +371,7 @@ async def test_outbound_text_refinement_uses_minimal_independent_request_contrac
 async def test_notifier_refines_event_before_enqueueing_outbox(monkeypatch):
     processing_order = []
     enqueued_events = []
+    enqueued_deliveries = []
 
     class SessionContext:
         async def __aenter__(self):
@@ -385,6 +392,7 @@ async def test_notifier_refines_event_before_enqueueing_outbox(monkeypatch):
     async def enqueue(db, **kwargs):
         processing_order.append("enqueue")
         enqueued_events.append(kwargs["event"])
+        enqueued_deliveries.append(kwargs["delivery"])
         return SimpleNamespace(id=7), True
 
     monkeypatch.setattr(notifier_module, "AsyncSessionLocal", SessionContext)
@@ -400,6 +408,7 @@ async def test_notifier_refines_event_before_enqueueing_outbox(monkeypatch):
 
     assert processing_order == ["process", "enqueue"]
     assert enqueued_events == [{"type": "proactive_reply", "content": "processed reply"}]
+    assert enqueued_deliveries == [MessagePlatformOutboxDelivery.PRIMARY]
 
 
 @pytest.mark.asyncio
@@ -1180,6 +1189,714 @@ async def test_manager_requeues_failed_delivery_then_marks_terminal_failure():
     assert failed_item is not None
     assert failed_item.status == MessagePlatformOutboxStatus.FAILED
     assert failed_item.last_error
+
+
+@pytest.mark.asyncio
+async def test_primary_outbox_delivery_does_not_enqueue_completed_auxiliary_delivery():
+    async with AsyncSessionLocal() as db:
+        session = await db.get(ChatSession, "session")
+        assert session is not None
+        session.source = "outbox-test"
+        await db.commit()
+
+    event = {
+        "event_id": "outbox-primary-auxiliary:event",
+        "type": "proactive_reply",
+        "content": "reply",
+    }
+    await notifier_module.send_session_event("uid", "session", event)
+
+    handler = DeliveringHandler()
+    manager = MessagePlatformPollingManager((handler,))
+
+    async with AsyncSessionLocal() as db:
+        primary_item = (
+            await db.execute(
+                select(MessagePlatformOutbox).where(
+                    MessagePlatformOutbox.uid == "uid",
+                    MessagePlatformOutbox.session_id == "session",
+                    MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.PRIMARY,
+                )
+            )
+        ).scalar_one()
+        assert primary_item.event == event
+        assert primary_item.status == MessagePlatformOutboxStatus.PENDING
+
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.PRIMARY) == 1
+    assert handler.sent_events == [event]
+
+    async with AsyncSessionLocal() as db:
+        outbox_items = list((await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.uid == "uid", MessagePlatformOutbox.session_id == "session").order_by(MessagePlatformOutbox.id))).scalars().all())
+    assert len(outbox_items) == 1
+    primary_item = outbox_items[0]
+    assert primary_item.delivery == MessagePlatformOutboxDelivery.PRIMARY
+    assert primary_item.status == MessagePlatformOutboxStatus.SENT
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 0
+    assert handler.sent_events == [event]
+
+
+@pytest.mark.asyncio
+async def test_update_claimed_notifies_capacity_until_last_foreground_work_completes(monkeypatch):
+    notified_events = []
+
+    async with AsyncSessionLocal() as db:
+        first_work, first_created = await session_reply_work_item_crud.enqueue(
+            db,
+            uid="uid",
+            session_id="session",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="first-notification-source",
+            dedupe_key="first-notification-work",
+            commit=False,
+        )
+        second_work, second_created = await session_reply_work_item_crud.enqueue(
+            db,
+            uid="uid",
+            session_id="session",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="second-notification-source",
+            dedupe_key="second-notification-work",
+            commit=False,
+        )
+        assert first_created is True
+        assert second_created is True
+        assert first_work.id is not None
+        assert second_work.id is not None
+        first_work.status = SessionReplyWorkStatus.RUNNING
+        first_work.locked_by = "first-notification-worker"
+        first_work.lock_until = 2_000_000_000
+        second_work.status = SessionReplyWorkStatus.RUNNING
+        second_work.locked_by = "second-notification-worker"
+        second_work.lock_until = 2_000_000_000
+        db.add_all([first_work, second_work])
+        await db.commit()
+
+    def _collect_notification(_db, _topic, *, event, **_kwargs):
+        notified_events.append(event)
+
+    monkeypatch.setattr(reply_work_item_module, "notify_after_commit", _collect_notification)
+
+    async with AsyncSessionLocal() as db:
+        assert await session_reply_work_item_crud.update_claimed(
+            db,
+            work_id=first_work.id,
+            worker_id="first-notification-worker",
+            values={
+                "status": SessionReplyWorkStatus.SUCCEEDED,
+                "locked_by": None,
+                "lock_until": None,
+            },
+        )
+
+    assert notified_events == ["capacity"]
+
+    async with AsyncSessionLocal() as db:
+        assert await session_reply_work_item_crud.update_claimed(
+            db,
+            work_id=second_work.id,
+            worker_id="second-notification-worker",
+            values={
+                "status": SessionReplyWorkStatus.SUCCEEDED,
+                "locked_by": None,
+                "lock_until": None,
+            },
+        )
+
+    assert notified_events[-1] == "idle"
+    assert notified_events == ["capacity", "idle"]
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_reply_activity_refresh_reads_current_queue_state_when_delivered():
+    handler = DeliveringHandler()
+    manager = MessagePlatformPollingManager((handler,))
+
+    async with AsyncSessionLocal() as db:
+        session = await db.get(ChatSession, "session")
+        assert session is not None
+        session.source = "outbox-test"
+        busy_work, created = await session_reply_work_item_crud.enqueue(
+            db,
+            uid="uid",
+            session_id="session",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="busy-refresh-source",
+            dedupe_key="busy-refresh-work",
+            commit=False,
+        )
+        assert created is True
+        assert busy_work.id is not None
+        busy_work.status = SessionReplyWorkStatus.RUNNING
+        busy_work.locked_by = "busy-refresh-worker"
+        busy_work.lock_until = 2_000_000_000
+        db.add(busy_work)
+        await db.commit()
+
+    await manager._enqueue_active_reply_activity_refreshes()
+
+    async with AsyncSessionLocal() as db:
+        refresh_item = (
+            await db.execute(
+                select(MessagePlatformOutbox).where(
+                    MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                    MessagePlatformOutbox.session_id == "session",
+                )
+            )
+        ).scalar_one()
+        assert refresh_item.event["type"] == "reply_activity_refresh"
+        assert refresh_item.event["event_id"].startswith("reply_activity:reconcile:active:uid:session:")
+        refresh_event_id = refresh_item.event["event_id"]
+        assert await session_reply_work_item_crud.mark_terminal(
+            db,
+            work_id=busy_work.id,
+            worker_id="busy-refresh-worker",
+            status=SessionReplyWorkStatus.SUCCEEDED,
+        )
+
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+    assert handler.sent_events == [
+        {
+            "event_id": refresh_event_id,
+            "type": "reply_activity",
+            "phase": "completed",
+        }
+    ]
+
+    async with AsyncSessionLocal() as db:
+        sent_refresh = await message_platform_outbox_crud.get(db, refresh_item.id)
+        assert sent_refresh is not None
+        assert sent_refresh.status == MessagePlatformOutboxStatus.SENT
+        assert sent_refresh.event == {
+            "event_id": refresh_event_id,
+            "type": "reply_activity",
+            "phase": "completed",
+        }
+        ready_work, created = await session_reply_work_item_crud.enqueue(
+            db,
+            uid="uid",
+            session_id="session",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="ready-refresh-source",
+            dedupe_key="ready-refresh-work",
+        )
+        assert created is True
+        assert ready_work.status == SessionReplyWorkStatus.READY_FOR_LLM
+
+    await manager._enqueue_auxiliary_event(
+        "uid",
+        "session",
+        {
+            "event_id": "reply-activity-refresh-after-ready",
+            "type": "reply_activity_refresh",
+        },
+    )
+
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+    assert handler.sent_events[-1] == {
+        "event_id": "reply-activity-refresh-after-ready",
+        "type": "reply_activity",
+        "phase": "thinking",
+    }
+
+
+@pytest.mark.parametrize(
+    ("first_send_result", "expected_first_status"),
+    [
+        (True, MessagePlatformOutboxStatus.SENT),
+        (False, MessagePlatformOutboxStatus.FAILED),
+    ],
+    ids=["first-send-succeeded", "first-send-failed"],
+)
+@pytest.mark.asyncio
+async def test_auxiliary_reply_activity_refresh_requeues_when_ready_work_arrives_during_send(
+    first_send_result,
+    expected_first_status,
+    monkeypatch,
+):
+    handler = DeliveringHandler(send_result=first_send_result)
+    manager = MessagePlatformPollingManager((handler,))
+    initial_refresh_event = {
+        "event_id": "reply-activity-refresh-initial-idle",
+        "type": "reply_activity_refresh",
+    }
+
+    async def _list_refreshes():
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                select(MessagePlatformOutbox)
+                .where(
+                    MessagePlatformOutbox.uid == "uid",
+                    MessagePlatformOutbox.session_id == "session",
+                    MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                )
+                .order_by(MessagePlatformOutbox.id)
+            )
+            return list(result.scalars().all())
+
+    async with AsyncSessionLocal() as db:
+        session = await db.get(ChatSession, "session")
+        assert session is not None
+        session.source = "outbox-test"
+        await db.commit()
+
+    await manager._enqueue_auxiliary_event("uid", "session", initial_refresh_event)
+
+    initial_refreshes = await _list_refreshes()
+    assert len(initial_refreshes) == 1
+    initial_refresh = initial_refreshes[0]
+    assert initial_refresh.event == initial_refresh_event
+    assert initial_refresh.status == MessagePlatformOutboxStatus.PENDING
+    initial_refresh_id = initial_refresh.id
+
+    send_started = asyncio.Event()
+    resume_send = asyncio.Event()
+    send_session_event = manager.send_session_event
+
+    async def _pause_send(uid, session_id, source, event):
+        send_started.set()
+        await resume_send.wait()
+        return await send_session_event(uid, session_id, source, event)
+
+    monkeypatch.setattr(manager, "send_session_event", _pause_send)
+    delivery_task = asyncio.create_task(manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY))
+    try:
+        await asyncio.wait_for(send_started.wait(), timeout=5)
+
+        async with AsyncSessionLocal() as db:
+            ready_work, created = await session_reply_work_item_crud.enqueue(
+                db,
+                uid="uid",
+                session_id="session",
+                profile_id=1,
+                work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+                source_type=SessionReplySourceType.USER_MESSAGE,
+                source_id="refresh-during-send-ready-source",
+                dedupe_key="refresh-during-send-ready-work",
+            )
+        assert created is True
+        assert ready_work.status == SessionReplyWorkStatus.READY_FOR_LLM
+
+        await manager._enqueue_auxiliary_event(
+            "uid",
+            "session",
+            {
+                "event_id": "reply-activity-refresh-during-send-first",
+                "type": "reply_activity_refresh",
+            },
+        )
+        await manager._enqueue_auxiliary_event(
+            "uid",
+            "session",
+            {
+                "event_id": "reply-activity-refresh-during-send-second",
+                "type": "reply_activity_refresh",
+            },
+        )
+
+        refreshes_during_send = await _list_refreshes()
+        assert len(refreshes_during_send) == 2
+        assert refreshes_during_send[0].id == initial_refresh_id
+        assert [item.status for item in refreshes_during_send] == [
+            MessagePlatformOutboxStatus.PROCESSING,
+            MessagePlatformOutboxStatus.PENDING,
+        ]
+        assert refreshes_during_send[1].event["type"] == "reply_activity_refresh"
+    finally:
+        resume_send.set()
+        processed_count = await delivery_task
+
+    assert processed_count == 1
+    handler.send_result = True
+    expected_first_event = initial_refresh_event
+    if first_send_result:
+        expected_first_event = {
+            "event_id": initial_refresh_event["event_id"],
+            "type": "reply_activity",
+            "phase": "completed",
+        }
+
+    refreshes_after_first_send = await _list_refreshes()
+    assert len(refreshes_after_first_send) == 2
+    assert [item.status for item in refreshes_after_first_send] == [expected_first_status, MessagePlatformOutboxStatus.PENDING]
+    assert refreshes_after_first_send[0].event == expected_first_event
+    assert refreshes_after_first_send[0].attempt_count == 1
+    assert refreshes_after_first_send[1].event["type"] == "reply_activity_refresh"
+    pending_refresh_event_id = refreshes_after_first_send[1].event["event_id"]
+
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+
+    final_refreshes = await _list_refreshes()
+
+    assert len(final_refreshes) == 2
+    assert [item.status for item in final_refreshes] == [expected_first_status, MessagePlatformOutboxStatus.SENT]
+    assert final_refreshes[0].event == expected_first_event
+    assert final_refreshes[0].attempt_count == 1
+    assert final_refreshes[1].event == {
+        "event_id": pending_refresh_event_id,
+        "type": "reply_activity",
+        "phase": "thinking",
+    }
+    expected_sent_events = [
+        {
+            "event_id": initial_refresh_event["event_id"],
+            "type": "reply_activity",
+            "phase": "completed",
+        },
+        {
+            "event_id": pending_refresh_event_id,
+            "type": "reply_activity",
+            "phase": "thinking",
+        },
+    ]
+    assert handler.sent_events == expected_sent_events
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 0
+    assert handler.sent_events == expected_sent_events
+
+
+@pytest.mark.asyncio
+async def test_outbox_loop_enqueues_reply_activity_refresh_for_session_reply_notification(monkeypatch):
+    uid = "notification-refresh-uid"
+    session_id = "notification-refresh-session"
+
+    async with AsyncSessionLocal() as db:
+        db.add(ChatSession(session_id=session_id, uid=uid, source="outbox-test"))
+        ready_work, created = await session_reply_work_item_crud.enqueue(
+            db,
+            uid=uid,
+            session_id=session_id,
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="notification-refresh-source",
+            dedupe_key="notification-refresh-work",
+        )
+        assert created is True
+        assert ready_work.status == SessionReplyWorkStatus.READY_FOR_LLM
+
+    handler = DeliveringHandler()
+    manager = MessagePlatformPollingManager((handler,))
+    inbox = NotificationInbox()
+    assert inbox.take().full_scan is True
+    manager._outbox_inbox = inbox
+    notification = Notification(
+        notification_id="notification-refresh",
+        topic=NotificationTopic.SESSION_REPLY,
+        event="ready",
+        source="outbox-test",
+        scope=NotificationScope(uid=uid, session_id=session_id),
+    )
+    inbox.wake(notification)
+
+    async def _stop_after_wait(_timeout):
+        manager._stopping = True
+        return False
+
+    monkeypatch.setattr(inbox, "wait", _stop_after_wait)
+    await manager._outbox_loop()
+
+    notification_event_id = "reply_activity_refresh:notification-refresh"
+    async with AsyncSessionLocal() as db:
+        auxiliary_items = (
+            (
+                await db.execute(
+                    select(MessagePlatformOutbox).where(
+                        MessagePlatformOutbox.uid == uid,
+                        MessagePlatformOutbox.session_id == session_id,
+                        MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        notification_refresh_items = [item for item in auxiliary_items if item.event.get("type") == "reply_activity_refresh" and item.event.get("event_id") == notification_event_id]
+        assert len(notification_refresh_items) == 1
+        refresh_item = notification_refresh_items[0]
+        assert refresh_item.delivery == MessagePlatformOutboxDelivery.AUXILIARY
+        assert refresh_item.event == {
+            "event_id": notification_event_id,
+            "type": "reply_activity_refresh",
+        }
+        assert refresh_item.status == MessagePlatformOutboxStatus.PENDING
+
+    manager._stopping = False
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+    assert handler.sent_events == [
+        {
+            "event_id": notification_event_id,
+            "type": "reply_activity",
+            "phase": "thinking",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_outbox_loop_enqueues_reply_activity_refresh_for_idle_session_reply_notification(monkeypatch):
+    uid = "idle-notification-uid"
+    session_id = "idle-notification-session"
+    notification_id = "idle-notification"
+
+    async with AsyncSessionLocal() as db:
+        db.add(ChatSession(session_id=session_id, uid=uid, source="outbox-test"))
+        await db.commit()
+
+    handler = DeliveringHandler()
+    manager = MessagePlatformPollingManager((handler,))
+    inbox = NotificationInbox()
+    assert inbox.take().full_scan is True
+    manager._outbox_inbox = inbox
+    notification = Notification(
+        notification_id=notification_id,
+        topic=NotificationTopic.SESSION_REPLY,
+        event="idle",
+        source="outbox-test",
+        scope=NotificationScope(uid=uid, session_id=session_id),
+    )
+    inbox.wake(notification)
+
+    async def _stop_after_wait(_timeout):
+        manager._stopping = True
+        return False
+
+    monkeypatch.setattr(inbox, "wait", _stop_after_wait)
+    await manager._outbox_loop()
+
+    expected_refresh_event = {
+        "event_id": f"reply_activity_refresh:{notification_id}",
+        "type": "reply_activity_refresh",
+    }
+    async with AsyncSessionLocal() as db:
+        auxiliary_items = (
+            (
+                await db.execute(
+                    select(MessagePlatformOutbox).where(
+                        MessagePlatformOutbox.uid == uid,
+                        MessagePlatformOutbox.session_id == session_id,
+                        MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        notification_refresh_items = [item for item in auxiliary_items if item.event.get("type") == "reply_activity_refresh" and item.event.get("event_id") == expected_refresh_event["event_id"]]
+        assert len(notification_refresh_items) == 1
+        auxiliary_item = notification_refresh_items[0]
+        assert auxiliary_item.event == expected_refresh_event
+        assert auxiliary_item.status == MessagePlatformOutboxStatus.PENDING
+
+    manager._stopping = False
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+    assert handler.sent_events == [
+        {
+            "event_id": expected_refresh_event["event_id"],
+            "type": "reply_activity",
+            "phase": "completed",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reply_activity_reconciliation_recovers_stale_thinking_and_skips_ready_work():
+    uid = "reconcile-idle-uid"
+    session_id = "reconcile-idle-session"
+    ready_uid = "reconcile-ready-uid"
+    ready_session_id = "reconcile-ready-session"
+    handler = DeliveringHandler()
+    manager = MessagePlatformPollingManager((handler,))
+
+    async with AsyncSessionLocal() as db:
+        session = await db.get(ChatSession, "session")
+        assert session is not None
+        session.source = "outbox-test"
+        db.add(ChatSession(session_id=session_id, uid=uid, source="outbox-test"))
+        db.add(ChatSession(session_id=ready_session_id, uid=ready_uid, source="outbox-test"))
+        await db.commit()
+
+    thinking_event = {
+        "event_id": "reconcile-idle-thinking",
+        "type": "reply_activity",
+        "phase": "thinking",
+    }
+    async with AsyncSessionLocal() as db:
+        thinking_item, created = await message_platform_outbox_crud.enqueue(
+            db,
+            dedupe_key="reconcile-idle-thinking",
+            uid=uid,
+            session_id=session_id,
+            source="outbox-test",
+            event=thinking_event,
+            delivery=MessagePlatformOutboxDelivery.AUXILIARY,
+        )
+    assert created is True
+    assert thinking_item.id is not None
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+
+    async with AsyncSessionLocal() as db:
+        sent_thinking = await message_platform_outbox_crud.get(db, thinking_item.id)
+    assert sent_thinking is not None
+    assert sent_thinking.status == MessagePlatformOutboxStatus.SENT
+    assert sent_thinking.event == thinking_event
+
+    await manager._enqueue_reply_activity_reconciliation()
+
+    async with AsyncSessionLocal() as db:
+        refresh_items = list(
+            (
+                await db.execute(
+                    select(MessagePlatformOutbox).where(
+                        MessagePlatformOutbox.uid == uid,
+                        MessagePlatformOutbox.session_id == session_id,
+                        MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    refresh_items = [item for item in refresh_items if item.event.get("type") == "reply_activity_refresh"]
+    assert len(refresh_items) == 1
+    refresh_item = refresh_items[0]
+    assert refresh_item.event["event_id"].startswith("reply_activity:reconcile:idle:reconcile-idle-thinking:")
+    assert refresh_item.event["type"] == "reply_activity_refresh"
+    assert refresh_item.status == MessagePlatformOutboxStatus.PENDING
+
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+    completed_event = {
+        "event_id": refresh_item.event["event_id"],
+        "type": "reply_activity",
+        "phase": "completed",
+    }
+    assert handler.sent_events == [thinking_event, completed_event]
+
+    async with AsyncSessionLocal() as db:
+        sent_refresh = await message_platform_outbox_crud.get(db, refresh_item.id)
+    assert sent_refresh is not None
+    assert sent_refresh.status == MessagePlatformOutboxStatus.SENT
+    assert sent_refresh.event == completed_event
+
+    ready_thinking_event = {
+        "event_id": "reconcile-ready-thinking",
+        "type": "reply_activity",
+        "phase": "thinking",
+    }
+    async with AsyncSessionLocal() as db:
+        ready_work, created = await session_reply_work_item_crud.enqueue(
+            db,
+            uid=ready_uid,
+            session_id=ready_session_id,
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="reconcile-ready-source",
+            dedupe_key="reconcile-ready-work",
+        )
+        assert created is True
+        assert ready_work.status == SessionReplyWorkStatus.READY_FOR_LLM
+        ready_thinking_item, created = await message_platform_outbox_crud.enqueue(
+            db,
+            dedupe_key="reconcile-ready-thinking",
+            uid=ready_uid,
+            session_id=ready_session_id,
+            source="outbox-test",
+            event=ready_thinking_event,
+            delivery=MessagePlatformOutboxDelivery.AUXILIARY,
+        )
+        assert created is True
+
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+    assert handler.sent_events[-1] == ready_thinking_event
+    await manager._enqueue_reply_activity_reconciliation()
+
+    async with AsyncSessionLocal() as db:
+        ready_session_items = list(
+            (
+                await db.execute(
+                    select(MessagePlatformOutbox).where(
+                        MessagePlatformOutbox.uid == ready_uid,
+                        MessagePlatformOutbox.session_id == ready_session_id,
+                        MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        sent_ready_thinking = await message_platform_outbox_crud.get(db, ready_thinking_item.id)
+    assert sent_ready_thinking is not None
+    assert sent_ready_thinking.status == MessagePlatformOutboxStatus.SENT
+    assert not any(item.event.get("type") == "reply_activity_refresh" for item in ready_session_items)
+
+
+@pytest.mark.asyncio
+async def test_auxiliary_outbox_delivery_failure_is_terminal_and_not_retried():
+    handler = DeliveringHandler(send_result=False)
+    manager = MessagePlatformPollingManager((handler,))
+    event = {
+        "event_id": "auxiliary-delivery-failure",
+        "type": "reply_activity",
+        "phase": "thinking",
+    }
+
+    async with AsyncSessionLocal() as db:
+        item, created = await message_platform_outbox_crud.enqueue(
+            db,
+            dedupe_key="auxiliary-delivery-failure",
+            uid="uid",
+            session_id="session",
+            source="outbox-test",
+            event=event,
+            delivery=MessagePlatformOutboxDelivery.AUXILIARY,
+        )
+
+    assert created is True
+    assert item.id is not None
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 1
+
+    async with AsyncSessionLocal() as db:
+        failed_item = await message_platform_outbox_crud.get(db, item.id)
+
+    assert failed_item is not None
+    assert failed_item.status == MessagePlatformOutboxStatus.FAILED
+    assert failed_item.attempt_count == 1
+    assert handler.sent_events == [event]
+    assert await manager.process_outbox_batch(delivery=MessagePlatformOutboxDelivery.AUXILIARY) == 0
+    assert handler.sent_events == [event]
+
+
+@pytest.mark.asyncio
+async def test_notifier_ignores_auxiliary_enqueue_failure_but_propagates_primary_failure(monkeypatch):
+    async with AsyncSessionLocal() as db:
+        session = await db.get(ChatSession, "session")
+        assert session is not None
+        session.source = "outbox-test"
+        await db.commit()
+
+    async def _fail_enqueue(*args, **kwargs):
+        raise RuntimeError("outbox enqueue failed")
+
+    monkeypatch.setattr(notifier_module.message_platform_outbox_crud, "enqueue", _fail_enqueue)
+
+    await notifier_module.send_session_event(
+        "uid",
+        "session",
+        {"event_id": "outbox-auxiliary-failure", "type": "reply_activity", "phase": "thinking"},
+    )
+
+    with pytest.raises(RuntimeError, match="outbox enqueue failed"):
+        await notifier_module.send_session_event(
+            "uid",
+            "session",
+            {"event_id": "outbox-primary-failure", "type": "proactive_reply", "content": "reply"},
+        )
 
 
 @pytest.mark.asyncio

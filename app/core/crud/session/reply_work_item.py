@@ -586,6 +586,24 @@ class CRUDSessionReplyWorkItem:
         )
         return result.scalar() is not None
 
+    async def list_active_interactive_scopes(self, db: AsyncSession) -> list[tuple[str, str]]:
+        result = await db.execute(
+            select(SessionReplyWorkItem.uid, SessionReplyWorkItem.session_id)
+            .where(
+                SessionReplyWorkItem.subagent_id.is_(None),
+                SessionReplyWorkItem.work_type.in_(
+                    [
+                        SessionReplyWorkType.FOREGROUND_REPLY,
+                        SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION,
+                    ]
+                ),
+                SessionReplyWorkItem.status.in_(SESSION_REPLY_ACTIVE_STATUSES),
+                _work_category_expression(SessionReplyWorkItem.__table__) == SessionReplyWorkCategory.FOREGROUND.value,
+            )
+            .distinct()
+        )
+        return [(uid, session_id) for uid, session_id in result.all()]
+
     async def list_recent_http_for_sessions(
         self,
         db: AsyncSession,
@@ -1767,6 +1785,14 @@ class CRUDSessionReplyWorkItem:
         await db.commit()
         return recovered_count + len(terminal_claims), terminal_claims
 
+    async def _notify_claimed_status_change(self, db: AsyncSession, *, work_id: int, status: SessionReplyWorkStatus) -> None:
+        scope_result = await db.execute(select(SessionReplyWorkItem.uid, SessionReplyWorkItem.session_id).where(SessionReplyWorkItem.id == work_id))
+        uid, session_id = scope_result.one()
+        event = "capacity"
+        if status in SESSION_REPLY_TERMINAL_STATUSES and not await self.has_active_interactive_work(db, uid=uid, session_id=session_id):
+            event = "idle"
+        await _notify_work_change(db, work_id=work_id, uid=uid, session_id=session_id, event=event)
+
     async def update_claimed(
         self,
         db: AsyncSession,
@@ -1793,7 +1819,7 @@ class CRUDSessionReplyWorkItem:
         status = values.get("status")
         if claimed and status is not None and status != SessionReplyWorkStatus.RUNNING:
             await _bump_subagent_board_revision_for_work(db, work_id)
-            await _notify_work_change(db, work_id=work_id, event="capacity")
+            await self._notify_claimed_status_change(db, work_id=work_id, status=status)
         if claimed and status in SESSION_REPLY_TERMINAL_STATUSES:
             await self.release_completed_checkpoints(db, work_ids=[work_id])
         if commit:

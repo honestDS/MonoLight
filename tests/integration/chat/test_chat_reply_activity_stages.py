@@ -12,6 +12,8 @@ from app.core.constants import FILE_TOOL_NAME
 from app.core.session_reply_queue.manager import session_reply_queue_manager
 from app.core.utils.time import get_local_time
 from app.models.message import InternalMessage, InternalToolCall, Message, MessageRole, MessageType
+from app.models.message_platform import MessagePlatform, MessagePlatformStatus, MessagePlatformType
+from app.models.message_platform_outbox import MessagePlatformOutbox
 from app.models.profile import Profile
 from app.models.session import ChatSession
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
@@ -222,7 +224,7 @@ async def _add_projection_case(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["http", "ws"])
+@pytest.mark.parametrize("source", ["http", "ws", "weixin-openclaw"])
 async def test_dispatch_persists_reply_activity_around_a_real_file_tool_call(
     image_chat_runtime,
     source: str,
@@ -253,6 +255,20 @@ async def test_dispatch_persists_reply_activity_around_a_real_file_tool_call(
         async with runtime.factory() as db:
             session = await db.get(ChatSession, runtime.session_id)
             assert session is not None
+            if source == "weixin-openclaw":
+                platform = MessagePlatform(
+                    name="Reply activity test platform",
+                    platform_type=MessagePlatformType.WEIXIN_OPENCLAW,
+                    is_enabled=True,
+                    status=MessagePlatformStatus.CONNECTED,
+                    uid=runtime.uid,
+                    profile_id=profile_id,
+                    state={"context_tokens": {"external-user": "context-token"}},
+                )
+                db.add(platform)
+                await db.flush()
+                session.message_platform_id = platform.id
+                session.message_platform_user_id = "external-user"
             session.source = source
             session.reply_target_source = source
             session.stream_llm_request = expected_stream_llm_request
@@ -325,6 +341,11 @@ async def test_dispatch_persists_reply_activity_around_a_real_file_tool_call(
             assert persisted_session.source == source
             assert persisted_session.reply_target_source == source
             assert persisted_session.stream_llm_request is expected_stream_llm_request
+            if source == "weixin-openclaw":
+                outbox_result = await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.session_id == runtime.session_id))
+                outbox_items = list(outbox_result.scalars().all())
+                stage_outbox_items = [item for item in outbox_items if item.source == source and item.event.get("type") == "reply_activity"]
+                assert not stage_outbox_items
 
         activity_rows, list_rows = await _read_reply_activity_rows(runtime.client)
         activity_snapshot = activity_rows[runtime.session_id]["reply_activity"]
