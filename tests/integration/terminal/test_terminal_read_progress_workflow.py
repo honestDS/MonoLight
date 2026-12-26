@@ -1385,6 +1385,13 @@ async def test_terminal_short_command_without_observation_resumes_creator_not_la
         work_ids = (await db.execute(select(SessionReplyWorkItem.id).where(SessionReplyWorkItem.session_id == SESSION_ID))).scalars().all()
         assert set(work_ids) == {work.id, later_work.id}
         assert await _terminal_watch_tasks(db) == []
+        await db.commit()
+
+        async with terminal_auto_watch_database() as cleanup_db:
+            cleanup_result = await session_reply_work_item_crud.cleanup_terminal_items(cleanup_db, retention_limit=0)
+            assert cleanup_result.work_items == 1
+            retained_work_ids = (await cleanup_db.execute(select(SessionReplyWorkItem.id).where(SessionReplyWorkItem.session_id == SESSION_ID))).scalars().all()
+            assert set(retained_work_ids) == {work.id}
 
         terminal.status = TerminalSessionStatus.EXITED
         terminal.exit_code = 0
@@ -1393,6 +1400,15 @@ async def test_terminal_short_command_without_observation_resumes_creator_not_la
         terminal.oldest_output_sequence = 1
         terminal.next_output_sequence = 2
         db.add(terminal)
+
+        await db.commit()
+
+        async with terminal_auto_watch_database() as cleanup_db:
+            cleanup_result = await session_reply_work_item_crud.cleanup_terminal_items(cleanup_db, retention_limit=0)
+            assert cleanup_result.work_items == 0
+            retained_work_ids = (await cleanup_db.execute(select(SessionReplyWorkItem.id).where(SessionReplyWorkItem.session_id == SESSION_ID))).scalars().all()
+            assert set(retained_work_ids) == {work.id}
+
         final_task = await persist_terminal_completion(
             db,
             terminal_session=terminal,
