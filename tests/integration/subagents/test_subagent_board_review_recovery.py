@@ -206,13 +206,7 @@ async def test_board_review_final_text_yields_to_user_and_resumes_with_fresh_mod
                         interrupted_checkpoint = await session_reply_work_item_crud.get_checkpoint(db, review_parent_work_id)
                         assert isinstance(interrupted_checkpoint, dict), f"work.error={interrupted_parent.error!r}"
                         assert interrupted_checkpoint.get("yield_to_user_pending") is True, f"work.error={interrupted_parent.error!r}"
-                        interrupted_pending_generation = interrupted_checkpoint.get("pending_generation")
-                        assert isinstance(interrupted_pending_generation, dict), f"work.error={interrupted_parent.error!r}"
-                        interrupted_pending_result = interrupted_pending_generation.get("result")
-                        assert isinstance(interrupted_pending_result, dict), f"work.error={interrupted_parent.error!r}"
-                        interrupted_pending_message = interrupted_pending_result.get("message")
-                        assert isinstance(interrupted_pending_message, dict), f"work.error={interrupted_parent.error!r}"
-                        assert interrupted_pending_message.get("content") == stale_parent_final, f"work.error={interrupted_parent.error!r}"
+                        assert "pending_generation" not in interrupted_checkpoint, f"work.error={interrupted_parent.error!r}"
 
                         interrupted_parent.lock_until = 0
                         await db.commit()
@@ -266,15 +260,8 @@ async def test_board_review_final_text_yields_to_user_and_resumes_with_fresh_mod
                     checkpoint = await session_reply_work_item_crud.get_checkpoint(db, review_parent_work_id)
                     assert isinstance(checkpoint, dict)
                     assert checkpoint.get("yield_to_user_pending") is True, f"work.error={review_parent.error!r}"
-                    pending_generation = checkpoint.get("pending_generation")
-                    assert isinstance(pending_generation, dict)
-                    pending_result = pending_generation.get("result")
-                    assert isinstance(pending_result, dict)
-                    pending_message = pending_result.get("message")
-                    assert isinstance(pending_message, dict)
-                    assert pending_message.get("content") == stale_parent_final
+                    assert "pending_generation" not in checkpoint
                     assert user_message not in json.dumps(checkpoint, ensure_ascii=False)
-                    pending_generation_before_second = deepcopy(pending_generation)
 
                     parent_messages = (
                         (
@@ -292,13 +279,26 @@ async def test_board_review_final_text_yields_to_user_and_resumes_with_fresh_mod
                         .scalars()
                         .all()
                     )
-                    assert parent_messages == []
+                    expected_parent_message_count = 0
+                    if stream_delivery:
+                        expected_parent_message_count = 1
+                    assert len(parent_messages) == expected_parent_message_count
 
                     _, session_events = await _notification_snapshot(db, session_id=runtime.session_id)
                     assert not any(event[2].get("type") == "done" and event[2].get("work_id") == review_parent_work_id for event in session_events)
                     parent_stream_rows = (await db.execute(select(SessionReplyStreamEvent).where(SessionReplyStreamEvent.work_id == review_parent_work_id))).scalars().all()
                     assert not any(row.event.get("type") == "done" and row.work_id == review_parent_work_id for row in parent_stream_rows)
-                    assert not any(row.work_id == review_parent_work_id and stale_parent_final in json.dumps(row.event, ensure_ascii=False) for row in parent_stream_rows)
+                    parent_stream_events = [row.event for row in parent_stream_rows]
+                    if stream_delivery:
+                        yielded_turn_end_events = [event for event in parent_stream_events if event.get("type") == "turn_end" and event.get("content") == stale_parent_final]
+                        yielded_response_saved_events = [event for event in parent_stream_events if event.get("type") == "response_saved" and event.get("message_id") == parent_messages[0].id]
+                        assert len(yielded_turn_end_events) == 1
+                        assert len(yielded_response_saved_events) == 1
+                        assert yielded_turn_end_events[0].get("message_id") == parent_messages[0].id
+                        assert yielded_response_saved_events[0].get("response_id") == yielded_turn_end_events[0].get("response_id")
+                        assert not any(event.get("type") in {"response_retracted", "fragments_retracted"} and event.get("response_id") == yielded_turn_end_events[0]["response_id"] for event in parent_stream_events)
+                    if not stream_delivery:
+                        assert not any(stale_parent_final in json.dumps(event, ensure_ascii=False) for event in parent_stream_events)
 
                 if stream_delivery:
                     await session_stream.aclose()
@@ -326,7 +326,8 @@ async def test_board_review_final_text_yields_to_user_and_resumes_with_fresh_mod
                     assert review_parent.sequence_no > second_user_work.sequence_no, f"work.error={review_parent.error!r}"
                     second_checkpoint = await session_reply_work_item_crud.get_checkpoint(db, review_parent_work_id)
                     assert isinstance(second_checkpoint, dict), f"work.error={review_parent.error!r}"
-                    assert second_checkpoint.get("pending_generation") == pending_generation_before_second, f"work.error={review_parent.error!r}"
+                    assert second_checkpoint.get("yield_to_user_pending") is True, f"work.error={review_parent.error!r}"
+                    assert "pending_generation" not in second_checkpoint, f"work.error={review_parent.error!r}"
                     second_checkpoint_dump = json.dumps(second_checkpoint, ensure_ascii=False)
                     assert user_message not in second_checkpoint_dump
                     assert second_user_message not in second_checkpoint_dump
@@ -429,7 +430,11 @@ async def test_board_review_final_text_yields_to_user_and_resumes_with_fresh_mod
                         .scalars()
                         .all()
                     )
-                    assert [message.content for message in final_messages] == [parent_final]
+                    final_contents = [message.content for message in final_messages]
+                    if stream_delivery:
+                        assert sorted(final_contents) == sorted([stale_parent_final, parent_final])
+                    if not stream_delivery:
+                        assert final_contents == [parent_final]
 
                 if stream_delivery:
                     assert user_stream_task is not None
@@ -457,7 +462,8 @@ async def test_board_review_final_text_yields_to_user_and_resumes_with_fresh_mod
                     event_sequences = [event["event_sequence_no"] for event in consumed_events if event.get("work_id") == work_id and type(event.get("event_sequence_no")) is int]
                     assert event_sequences == sorted(event_sequences)
                     assert len(event_sequences) == len(set(event_sequences))
-                assert stale_parent_final not in json.dumps(consumed_events, ensure_ascii=False)
+                if not stream_delivery:
+                    assert stale_parent_final not in json.dumps(consumed_events, ensure_ascii=False)
         finally:
             release_parent_request.set()
             monkeypatch.setattr(transformer, "_post_json", fixture_post_json)
@@ -805,15 +811,8 @@ async def test_subagent_board_review_resume_clears_yield_marker_before_audit_and
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
                 assert isinstance(checkpoint, dict)
                 assert checkpoint.get("yield_to_user_pending") is True
-                pending_generation = checkpoint.get("pending_generation")
-                assert isinstance(pending_generation, dict)
-                pending_result = pending_generation.get("result")
-                assert isinstance(pending_result, dict)
-                pending_message = pending_result.get("message")
-                assert isinstance(pending_message, dict)
-                pending_tool_calls = pending_message.get("tool_calls")
-                assert isinstance(pending_tool_calls, list)
-                assert any(isinstance(tool_call, dict) and tool_call.get("name") == write_call.name and tool_call.get("arguments") == write_call.arguments for tool_call in pending_tool_calls)
+                assert "pending_generation" not in checkpoint
+                assert not write_path.exists()
 
             user_provider_start = len(runtime.provider_payloads)
             runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, content=user_final))
@@ -833,7 +832,8 @@ async def test_subagent_board_review_resume_clears_yield_marker_before_audit_and
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
                 assert isinstance(checkpoint, dict)
                 assert checkpoint.get("yield_to_user_pending") is True
-                assert isinstance(checkpoint.get("pending_generation"), dict)
+                assert "pending_generation" not in checkpoint
+                assert not write_path.exists()
 
             original_prepare_tool_round = interactive_tools_module.prepare_tool_round
 

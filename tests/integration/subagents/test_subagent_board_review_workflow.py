@@ -865,15 +865,24 @@ async def test_board_post_during_parent_review_is_reconciled_without_duplicate_d
 
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
                 assert isinstance(checkpoint, dict)
-                pending_generation = checkpoint.get("pending_generation")
-                assert isinstance(pending_generation, dict)
-                pending_result = pending_generation.get("result")
-                assert isinstance(pending_result, dict)
-                pending_message = pending_result.get("message")
-                assert isinstance(pending_message, dict)
-                pending_tool_calls = pending_message.get("tool_calls")
-                assert isinstance(pending_tool_calls, list)
-                assert any(isinstance(tool_call, dict) and tool_call.get("name") == board_read_call.name and tool_call.get("arguments") == board_read_call.arguments for tool_call in pending_tool_calls)
+                assert checkpoint.get("yield_to_user_pending") is True
+                assert "pending_generation" not in checkpoint
+                history_rows = (
+                    (
+                        await db.execute(
+                            select(Message).where(
+                                Message.session_id == runtime.session_id,
+                                Message.uid == runtime.uid,
+                                Message.profile_id == runtime.profile.id,
+                                Message.work_id.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                history_messages = parse_db_messages_to_internal(history_rows)
+                assert not any(message.role == MessageRole.ASSISTANT and message.type == MessageType.TOOL_CALL and any(tool_call.name == board_read_call.name and tool_call.arguments == board_read_call.arguments for tool_call in message.tool_calls or []) for message in history_messages)
 
                 notification_before_user = await _notification_snapshot(db, session_id=runtime.session_id)
                 markers_before_user, events_before_user = notification_before_user

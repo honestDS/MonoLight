@@ -139,15 +139,8 @@ async def test_board_review_interleaving_discards_stale_tool_generation(
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
                 assert isinstance(checkpoint, dict)
                 assert checkpoint.get("yield_to_user_pending") is True
-                pending_generation = checkpoint.get("pending_generation")
-                assert isinstance(pending_generation, dict)
-                pending_result = pending_generation.get("result")
-                assert isinstance(pending_result, dict)
-                pending_message = pending_result.get("message")
-                assert isinstance(pending_message, dict)
-                pending_tool_calls = pending_message.get("tool_calls")
-                assert isinstance(pending_tool_calls, list)
-                assert any(isinstance(tool_call, dict) and tool_call.get("name") == FILE_TOOL_NAME and tool_call.get("arguments") == write_call.arguments for tool_call in pending_tool_calls)
+                assert checkpoint.get("pending_generation") is None
+                assert not write_path.exists()
 
             if outcome == "succeeded":
                 runtime.outputs.append(InternalMessage(role=MessageRole.ASSISTANT, content=child_final))
@@ -241,7 +234,7 @@ async def test_board_review_interleaving_discards_stale_tool_generation(
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
                 assert isinstance(checkpoint, dict)
                 assert checkpoint.get("yield_to_user_pending") is True
-                assert isinstance(checkpoint.get("pending_generation"), dict)
+                assert checkpoint.get("pending_generation") is None
 
                 child_work = await db.get(SessionReplyWorkItem, child["work_id"])
                 assert child_work is not None
@@ -613,13 +606,8 @@ async def test_board_review_interruption_restores_consumed_notice_and_background
                 checkpoint = await session_reply_work_item_crud.get_checkpoint(db, case.origin_work_id)
                 assert isinstance(checkpoint, dict)
                 assert not checkpoint.get("pending_resume_message_ids")
-                pending_generation = checkpoint.get("pending_generation")
-                assert isinstance(pending_generation, dict)
-                pending_result = pending_generation.get("result")
-                assert isinstance(pending_result, dict)
-                pending_message = pending_result.get("message")
-                assert isinstance(pending_message, dict)
-                assert pending_message.get("content") == stale_parent_text
+                assert checkpoint.get("yield_to_user_pending") is True
+                assert checkpoint.get("pending_generation") is None
 
                 checkpoint_messages = checkpoint.get("messages")
                 assert isinstance(checkpoint_messages, list)

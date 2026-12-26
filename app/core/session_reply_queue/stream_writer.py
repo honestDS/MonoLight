@@ -106,8 +106,11 @@ class SessionReplyStreamWriter:
     async def _publish_control(self, event: dict[str, Any]) -> dict[str, Any]:
         await self._flush_locked()
         prepared_event = None
-        if event.get("type") == "response_retracted" and event.get("reason") == "persistence_failed":
-            prepared_event = self._prepare_persistence_retraction(event)
+        if event.get("type") == "response_retracted" and event.get("reason") in {
+            "persistence_failed",
+            "generation_discarded",
+        }:
+            prepared_event = self._prepare_fragment_retraction(event)
         if prepared_event is None:
             prepared_event = self._prepare_event(event)
 
@@ -372,17 +375,18 @@ class SessionReplyStreamWriter:
             )
         return prepared_event
 
-    def _prepare_persistence_retraction(self, event: dict[str, Any]) -> dict[str, Any]:
+    def _prepare_fragment_retraction(self, event: dict[str, Any]) -> dict[str, Any]:
         response_id = event.get("response_id")
-        fragment_ids = self._response_fragment_ids.get(response_id, set()) if isinstance(response_id, str) else set()
-        return self._prepare_event(
-            {
-                "type": "fragments_retracted",
-                "response_id": response_id,
-                "fragment_ids": sorted(fragment_ids),
-                "reason": "persistence_failed",
-            }
-        )
+        fragment_ids: set[str] = set()
+        if isinstance(response_id, str):
+            fragment_ids = self._response_fragment_ids.get(response_id, set())
+        retraction_event = {
+            "type": "fragments_retracted",
+            "response_id": response_id,
+            "fragment_ids": sorted(fragment_ids),
+            "reason": event.get("reason"),
+        }
+        return self._prepare_event(retraction_event)
 
     def _response_saved_event(self, turn_end: dict[str, Any]) -> dict[str, Any] | None:
         if turn_end.get("type") != "turn_end":
@@ -415,7 +419,7 @@ class SessionReplyStreamWriter:
     def _publish_committed_events(self, events: list[dict[str, Any]]) -> None:
         for event in events:
             self._publish_event({**event, "persisted": True})
-            if event.get("type") == "fragments_retracted" and event.get("reason") == "persistence_failed":
+            if event.get("type") == "fragments_retracted":
                 self._remove_retracted_fragments([event])
                 continue
             if event.get("type") != "response_saved":

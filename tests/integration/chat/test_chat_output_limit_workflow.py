@@ -13,6 +13,7 @@ from app.adapters.weixin_openclaw import WeixinOpenClawAdapter
 from app.api.v1.chat import router
 from app.core.constants import (
     END_SESSION_TOOL_NAME,
+    ERR_LLM_CONNECTION_FAILED,
     ERR_LLM_OUTPUT_LIMIT_REACHED,
     ERR_LLM_RESPONSE_INCOMPLETE,
     ERR_LLM_RESPONSE_REFUSED,
@@ -20,6 +21,7 @@ from app.core.constants import (
 )
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.system.setting import system_setting_crud
+from app.core.exceptions import LLMException
 from app.core.i18n import t
 from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
@@ -618,11 +620,15 @@ async def test_streamed_refusal_emits_retraction_signal(database_factory, monkey
         content_events = [event for event in events if event["type"] == "content"]
         retractions = [event for event in events if event["type"] == "response_retracted"]
         turn_ends = [event for event in events if event["type"] == "turn_end"]
-        assert content_events == []
         assert len(retractions) == 1
         assert len(turn_ends) == int(bool(partials))
         retract = retractions[0]
-        assert events.index(retract) < len(events) - 1
+        retract_index = events.index(retract)
+        assert "".join(event["content"] for event in content_events) == "Rejected answer"
+        assert all(event["response_id"] == retract["response_id"] for event in content_events)
+        assert all(events.index(event) < retract_index for event in content_events)
+        assert not any(event.get("content") == "Rejected answer" for event in events[retract_index + 1 :])
+        assert retract_index < len(events) - 1
         assert retract["response_id"]
         assert isinstance(retract["turn"], int)
         assert events[-1]["type"] == "error"
@@ -668,6 +674,159 @@ async def test_streamed_refusal_emits_retraction_signal(database_factory, monkey
         if source == "weixin-openclaw":
             _assert_repeated_outbox_ids(outbox_before_retry, repeated["outbox"])
         _assert_usage(repeated, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["content", "reasoning", "both"], ids=["content", "reasoning", "both"])
+@pytest.mark.parametrize("show_tool_calls", [True, False], ids=["show-tools", "hide-tools"])
+async def test_stream_retry_retracts_discarded_fragments(database_factory, monkeypatch, kind, show_tool_calls) -> None:
+    failed_answer = "Discarded answer"
+    failed_reasoning = "Discarded reasoning"
+    recovered_answer = "Recovered answer"
+    recovered_reasoning = "Recovered reasoning"
+    calls: list[str] = []
+
+    async def stream_sse_json(_self, *, payload, normalize_event, **_kwargs):
+        model = payload["model"]
+        calls.append(model)
+        if model == MODEL_ID:
+            chunks: list[dict[str, Any]] = []
+            if kind in {"content", "both"}:
+                chunks.append({"model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": failed_answer}, "finish_reason": None}]})
+            if kind in {"reasoning", "both"}:
+                chunks.append({"model": model, "choices": [{"index": 0, "delta": {"reasoning_content": failed_reasoning}, "finish_reason": None}]})
+            for chunk in chunks:
+                normalized, _has_payload = normalize_event(chunk)
+                if normalized is not None:
+                    yield normalized
+            raise LLMException(message=ERR_LLM_CONNECTION_FAILED)
+
+        assert model == "fallback-model"
+        chunks = [
+            {"model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": recovered_answer}, "finish_reason": None}]},
+            {"model": model, "choices": [{"index": 0, "delta": {"reasoning_content": recovered_reasoning}, "finish_reason": None}]},
+            {"model": model, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"model": model, "choices": [], "usage": dict(USAGE)},
+        ]
+        for chunk in chunks:
+            normalized, _has_payload = normalize_event(chunk)
+            if normalized is not None:
+                yield normalized
+
+    monkeypatch.setattr(OpenAIChatCompletionsTransformer, "_stream_sse_json", stream_sse_json)
+
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        _patch_database(monkeypatch, factory)
+        work_id = await _seed_work(factory, source="http", stream=True, goal_mode=False)
+        async with factory() as db:
+            session = await db.get(ChatSession, SESSION_ID)
+            work = await db.get(SessionReplyWorkItem, work_id)
+            assert session is not None
+            assert work is not None
+            session.show_tool_calls = show_tool_calls
+            work.execution_state = {
+                **(work.execution_state or {}),
+                "show_tool_calls": show_tool_calls,
+                "expose_tool_call_content": show_tool_calls,
+            }
+            await db.commit()
+
+        realtime_events: list[dict[str, Any]] = []
+
+        def capture_publisher(notification) -> bool:
+            event = notification.data.get("event")
+            if isinstance(event, dict):
+                realtime_events.append(dict(event))
+            return True
+
+        consumer = SessionReplyConsumer(stream_publisher=capture_publisher)
+        try:
+            await consumer._run_claimed(work_id, WORKER_ID, 1, 2, "zh")
+        finally:
+            await consumer.stop()
+
+        snapshot = await _snapshot(factory, work_id)
+        persisted_events = [item.event for item in snapshot["events"]]
+        replay = [event async for event in SessionReplyQueueManager().wait_for_stream(work_id)]
+        assert calls == [MODEL_ID, "fallback-model"]
+        assert snapshot["work"].status == SessionReplyWorkStatus.SUCCEEDED
+        assert not any(message.role == MessageRole.ERR for message in snapshot["messages"])
+        assert not any(message.type in {MessageType.TOOL_CALL, MessageType.TOOL_RESULT} for message in snapshot["messages"])
+        assert snapshot["todo"] is None
+
+        expected_failed_contents = []
+        if kind in {"content", "both"}:
+            expected_failed_contents.append(failed_answer)
+        if kind in {"reasoning", "both"}:
+            expected_failed_contents.append(failed_reasoning)
+        expected_fragment_contents = [*expected_failed_contents, recovered_answer, recovered_reasoning]
+
+        persisted_fragments = [event for event in persisted_events if event.get("type") in {"content", "reasoning"}]
+        realtime_fragments = [event for event in realtime_events if event.get("type") in {"content", "reasoning"}]
+        assert [event["content"] for event in persisted_fragments] == expected_fragment_contents
+        assert [event["content"] for event in realtime_fragments] == expected_fragment_contents
+        assert all(event.get("fragment_id") for event in persisted_fragments)
+        assert all(event.get("fragment_id") for event in realtime_fragments)
+
+        failed_persisted_fragments = persisted_fragments[: len(expected_failed_contents)]
+        recovered_persisted_fragments = persisted_fragments[len(expected_failed_contents) :]
+        failed_realtime_fragments = realtime_fragments[: len(expected_failed_contents)]
+        recovered_realtime_fragments = realtime_fragments[len(expected_failed_contents) :]
+        failed_persisted_ids = {event["fragment_id"] for event in failed_persisted_fragments}
+        recovered_persisted_ids = {event["fragment_id"] for event in recovered_persisted_fragments}
+        failed_realtime_ids = {event["fragment_id"] for event in failed_realtime_fragments}
+        recovered_realtime_ids = {event["fragment_id"] for event in recovered_realtime_fragments}
+        assert failed_persisted_ids == failed_realtime_ids
+        assert recovered_persisted_ids == recovered_realtime_ids
+
+        persisted_retractions = [event for event in persisted_events if event.get("type") == "fragments_retracted"]
+        realtime_retractions = [event for event in realtime_events if event.get("type") == "fragments_retracted"]
+        assert len(persisted_retractions) == len(realtime_retractions) == 1
+        persisted_retract = persisted_retractions[0]
+        realtime_retract = realtime_retractions[0]
+        assert persisted_retract["reason"] == realtime_retract["reason"] == "generation_discarded"
+        assert set(persisted_retract["fragment_ids"]) == failed_persisted_ids
+        assert set(realtime_retract["fragment_ids"]) == failed_realtime_ids
+        assert not set(persisted_retract["fragment_ids"]) & recovered_persisted_ids
+        assert not set(realtime_retract["fragment_ids"]) & recovered_realtime_ids
+        response_id = persisted_fragments[0]["response_id"]
+        assert all(event["response_id"] == response_id for event in persisted_fragments)
+        assert all(event["response_id"] == response_id for event in realtime_fragments)
+        assert persisted_retract["response_id"] == realtime_retract["response_id"] == response_id
+        persisted_retract_index = persisted_events.index(persisted_retract)
+        realtime_retract_index = realtime_events.index(realtime_retract)
+        assert all(persisted_events.index(event) < persisted_retract_index for event in failed_persisted_fragments)
+        assert all(realtime_events.index(event) < realtime_retract_index for event in failed_realtime_fragments)
+        assert all(persisted_events.index(event) > persisted_retract_index for event in recovered_persisted_fragments)
+        assert all(realtime_events.index(event) > realtime_retract_index for event in recovered_realtime_fragments)
+
+        turn_ends = [event for event in persisted_events if event.get("type") == "turn_end"]
+        response_saved = [event for event in persisted_events if event.get("type") == "response_saved"]
+        assert len(turn_ends) == len(response_saved) == 1
+        turn_end = turn_ends[0]
+        saved_event = response_saved[0]
+        assert turn_end["response_id"] == saved_event["response_id"] == response_id
+        assert turn_end["content"] == recovered_answer
+        assert turn_end["reasoning_content"] == recovered_reasoning
+        assert turn_end["finish_reason"] == "stop"
+        assert saved_event["message_id"] == snapshot["work"].result_message_id
+        assert saved_event["through_event_sequence_no"] == turn_end["event_sequence_no"]
+        assert persisted_events.index(turn_end) < persisted_events.index(saved_event)
+        assert [event["type"] for event in replay if event.get("type") in {"turn_end", "response_saved"}] == ["turn_end", "response_saved"]
+        assert replay[-1]["type"] == "done"
+
+        answers = [message for message in snapshot["messages"] if message.role == MessageRole.ASSISTANT]
+        assert len(answers) == 1
+        assert answers[0].id == snapshot["work"].result_message_id
+        assert answers[0].content == recovered_answer
+        assert answers[0].reasoning_content == recovered_reasoning
+        response = snapshot["work"].execution_state["response"]
+        assert response["choices"][0]["message"]["content"] == recovered_answer
+        assert response["choices"][0]["message"]["reasoning_content"] == recovered_reasoning
+        assert [(item["content"], item["reasoning_content"]) for item in response["history"] if item["role"] == "assistant"] == [(recovered_answer, recovered_reasoning)]
+        history = await _history(factory)
+        assert [(item["content"], item["reasoning_content"]) for item in history if item["role"] == "assistant"] == [(recovered_answer, recovered_reasoning)]
+        assert not any(item["role"] == "err" for item in history)
 
 
 @pytest.mark.asyncio

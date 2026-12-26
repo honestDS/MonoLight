@@ -88,6 +88,7 @@ async def test_consumer_marks_confirmed_execution_unknown_and_does_not_retry(mon
             uid="user-1",
             session_id="session-1",
             profile_id=1,
+            execution_state={},
         )
 
     async def has_events(db, *, work_id: int) -> bool:
@@ -129,6 +130,7 @@ async def test_consumer_marks_confirmed_execution_unknown_when_cancelled(monkeyp
         uid="user-1",
         session_id="session-1",
         profile_id=1,
+        execution_state={},
     )
 
     class FakeSession:

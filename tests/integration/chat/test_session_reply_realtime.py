@@ -497,3 +497,93 @@ async def test_upstream_error_abort_retracts_late_pending_fragment_after_stop_ca
         assert not any(item.get("type") in {"response_saved", "error"} for item in published_events)
     finally:
         await writer.close(abort=True)
+
+
+@pytest.mark.parametrize("flush_before_retraction", [False, True])
+@pytest.mark.asyncio
+async def test_generation_discarded_retracts_only_current_response_fragments(
+    concurrent_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    flush_before_retraction: bool,
+) -> None:
+    work_id, work_sequence_no = await _seed_claimed_work(
+        concurrent_session_factory,
+        dedupe_key=f"realtime-generation-discarded-{flush_before_retraction}",
+    )
+    notifications: list[Notification] = []
+    writer = _create_writer(
+        concurrent_session_factory,
+        monkeypatch,
+        work_id=work_id,
+        work_sequence_no=work_sequence_no,
+        notifications=notifications,
+    )
+    other_response_id = "response-2"
+
+    try:
+        original_fragments = [
+            await writer.publish({"type": "content", "response_id": RESPONSE_ID, "content": "discarded content"}),
+            await writer.publish({"type": "reasoning", "response_id": RESPONSE_ID, "content": "discarded reasoning"}),
+        ]
+        other_fragment = await writer.publish({"type": "content", "response_id": other_response_id, "content": "retained content"})
+        original_fragment_ids = {fragment["fragment_id"] for fragment in original_fragments}
+
+        if flush_before_retraction:
+            await writer.flush()
+
+        first_retraction = await writer.publish(
+            {
+                "type": "response_retracted",
+                "response_id": RESPONSE_ID,
+                "reason": "generation_discarded",
+            }
+        )
+        events_after_first_retraction = _notification_events(notifications)
+        assert _visible_content(events_after_first_retraction) == "retained content"
+
+        replacement_fragments = [
+            await writer.publish({"type": "content", "response_id": RESPONSE_ID, "content": "replacement content"}),
+            await writer.publish({"type": "reasoning", "response_id": RESPONSE_ID, "content": "replacement reasoning"}),
+        ]
+        replacement_fragment_ids = {fragment["fragment_id"] for fragment in replacement_fragments}
+        assert replacement_fragment_ids.isdisjoint(original_fragment_ids)
+        events_before_second_retraction = _notification_events(notifications)
+        assert _visible_content(events_before_second_retraction) == "retained contentreplacement content"
+        assert any(event.get("type") == "reasoning" and event.get("fragment_id") == replacement_fragments[1]["fragment_id"] for event in events_before_second_retraction)
+
+        second_retraction = await writer.publish(
+            {
+                "type": "response_retracted",
+                "response_id": RESPONSE_ID,
+                "reason": "generation_discarded",
+            }
+        )
+
+        live_events = _notification_events(notifications)
+        live_retractions = [event for event in live_events if event.get("type") == "fragments_retracted"]
+        assert len(live_retractions) == 2
+        assert live_retractions[0]["response_id"] == RESPONSE_ID
+        assert set(live_retractions[0]["fragment_ids"]) == original_fragment_ids
+        assert other_fragment["fragment_id"] not in live_retractions[0]["fragment_ids"]
+        assert live_retractions[1]["response_id"] == RESPONSE_ID
+        assert set(live_retractions[1]["fragment_ids"]) == replacement_fragment_ids
+        assert original_fragment_ids.isdisjoint(live_retractions[1]["fragment_ids"])
+        assert other_fragment["fragment_id"] not in live_retractions[1]["fragment_ids"]
+        assert first_retraction["fragment_ids"] == live_retractions[0]["fragment_ids"]
+        assert second_retraction["fragment_ids"] == live_retractions[1]["fragment_ids"]
+        assert _visible_content(live_events) == "retained content"
+
+        persisted_events = [row.event for row in await _load_stream_rows(concurrent_session_factory, work_id)]
+        persisted_retractions = [event for event in persisted_events if event.get("type") == "fragments_retracted"]
+        assert len(persisted_retractions) == 2
+        assert persisted_retractions[0]["response_id"] == RESPONSE_ID
+        assert set(persisted_retractions[0]["fragment_ids"]) == original_fragment_ids
+        assert other_fragment["fragment_id"] not in persisted_retractions[0]["fragment_ids"]
+        assert persisted_retractions[1]["response_id"] == RESPONSE_ID
+        assert set(persisted_retractions[1]["fragment_ids"]) == replacement_fragment_ids
+        assert original_fragment_ids.isdisjoint(persisted_retractions[1]["fragment_ids"])
+        assert other_fragment["fragment_id"] not in persisted_retractions[1]["fragment_ids"]
+        assert _visible_content(persisted_events) == "retained content"
+        assert any(event.get("fragment_id") == other_fragment["fragment_id"] and event.get("response_id") == other_response_id for event in persisted_events)
+    finally:
+        await writer.close(abort=True)

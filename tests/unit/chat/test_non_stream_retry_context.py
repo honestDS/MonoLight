@@ -517,7 +517,16 @@ async def test_dispatcher_resume_uses_checkpoint_without_replaying_initial_messa
 
 
 @pytest.mark.asyncio
-async def test_hidden_stream_content_does_not_prevent_channel_retry(monkeypatch):
+@pytest.mark.parametrize(
+    ("failed_parts", "successful_parts", "is_retry_allowed"),
+    [
+        pytest.param(("content",), ("content",), True, id="content"),
+        pytest.param(("reasoning",), ("reasoning", "content"), True, id="reasoning"),
+        pytest.param(("reasoning", "content"), ("reasoning", "content"), True, id="reasoning-and-content"),
+        pytest.param(("content",), ("content",), False, id="visible-content-no-retry"),
+    ],
+)
+async def test_streamed_output_respects_channel_retry_eligibility(monkeypatch, failed_parts, successful_parts, is_retry_allowed):
     profile = SimpleNamespace(id=1)
     cfg = SimpleNamespace(
         channel=SimpleNamespace(chat_channel=object()),
@@ -531,6 +540,17 @@ async def test_hidden_stream_content_does_not_prevent_channel_retry(monkeypatch)
     selected_models = []
     emitted_events = []
     logger = _Logger()
+    failed_chunks = {
+        "reasoning": "临时思考",
+        "content": "临时正文",
+    }
+    successful_chunks = {
+        "reasoning": "最终思考",
+        "content": "已完成",
+    }
+    successful_reasoning = None
+    if "reasoning" in successful_parts:
+        successful_reasoning = successful_chunks["reasoning"]
 
     async def get_user(db, uid):
         return SimpleNamespace(username="admin")
@@ -551,13 +571,17 @@ async def test_hidden_stream_content_does_not_prevent_channel_retry(monkeypatch)
 
     async def generate_with_stream_callback(**kwargs):
         selected_models.append(kwargs["model_id"])
-        await kwargs["on_content"]("处理中" if kwargs["model_id"] == "model-1" else "已完成")
         if kwargs["model_id"] == "model-1":
+            for part in failed_parts:
+                await kwargs[f"on_{part}"](failed_chunks[part])
             raise LLMException(message="ERR_LLM_UNEXPECTED_ERROR")
+        for part in successful_parts:
+            await kwargs[f"on_{part}"](successful_chunks[part])
         return InternalResponse(
             message=InternalMessage(
                 role=MessageRole.ASSISTANT,
                 content="已完成",
+                reasoning_content=successful_reasoning,
             ),
             model=kwargs["model_id"],
             usage={},
@@ -620,19 +644,19 @@ async def test_hidden_stream_content_does_not_prevent_channel_retry(monkeypatch)
     )
     monkeypatch.setattr(interactive_runtime_module, "save_assistant_message", save_assistant)
 
-    response = await _Dispatcher.dispatch(
-        db=_Session(),
-        message="original request",
-        uid="user-1",
-        session_id="session-1",
-        persisted_initial_message=InternalMessage(
+    dispatch_kwargs = {
+        "db": _Session(),
+        "message": "original request",
+        "uid": "user-1",
+        "session_id": "session-1",
+        "persisted_initial_message": InternalMessage(
             id=1,
             role=MessageRole.USER,
             content="original request",
         ),
-        persisted_profile_id=1,
-        additional_user_messages_fetcher=fetch_additional,
-        execution_resume_state={
+        "persisted_profile_id": 1,
+        "additional_user_messages_fetcher": fetch_additional,
+        "execution_resume_state": {
             "messages": [
                 InternalMessage(
                     role=MessageRole.USER,
@@ -643,13 +667,38 @@ async def test_hidden_stream_content_does_not_prevent_channel_retry(monkeypatch)
             "files_to_user": [],
             "current_turn": 0,
         },
-        stream_event_callback=stream_event_callback,
-        expose_tool_call_content=False,
+        "stream_event_callback": stream_event_callback,
+        "expose_tool_call_content": not is_retry_allowed,
+        "show_tool_calls": not is_retry_allowed,
+    }
+    if not is_retry_allowed:
+        with pytest.raises(LLMException):
+            await _Dispatcher.dispatch(**dispatch_kwargs)
+        generation_events = [event for event in emitted_events if event["type"] in {"reasoning", "content", "response_retracted"}]
+        assert selected_models == ["model-1"]
+        assert [(event["type"], event.get("content")) for event in generation_events] == [(part, failed_chunks[part]) for part in failed_parts]
+        assert all(event["type"] not in {"response_retracted", "turn_end"} for event in emitted_events)
+        return
+
+    response = await _Dispatcher.dispatch(**dispatch_kwargs)
+    generation_events = [event for event in emitted_events if event["type"] in {"reasoning", "content", "response_retracted"}]
+    expected_events = [(part, failed_chunks[part]) for part in failed_parts]
+    expected_events.extend(
+        [
+            ("response_retracted", None),
+            *((part, successful_chunks[part]) for part in successful_parts),
+        ]
     )
+    assert [(event["type"], event.get("content")) for event in generation_events] == expected_events
 
     assert selected_models == ["model-1", "model-2"]
-    assert [event["content"] for event in emitted_events if event["type"] == "content"] == ["已完成"]
-    assert LLMResponse.model_validate(response).choices[0].message.content == "已完成"
+    retraction_event = generation_events[len(failed_parts)]
+    assert retraction_event["reason"] == "generation_discarded"
+    assert all(event["response_id"] == retraction_event["response_id"] for event in generation_events)
+    assert response["choices"][0]["message"]["content"] == "已完成"
+    assert response["choices"][0]["message"].get("reasoning_content") == successful_reasoning
+    response_text = json.dumps(response, ensure_ascii=False)
+    assert all(chunk not in response_text for chunk in failed_chunks.values())
 
 
 @pytest.mark.asyncio
@@ -809,11 +858,22 @@ async def test_hidden_tool_round_suppresses_reasoning_but_keeps_final_round_reas
         ],
     )
 
-    reasoning_events = [event for event in emitted_events if event["type"] == "reasoning"]
-    assert [event["content"] for event in reasoning_events] == ["final round reasoning"]
+    generation_events = [event for event in emitted_events if event["type"] in {"reasoning", "response_retracted", "content"}]
+    assert [event["type"] for event in generation_events] == [
+        "reasoning",
+        "response_retracted",
+        "reasoning",
+        "content",
+    ]
+    assert generation_events[0]["content"] == "tool round reasoning"
+    assert generation_events[1]["reason"] == "generation_discarded"
+    assert generation_events[0]["response_id"] == generation_events[1]["response_id"]
+    assert generation_events[2]["content"] == "final round reasoning"
+    assert generation_events[3]["content"] == "finished"
     assert all(event["type"] not in {"tool_start", "tool_end"} for event in emitted_events)
     assert response["choices"][0]["message"]["content"] == "finished"
     assert response["choices"][0]["message"]["reasoning_content"] == "final round reasoning"
+    assert [item["content"] for item in response["history"] if item.get("role") == MessageRole.ASSISTANT] == ["finished"]
     assert all(item.get("role") != MessageRole.TOOL for item in response["history"])
     assert all(not item.get("tool_calls") for item in response["history"])
 

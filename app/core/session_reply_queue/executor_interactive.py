@@ -209,7 +209,7 @@ async def _publish_interactive_work_stream_event(
     response_id = event.get("response_id")
     if event.get("type") == "response_retracted":
         stream_state.turn_end_content_by_response_id.pop(response_id, None)
-        if event.get("reason") == "persistence_failed":
+        if event.get("reason") in {"persistence_failed", "generation_discarded"}:
             return
         await send_session_stream_event(stream_state.uid, stream_state.session_id, persisted_event)
         return
@@ -798,29 +798,18 @@ async def _dispatch_interactive_work(
         await stream_state.writer.publish({"type": "stream_start"})
 
         response = None
-        buffered_generation_events: list[dict[str, Any]] = []
         async for event in ChatDispatcher.dispatch_stream(
             **dispatch_kwargs,
             context_summary_events_requested=context_summary_events_requested,
             raise_errors=True,
         ):
             event_type = event.get("type")
-            if is_subagent_board_review and event_type in {"content", "reasoning", "agent_loop_output"}:
-                buffered_generation_events.append(event)
-                continue
             if event_type == "error":
                 error_message = str(event.get("message") or t(ERR_LLM_UNEXPECTED_ERROR))
                 raise RuntimeError(error_message)
-            if event_type == "turn_end":
-                for buffered_event in buffered_generation_events:
-                    await _publish_interactive_work_stream_event(stream_state, buffered_event)
-                buffered_generation_events.clear()
             response_id = event.get("response_id")
-            if event_type == "response_retracted" and isinstance(response_id, str) and response_id.strip():
-                buffered_generation_events[:] = [buffered_event for buffered_event in buffered_generation_events if not (buffered_event.get("type") == "content" and buffered_event.get("response_id") == response_id)]
             if event_type in {"done", "external_wait", "execution_yield"}:
                 response = event.get("response")
-                buffered_generation_events.clear()
             if event_type == "done" and isinstance(response, dict) and isinstance(response_id, str) and response_id:
                 response = {**response, "response_id": response_id}
             if event_type in {"done", "external_wait", "execution_yield"}:

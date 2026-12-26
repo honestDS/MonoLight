@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Callable
 
@@ -14,6 +15,7 @@ from app.core.constants import (
     ERR_LLM_UNEXPECTED_ERROR,
     ERR_SESSION_REPLY_FINAL_MESSAGE_NOT_PERSISTED,
     GOAL_EXECUTION_PHASE_RUNNING,
+    SESSION_REPLY_INPUT_WAKEUP_INFO_KEY,
     SESSION_REPLY_STREAM_PUBLISHER_INFO_KEY,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
 )
@@ -136,9 +138,12 @@ async def execute_session_reply_work(
     worker_id: str,
     *,
     stream_publisher: Callable[[Notification], bool] | None = None,
+    input_wakeup: asyncio.Event | None = None,
 ) -> None:
     """执行已领取的会话回复工作并完成结果投递。"""
     async with AsyncSessionLocal() as db:
+        if input_wakeup is not None:
+            db.info[SESSION_REPLY_INPUT_WAKEUP_INFO_KEY] = input_wakeup
         if stream_publisher is not None:
             db.info[SESSION_REPLY_STREAM_PUBLISHER_INFO_KEY] = stream_publisher
         work = await session_reply_work_item_crud.get(db, work_id)
