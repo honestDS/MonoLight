@@ -1,5 +1,6 @@
 import time
 from collections.abc import AsyncGenerator
+from copy import deepcopy
 from datetime import timedelta
 
 import pytest
@@ -1038,3 +1039,792 @@ async def test_consumer_cleanup_stops_at_per_run_limit(monkeypatch):
     assert sum(cleanup_batch_sizes) == consumer_module.SESSION_REPLY_CLEANUP_MAX_ITEMS_PER_RUN
     assert cleanup_batch_sizes == [consumer_module.SESSION_REPLY_CLEANUP_BATCH_SIZE] * 10
     assert sleep_calls == [0] * 9
+
+
+@pytest.mark.parametrize("release_only", [False, True])
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"id": "origin-ledger-missing", "retain_candidate": True, "ledger": "missing"},
+        {"id": "origin-ledger-json-null", "retain_candidate": True, "ledger": "null"},
+        {"id": "ledger-empty-object-no-origin-fallback", "retain_candidate": False, "ledger": "empty"},
+        {"id": "ledger-candidate-unconsumed", "retain_candidate": True, "ledger": "candidate"},
+        {"id": "ledger-candidate-consumed", "retain_candidate": False, "ledger": "candidate-consumed"},
+        {"id": "ledger-candidate-identity-mismatch", "retain_candidate": False, "ledger": "candidate-wrong-identity"},
+        {"id": "ledger-other-work", "retain_candidate": False, "ledger": "control"},
+        {
+            "id": "ledger-candidate-origin-identity-mismatch",
+            "retain_candidate": True,
+            "ledger": "candidate",
+            "origin_identity": "mismatch",
+        },
+        {
+            "id": "ledger-candidate-task-uid-mismatch",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "task_scope": {"uid": "user-2", "session_id": "session-foreign", "profile_id": 3},
+        },
+        {
+            "id": "ledger-candidate-task-session-mismatch",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "task_scope": {"session_id": "session-2"},
+        },
+        {
+            "id": "ledger-candidate-task-profile-mismatch",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "task_scope": {"profile_id": 2},
+        },
+        {"id": "origin-auto-reply-disabled", "retain_candidate": False, "ledger": "missing", "auto_reply": False},
+        {"id": "ledger-candidate-auto-reply-disabled", "retain_candidate": False, "ledger": "candidate", "auto_reply": False},
+        {
+            "id": "origin-reply-succeeded",
+            "retain_candidate": False,
+            "ledger": "missing",
+            "reply_status": BackgroundTaskReplyStatus.SUCCEEDED,
+        },
+        {
+            "id": "ledger-candidate-reply-succeeded",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "reply_status": BackgroundTaskReplyStatus.SUCCEEDED,
+        },
+        {
+            "id": "origin-task-cancelled",
+            "retain_candidate": False,
+            "ledger": "missing",
+            "task_status": BackgroundTaskStatus.CANCELLED,
+        },
+        {
+            "id": "ledger-candidate-task-cancelled",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "task_status": BackgroundTaskStatus.CANCELLED,
+        },
+        {
+            "id": "candidate-merged",
+            "retain_candidate": True,
+            "ledger": "candidate",
+            "candidate_status": SessionReplyWorkStatus.MERGED,
+        },
+        {
+            "id": "candidate-failed",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "candidate_status": SessionReplyWorkStatus.FAILED,
+        },
+        {
+            "id": "candidate-cancelled",
+            "retain_candidate": False,
+            "ledger": "candidate",
+            "candidate_status": SessionReplyWorkStatus.CANCELLED,
+        },
+    ],
+    ids=lambda case: case["id"],
+)
+@pytest.mark.asyncio
+async def test_cleanup_external_background_task_delivery_retention_boundaries(subagent_database, case, release_only):
+    crud = CRUDSessionReplyWorkItem()
+    scenario = deepcopy(case)
+    candidate_status = scenario.get("candidate_status", SessionReplyWorkStatus.SUCCEEDED)
+    task_status = scenario.get("task_status", BackgroundTaskStatus.SUCCEEDED)
+    auto_reply = scenario.get("auto_reply", True)
+    reply_status = scenario.get("reply_status", BackgroundTaskReplyStatus.PENDING)
+    origin_identity = scenario.get("origin_identity", "candidate")
+    task_scope = {
+        "uid": "user-1",
+        "session_id": "session-1",
+        "profile_id": 1,
+    }
+    task_scope.update(scenario.get("task_scope", {}))
+
+    async with subagent_database() as db:
+        db.add(User(uid="user-2", username="cleanup-user-2"))
+        await db.flush()
+        db.add_all(
+            [
+                Profile(id=2, uid="user-1", name="cleanup-profile-2", configs={}),
+                Profile(id=3, uid="user-2", name="cleanup-profile-3", configs={}),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                ChatSession(session_id="session-2", uid="user-1", profile_id=1),
+                ChatSession(session_id="session-foreign", uid="user-2", profile_id=3),
+            ]
+        )
+        await db.commit()
+
+        candidate, candidate_created = await crud.enqueue(
+            db,
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id=f"external-delivery-candidate:{scenario['id']}",
+            dedupe_key=f"external-delivery-candidate:{scenario['id']}",
+            work_category=SessionReplyWorkCategory.FOREGROUND,
+            commit=False,
+        )
+        assert candidate_created is True and candidate.id is not None
+        candidate.status = candidate_status
+        candidate_id = candidate.id
+
+        control, control_created = await crud.enqueue(
+            db,
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id=f"external-delivery-control:{scenario['id']}",
+            dedupe_key=f"external-delivery-control:{scenario['id']}",
+            work_category=SessionReplyWorkCategory.FOREGROUND,
+            commit=False,
+        )
+        assert control_created is True and control.id is not None
+        control.status = SessionReplyWorkStatus.FAILED
+        control_id = control.id
+
+        ledger_entries = {
+            "candidate": {
+                str(candidate_id): {
+                    "identity": candidate.dedupe_key,
+                    "consumed": False,
+                }
+            },
+            "candidate-consumed": {
+                str(candidate_id): {
+                    "identity": candidate.dedupe_key,
+                    "consumed": True,
+                }
+            },
+            "candidate-wrong-identity": {
+                str(candidate_id): {
+                    "identity": control.dedupe_key,
+                    "consumed": False,
+                }
+            },
+            "control": {
+                str(control_id): {
+                    "identity": control.dedupe_key,
+                    "consumed": False,
+                }
+            },
+        }
+        ledger_updates = {
+            "missing": {},
+            "null": {"terminal_watch_deliveries": None},
+            "empty": {"terminal_watch_deliveries": {}},
+            "candidate": {"terminal_watch_deliveries": ledger_entries["candidate"]},
+            "candidate-consumed": {"terminal_watch_deliveries": ledger_entries["candidate-consumed"]},
+            "candidate-wrong-identity": {"terminal_watch_deliveries": ledger_entries["candidate-wrong-identity"]},
+            "control": {"terminal_watch_deliveries": ledger_entries["control"]},
+        }
+        extra = {
+            "auto_terminal_watch": True,
+            "origin_work_id": candidate_id,
+            "origin_work_identity": {
+                "candidate": candidate.dedupe_key,
+                "mismatch": control.dedupe_key,
+            }[origin_identity],
+        }
+        extra.update(ledger_updates[scenario["ledger"]])
+        task = BackgroundTask(
+            **task_scope,
+            tool_call_id=f"external-delivery-task:{scenario['id']}",
+            tool_name="terminal_watch",
+            status=task_status,
+            arguments={},
+            result={"status": "succeeded", "content": "external delivery"},
+            auto_reply=auto_reply,
+            reply_status=reply_status,
+            extra=extra,
+        )
+        db.add(task)
+        await db.flush()
+        assert task.id is not None
+        task_id = task.id
+
+        checkpoint = {"messages": [{"role": "user", "content": f"shared checkpoint {scenario['id']}"}]}
+        await crud.save_checkpoint(db, candidate_id, checkpoint)
+        await crud.save_checkpoint(db, control_id, checkpoint)
+        checkpoint_message_id = (
+            await db.execute(
+                select(SessionReplyCheckpointMessageReference.message_id).where(
+                    SessionReplyCheckpointMessageReference.work_id == candidate_id,
+                    SessionReplyCheckpointMessageReference.kind == "checkpoint",
+                )
+            )
+        ).scalar_one()
+        assert (
+            await db.execute(
+                select(SessionReplyCheckpointMessageReference.message_id).where(
+                    SessionReplyCheckpointMessageReference.work_id == control_id,
+                    SessionReplyCheckpointMessageReference.kind == "checkpoint",
+                )
+            )
+        ).scalar_one() == checkpoint_message_id
+        await db.commit()
+
+        expected_candidate_ids = set()
+        expected_checkpoint_message_ids = set()
+        expected_checkpoint = None
+        deleted_count = 2
+        deleted_message_count = 1
+        if scenario["retain_candidate"]:
+            expected_candidate_ids = {candidate_id}
+            expected_checkpoint_message_ids = {checkpoint_message_id}
+            expected_checkpoint = checkpoint
+            deleted_count = 1
+            deleted_message_count = 0
+
+        if release_only:
+            released_count = await crud.release_completed_checkpoints(db)
+            await db.commit()
+            assert released_count == deleted_count
+            remaining_work = (await db.execute(select(SessionReplyWorkItem))).scalars().all()
+            assert {work.id for work in remaining_work} == {candidate_id, control_id}
+            assert {work.id: work.status for work in remaining_work} == {
+                candidate_id: candidate_status,
+                control_id: SessionReplyWorkStatus.FAILED,
+            }
+            assert {row.work_id for row in (await db.execute(select(SessionReplyWorkCheckpoint))).scalars().all()} == expected_candidate_ids
+            assert {(row.work_id, row.message_id) for row in (await db.execute(select(SessionReplyCheckpointMessageReference))).scalars().all()} == {(work_id, checkpoint_message_id) for work_id in expected_candidate_ids}
+            checkpoint_messages = (await db.execute(select(SessionReplyCheckpointMessage))).scalars().all()
+            assert {row.id for row in checkpoint_messages} == {checkpoint_message_id}
+            assert checkpoint_messages[0].payload == checkpoint["messages"][0]
+            assert await crud.get_checkpoint(db, candidate_id) == expected_checkpoint
+            assert await crud.get_checkpoint(db, control_id) is None
+            assert set((await db.execute(select(BackgroundTask.id))).scalars().all()) == {task_id}
+            return
+
+        result = await crud.cleanup_terminal_items(db, retention_limit=0)
+        assert result == SessionReplyCleanupResult(
+            work_items=deleted_count,
+            checkpoint_messages=deleted_message_count,
+        )
+        assert set((await db.execute(select(SessionReplyWorkItem.id))).scalars().all()) == expected_candidate_ids
+        assert {row.work_id for row in (await db.execute(select(SessionReplyWorkCheckpoint))).scalars().all()} == expected_candidate_ids
+        assert {(row.work_id, row.message_id) for row in (await db.execute(select(SessionReplyCheckpointMessageReference))).scalars().all()} == {(work_id, checkpoint_message_id) for work_id in expected_candidate_ids}
+        assert {row.id for row in (await db.execute(select(SessionReplyCheckpointMessage))).scalars().all()} == expected_checkpoint_message_ids
+        assert await crud.get_checkpoint(db, candidate_id) == expected_checkpoint
+        assert await crud.get_checkpoint(db, control_id) is None
+        assert set((await db.execute(select(BackgroundTask.id))).scalars().all()) == {task_id}
+
+
+@pytest.mark.parametrize("release_only", [False, True])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"id": "pending-origin", "task_status": BackgroundTaskStatus.PENDING, "retain_candidate": True},
+        {"id": "running-origin", "task_status": BackgroundTaskStatus.RUNNING, "retain_candidate": True},
+        {"id": "succeeded-pending-tools", "wait_field": "pending_tools", "retain_candidate": True},
+        {
+            "id": "failed-terminal-watch-waits",
+            "task_status": BackgroundTaskStatus.FAILED,
+            "tool_name": "terminal_watch",
+            "wait_field": "terminal_watch_waits",
+            "retain_candidate": True,
+        },
+        {
+            "id": "cancelled-pending-tools",
+            "task_status": BackgroundTaskStatus.CANCELLED,
+            "wait_field": "pending_tools",
+            "retain_candidate": True,
+        },
+        {"id": "succeeded-without-wait", "retain_candidate": False},
+        {
+            "id": "different-task-in-wait-slot",
+            "wait_field": "pending_tools",
+            "waiting_task": "other",
+            "retain_candidate": False,
+        },
+        {
+            "id": "handled-owner",
+            "wait_field": "pending_tools",
+            "task_extra": {"reply_owner": {"status": "handled"}},
+            "retain_candidate": False,
+        },
+        {
+            "id": "routed-owner",
+            "wait_field": "pending_tools",
+            "task_extra": {"reply_owner": {"status": "routed"}},
+            "retain_candidate": True,
+        },
+        {
+            "id": "cancelled-terminal-subscription",
+            "task_status": BackgroundTaskStatus.CANCELLED,
+            "wait_field": "pending_tools",
+            "task_extra": {"terminal_watch_subscription": True},
+            "retain_candidate": False,
+        },
+        {
+            "id": "failed-terminal-subscription",
+            "task_status": BackgroundTaskStatus.FAILED,
+            "wait_field": "pending_tools",
+            "task_extra": {"terminal_watch_subscription": True},
+            "retain_candidate": True,
+        },
+        {
+            "id": "running-auto-terminal-watch",
+            "task_status": BackgroundTaskStatus.RUNNING,
+            "task_extra": {"auto_terminal_watch": True},
+            "retain_candidate": False,
+        },
+        {
+            "id": "succeeded-auto-terminal-watch-wait",
+            "wait_field": "pending_tools",
+            "task_extra": {"auto_terminal_watch": True},
+            "retain_candidate": False,
+        },
+        {
+            "id": "origin-identity-mismatch",
+            "wait_field": "pending_tools",
+            "origin_work_identity": "source-recovery-foreign-identity",
+            "retain_candidate": False,
+        },
+    ],
+    ids=lambda scenario: scenario["id"],
+)
+@pytest.mark.asyncio
+async def test_cleanup_background_source_task_recovery_protection(subagent_database, scenario, release_only):
+    crud = CRUDSessionReplyWorkItem()
+    scenario = deepcopy(scenario)
+    task_status = scenario.get("task_status", BackgroundTaskStatus.SUCCEEDED)
+    task_tool_name = scenario.get("tool_name", "external_tool")
+    wait_field = scenario.get("wait_field")
+    retain_candidate = scenario.get("retain_candidate", False)
+
+    async with subagent_database() as db:
+        candidate, candidate_created = await crud.enqueue(
+            db,
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id=f"source-recovery-candidate:{scenario['id']}",
+            dedupe_key=f"source-recovery-candidate:{scenario['id']}",
+            work_category=SessionReplyWorkCategory.FOREGROUND,
+            commit=False,
+        )
+        assert candidate_created is True and candidate.id is not None
+        candidate.status = SessionReplyWorkStatus.SUCCEEDED
+        candidate_id = candidate.id
+
+        control, control_created = await crud.enqueue(
+            db,
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id=f"source-recovery-control:{scenario['id']}",
+            dedupe_key=f"source-recovery-control:{scenario['id']}",
+            work_category=SessionReplyWorkCategory.FOREGROUND,
+            commit=False,
+        )
+        assert control_created is True and control.id is not None
+        control.status = SessionReplyWorkStatus.FAILED
+        control_id = control.id
+
+        task_extra = {
+            "origin_work_id": candidate_id,
+            "origin_work_identity": scenario.get("origin_work_identity", candidate.dedupe_key),
+        }
+        task_extra.update(scenario.get("task_extra", {}))
+        task = BackgroundTask(
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            tool_call_id=f"source-recovery-task:{scenario['id']}",
+            tool_name=task_tool_name,
+            status=task_status,
+            arguments={},
+            auto_reply=False,
+            reply_status=BackgroundTaskReplyStatus.NONE,
+            extra=task_extra,
+        )
+        db.add(task)
+        await db.flush()
+        assert task.id is not None
+        waiting_task_id = task.id
+        expected_task_ids = {task.id}
+
+        if scenario.get("waiting_task", "source") == "other":
+            other_task = BackgroundTask(
+                uid="user-1",
+                session_id="session-1",
+                profile_id=1,
+                tool_call_id=f"source-recovery-other-task:{scenario['id']}",
+                tool_name="external_tool",
+                status=BackgroundTaskStatus.SUCCEEDED,
+                arguments={},
+                auto_reply=False,
+                reply_status=BackgroundTaskReplyStatus.NONE,
+                extra={},
+            )
+            db.add(other_task)
+            await db.flush()
+            assert other_task.id is not None
+            waiting_task_id = other_task.id
+            expected_task_ids.add(other_task.id)
+
+        candidate_state = {**candidate.execution_state}
+        if wait_field is not None:
+            candidate_state[wait_field] = [
+                {
+                    "task_id": waiting_task_id,
+                    "tool_call_id": task.tool_call_id,
+                    "tool_name": task.tool_name,
+                }
+            ]
+        candidate.execution_state = candidate_state
+        db.add(candidate)
+        await db.flush()
+        assert candidate.execution_state["work_category"] == SessionReplyWorkCategory.FOREGROUND.value
+
+        candidate_checkpoint = {"messages": [{"role": "user", "content": f"candidate checkpoint {scenario['id']}"}]}
+        control_checkpoint = {"messages": [{"role": "user", "content": f"control checkpoint {scenario['id']}"}]}
+        await crud.save_checkpoint(db, candidate_id, candidate_checkpoint)
+        await crud.save_checkpoint(db, control_id, control_checkpoint)
+        candidate_checkpoint_message_id = (
+            await db.execute(
+                select(SessionReplyCheckpointMessageReference.message_id).where(
+                    SessionReplyCheckpointMessageReference.work_id == candidate_id,
+                    SessionReplyCheckpointMessageReference.kind == "checkpoint",
+                )
+            )
+        ).scalar_one()
+        control_checkpoint_message_id = (
+            await db.execute(
+                select(SessionReplyCheckpointMessageReference.message_id).where(
+                    SessionReplyCheckpointMessageReference.work_id == control_id,
+                    SessionReplyCheckpointMessageReference.kind == "checkpoint",
+                )
+            )
+        ).scalar_one()
+        await db.commit()
+
+        expected_candidate_ids = set()
+        expected_reference_ids = set()
+        expected_candidate_checkpoint = None
+        if retain_candidate:
+            expected_candidate_ids.add(candidate_id)
+            expected_reference_ids.add((candidate_id, candidate_checkpoint_message_id))
+            expected_candidate_checkpoint = candidate_checkpoint
+
+        expected_work_ids = set(expected_candidate_ids)
+        expected_work_statuses = {}
+        expected_checkpoint_message_ids = {candidate_checkpoint_message_id, control_checkpoint_message_id}
+
+        if release_only:
+            released_count = await crud.release_completed_checkpoints(db)
+            await db.commit()
+            expected_work_ids.update({candidate_id, control_id})
+            expected_work_statuses = {
+                candidate_id: SessionReplyWorkStatus.SUCCEEDED,
+                control_id: SessionReplyWorkStatus.FAILED,
+            }
+            assert released_count == 2 - len(expected_candidate_ids)
+
+        if not release_only:
+            result = await crud.cleanup_terminal_items(db, retention_limit=0)
+            expected_checkpoint_message_ids = set()
+            assert result == SessionReplyCleanupResult(
+                work_items=2 - len(expected_candidate_ids),
+                checkpoint_messages=2 - len(expected_candidate_ids),
+            )
+
+        if not release_only and retain_candidate:
+            expected_work_statuses[candidate_id] = SessionReplyWorkStatus.SUCCEEDED
+            expected_checkpoint_message_ids.add(candidate_checkpoint_message_id)
+
+        remaining_work = (await db.execute(select(SessionReplyWorkItem))).scalars().all()
+        assert {work.id for work in remaining_work} == expected_work_ids
+        assert {work.id: work.status for work in remaining_work} == expected_work_statuses
+        assert {row.work_id for row in (await db.execute(select(SessionReplyWorkCheckpoint))).scalars().all()} == expected_candidate_ids
+        assert {(row.work_id, row.message_id) for row in (await db.execute(select(SessionReplyCheckpointMessageReference))).scalars().all()} == expected_reference_ids
+        assert {row.id for row in (await db.execute(select(SessionReplyCheckpointMessage))).scalars().all()} == expected_checkpoint_message_ids
+        assert await crud.get_checkpoint(db, candidate_id) == expected_candidate_checkpoint
+        assert await crud.get_checkpoint(db, control_id) is None
+        assert set((await db.execute(select(BackgroundTask.id))).scalars().all()) == expected_task_ids
+
+
+@pytest.mark.parametrize("targeted", [False, True])
+@pytest.mark.asyncio
+async def test_release_completed_checkpoints_uses_reference_candidates_and_batch_boundaries(subagent_database, targeted):
+    crud = CRUDSessionReplyWorkItem()
+    shared_payload = [{"role": "user", "content": "shared checkpoint payload"}]
+    shared_checkpoint = {"messages": shared_payload, "stage": "shared"}
+    checkpoint_only = {"messages": [], "stage": "checkpoint-only"}
+    work_specs = [
+        (SessionReplyWorkStatus.SUCCEEDED, {"work_category": SessionReplyWorkCategory.FOREGROUND.value, "marker": "no-data"}, None, None),
+        (SessionReplyWorkStatus.SUCCEEDED, {"work_category": SessionReplyWorkCategory.FOREGROUND.value, "marker": "protected"}, None, None),
+        (SessionReplyWorkStatus.RUNNING, {"work_category": SessionReplyWorkCategory.FOREGROUND.value, "marker": "running"}, "cleanup-worker-3", int(time.time()) + 300),
+        (SessionReplyWorkStatus.SUCCEEDED, {"work_category": SessionReplyWorkCategory.FOREGROUND.value, "marker": "checkpoint-only"}, None, None),
+        (SessionReplyWorkStatus.SUCCEEDED, {"work_category": SessionReplyWorkCategory.FOREGROUND.value, "marker": "frozen-only"}, None, None),
+        (SessionReplyWorkStatus.SUCCEEDED, {"work_category": SessionReplyWorkCategory.FOREGROUND.value, "marker": "checkpoint-and-frozen"}, None, None),
+    ]
+
+    async with subagent_database() as db:
+        works = []
+        for position, (status, execution_state, locked_by, lock_until) in enumerate(work_specs, start=1):
+            work, created = await crud.enqueue(
+                db,
+                uid="user-1",
+                session_id="session-1",
+                profile_id=1,
+                work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+                source_type=SessionReplySourceType.USER_MESSAGE,
+                source_id=f"checkpoint-release-work:{position}",
+                dedupe_key=f"checkpoint-release-work:{position}",
+                work_category=SessionReplyWorkCategory.FOREGROUND,
+                commit=False,
+            )
+            assert created is True and work.id is not None
+            work.status = status
+            work.locked_by = locked_by
+            work.lock_until = lock_until
+            work.execution_state = execution_state
+            db.add(work)
+            works.append(work)
+
+        work1, work2, work3, work4, work5, work6 = works
+        assert all(work.id is not None for work in works)
+
+        protected_task = BackgroundTask(
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            tool_call_id="checkpoint-release-background-task",
+            tool_name="external_tool",
+            status=BackgroundTaskStatus.RUNNING,
+            arguments={},
+            auto_reply=False,
+            reply_status=BackgroundTaskReplyStatus.NONE,
+            extra={
+                "origin_work_id": work2.id,
+                "origin_work_identity": work2.dedupe_key,
+            },
+        )
+        db.add(protected_task)
+        await db.flush()
+        assert protected_task.id is not None
+
+        await crud.save_checkpoint(db, work2.id, shared_checkpoint)
+        await crud.save_checkpoint(db, work3.id, shared_checkpoint)
+        await crud.save_checkpoint(db, work4.id, checkpoint_only)
+        await crud.save_checkpoint(db, work6.id, shared_checkpoint)
+        frozen_message_ids = {
+            5: await crud.save_frozen_context(db, work5.id, shared_payload),
+            6: await crud.save_frozen_context(db, work6.id, shared_payload),
+        }
+        for position, message_ids in frozen_message_ids.items():
+            work = works[position - 1]
+            work.execution_state = {
+                **work.execution_state,
+                "frozen_context_message_ids": message_ids,
+            }
+            db.add(work)
+        await db.flush()
+
+        shared_message_id = (
+            await db.execute(
+                select(SessionReplyCheckpointMessageReference.message_id).where(
+                    SessionReplyCheckpointMessageReference.work_id == work2.id,
+                    SessionReplyCheckpointMessageReference.kind == "checkpoint",
+                )
+            )
+        ).scalar_one()
+        await db.commit()
+
+        expected_work_ids = {work.id for work in works}
+        expected_work_statuses = {work.id: work.status for work in works}
+        expected_states = {work.id: deepcopy(work.execution_state) for work in works}
+        expected_checkpoint_work_ids = {work2.id, work3.id, work4.id, work6.id}
+        expected_references = {
+            (work2.id, "checkpoint", shared_message_id),
+            (work3.id, "checkpoint", shared_message_id),
+            (work5.id, "frozen", shared_message_id),
+            (work6.id, "checkpoint", shared_message_id),
+            (work6.id, "frozen", shared_message_id),
+        }
+        expected_checkpoints = {
+            work1.id: None,
+            work2.id: shared_checkpoint,
+            work3.id: shared_checkpoint,
+            work4.id: checkpoint_only,
+            work5.id: None,
+            work6.id: shared_checkpoint,
+        }
+        expected_frozen = {work5.id: shared_payload, work6.id: shared_payload}
+        selected_work_ids = None
+        if targeted:
+            selected_work_ids = [work4.id, work5.id, work6.id]
+
+        async def _assert_persisted_state():
+            persisted_work = list((await db.execute(select(SessionReplyWorkItem).order_by(SessionReplyWorkItem.id).execution_options(populate_existing=True))).scalars().all())
+            assert {work.id for work in persisted_work} == expected_work_ids
+            assert {work.id: work.status for work in persisted_work} == expected_work_statuses
+            assert {work.id: work.execution_state for work in persisted_work} == expected_states
+
+            checkpoint_rows = (await db.execute(select(SessionReplyWorkCheckpoint))).scalars().all()
+            assert {row.work_id for row in checkpoint_rows} == expected_checkpoint_work_ids
+
+            reference_result = await db.execute(
+                select(
+                    SessionReplyCheckpointMessageReference.work_id,
+                    SessionReplyCheckpointMessageReference.kind,
+                    SessionReplyCheckpointMessageReference.message_id,
+                )
+            )
+            assert set(reference_result.tuples().all()) == expected_references
+
+            message_rows = list((await db.execute(select(SessionReplyCheckpointMessage).order_by(SessionReplyCheckpointMessage.id).execution_options(populate_existing=True))).scalars().all())
+            assert [(row.id, row.uid, row.session_id, row.payload) for row in message_rows] == [(shared_message_id, "user-1", "session-1", shared_payload[0])]
+
+            for work_id, expected_checkpoint in expected_checkpoints.items():
+                assert await crud.get_checkpoint(db, work_id) == expected_checkpoint
+
+            persisted_work_by_id = {work.id: work for work in persisted_work}
+            for work_id, expected_frozen_context in expected_frozen.items():
+                assert await crud.get_frozen_context(db, persisted_work_by_id[work_id]) == expected_frozen_context
+
+            assert (await db.execute(select(BackgroundTask.id).where(BackgroundTask.id == protected_task.id))).scalar_one() == protected_task.id
+
+        assert await crud.release_completed_checkpoints(db, work_ids=selected_work_ids, batch_size=0) == 0
+        assert await crud.release_completed_checkpoints(db, work_ids=[], batch_size=1) == 0
+        await db.commit()
+        await _assert_persisted_state()
+
+        for released_work_id in [work4.id, work5.id, work6.id]:
+            assert await crud.release_completed_checkpoints(db, work_ids=selected_work_ids, batch_size=1) == 1
+            expected_checkpoint_work_ids.discard(released_work_id)
+            remaining_references = set()
+            for reference in expected_references:
+                if reference[0] != released_work_id:
+                    remaining_references.add(reference)
+            expected_references = remaining_references
+            expected_states[released_work_id].pop("frozen_context_message_ids", None)
+            expected_checkpoints[released_work_id] = None
+            if released_work_id in expected_frozen:
+                expected_frozen[released_work_id] = None
+            await db.commit()
+            await _assert_persisted_state()
+
+        assert await crud.release_completed_checkpoints(db, work_ids=selected_work_ids, batch_size=1) == 0
+        await db.commit()
+        await _assert_persisted_state()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_terminal_items_excludes_protected_work_from_retention_limit(subagent_database):
+    crud = CRUDSessionReplyWorkItem()
+    now = get_local_time()
+    old_time = now - timedelta(days=1)
+    protected_checkpoint = {"messages": [{"role": "user", "content": "protected retention checkpoint"}]}
+    oldest_checkpoint = {"messages": [{"role": "user", "content": "oldest retention checkpoint"}]}
+
+    async with subagent_database() as db:
+        works = []
+        for index in range(301):
+            work, created = await crud.enqueue(
+                db,
+                uid="user-1",
+                session_id="session-1",
+                profile_id=1,
+                work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+                source_type=SessionReplySourceType.USER_MESSAGE,
+                source_id=f"retention-count:{index}",
+                dedupe_key=f"retention-count:{index}",
+                work_category=SessionReplyWorkCategory.FOREGROUND,
+                commit=False,
+            )
+            assert created is True and work.id is not None
+            work.status = SessionReplyWorkStatus.SUCCEEDED
+            work.updated_at = old_time + timedelta(seconds=index)
+            works.append(work)
+
+        protected_work = works[0]
+        oldest_ordinary_work = works[1]
+        protected_task = BackgroundTask(
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            tool_call_id="retention-protected-task",
+            tool_name="external_tool",
+            status=BackgroundTaskStatus.RUNNING,
+            arguments={},
+            auto_reply=False,
+            reply_status=BackgroundTaskReplyStatus.NONE,
+            extra={
+                "origin_work_id": protected_work.id,
+                "origin_work_identity": protected_work.dedupe_key,
+            },
+        )
+        db.add(protected_task)
+        db.add(
+            SessionReplyStreamEvent(
+                work_id=oldest_ordinary_work.id,
+                sequence_no=1,
+                event={"type": "content", "content": "oldest ordinary history"},
+            )
+        )
+        await db.flush()
+        assert protected_task.id is not None
+        await crud.save_checkpoint(db, protected_work.id, protected_checkpoint)
+        await crud.save_checkpoint(db, oldest_ordinary_work.id, oldest_checkpoint)
+        await db.commit()
+
+        first_result = await crud.cleanup_terminal_items(db)
+        initial_work_ids = {work.id for work in works}
+        assert first_result.work_items == 0
+        assert first_result.stream_events == 0
+        assert len((await db.execute(select(SessionReplyWorkItem))).scalars().all()) == 301
+        assert {work.id for work in (await db.execute(select(SessionReplyWorkItem))).scalars().all()} == initial_work_ids
+        assert {event.work_id for event in (await db.execute(select(SessionReplyStreamEvent))).scalars().all()} == {oldest_ordinary_work.id}
+        assert await crud.get_checkpoint(db, protected_work.id) == protected_checkpoint
+        assert await crud.get_checkpoint(db, oldest_ordinary_work.id) is None
+
+        latest_work, latest_created = await crud.enqueue(
+            db,
+            uid="user-1",
+            session_id="session-1",
+            profile_id=1,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id="retention-count:latest",
+            dedupe_key="retention-count:latest",
+            work_category=SessionReplyWorkCategory.FOREGROUND,
+            commit=False,
+        )
+        assert latest_created is True and latest_work.id is not None
+        latest_work.status = SessionReplyWorkStatus.SUCCEEDED
+        latest_work.updated_at = now
+        assert latest_work.sequence_no == works[-1].sequence_no + 1
+        await db.commit()
+
+        second_result = await crud.cleanup_terminal_items(db)
+        retained_work_ids = {protected_work.id} | {work.id for work in works[2:]} | {latest_work.id}
+        assert second_result.work_items == 1
+        assert second_result.stream_events == 1
+        assert len((await db.execute(select(SessionReplyWorkItem))).scalars().all()) == 301
+        assert {work.id for work in (await db.execute(select(SessionReplyWorkItem))).scalars().all()} == retained_work_ids
+        assert (await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id == oldest_ordinary_work.id))).scalars().one_or_none() is None
+        assert not (await db.execute(select(SessionReplyStreamEvent))).scalars().all()
+        assert await crud.get_checkpoint(db, protected_work.id) == protected_checkpoint
+        assert await crud.get_checkpoint(db, oldest_ordinary_work.id) is None
+        assert (await db.execute(select(BackgroundTask.id).where(BackgroundTask.id == protected_task.id))).scalar_one() == protected_task.id
+
+        third_result = await crud.cleanup_terminal_items(db)
+        assert third_result.work_items == 0
+        assert third_result.stream_events == 0
+        assert {work.id for work in (await db.execute(select(SessionReplyWorkItem))).scalars().all()} == retained_work_ids
+        assert not (await db.execute(select(SessionReplyStreamEvent))).scalars().all()
+        assert await crud.get_checkpoint(db, protected_work.id) == protected_checkpoint
+        assert (await db.execute(select(BackgroundTask.id).where(BackgroundTask.id == protected_task.id))).scalar_one() == protected_task.id
