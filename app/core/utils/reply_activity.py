@@ -12,6 +12,7 @@ class ReplyPhase(StrEnum):
     TOOLS = "tools"
     SUBAGENTS = "subagents"
     CONTEXT_SUMMARY = "context_summary"
+    COMPLETED = "completed"
 
 
 ReplyActivityCallback = Callable[[dict[str, Any]], Awaitable[None]]

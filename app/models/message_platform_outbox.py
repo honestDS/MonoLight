@@ -15,6 +15,11 @@ class MessagePlatformOutboxStatus(StrEnum):
     FAILED = "failed"
 
 
+class MessagePlatformOutboxDelivery(StrEnum):
+    PRIMARY = "primary"
+    AUXILIARY = "auxiliary"
+
+
 class MessagePlatformOutbox(SQLModel, table=True):
     __tablename__ = "message_platform_outbox"
     __table_args__ = (
@@ -32,6 +37,7 @@ class MessagePlatformOutbox(SQLModel, table=True):
     session_id: str = Field(index=True, max_length=100)
     source: str = Field(index=True, max_length=50)
     event: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    delivery: MessagePlatformOutboxDelivery = Field(default=MessagePlatformOutboxDelivery.PRIMARY, index=True, max_length=20)
     status: MessagePlatformOutboxStatus = Field(default=MessagePlatformOutboxStatus.PENDING, index=True, max_length=20)
     attempt_count: int = Field(default=0, ge=0)
     next_attempt_at: datetime = Field(default_factory=get_local_time, sa_column=Column(DateTime(timezone=True), index=True))

@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 import app.models.message_platform as message_platform_model
-from app.core.message_platforms.base import MessagePlatformHandler
+from app.core.message_platforms.base import MessagePlatformHandler, UnsupportedMessagePlatformEvent
 from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.models.message_platform import MessagePlatform, MessagePlatformResponse, MessagePlatformType
 
@@ -23,6 +23,11 @@ class StubMessagePlatformHandler(MessagePlatformHandler):
         return source in self.sources
 
 
+class UnsupportedEventMessagePlatformHandler(StubMessagePlatformHandler):
+    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        raise UnsupportedMessagePlatformEvent(event["type"])
+
+
 def test_manager_registers_handler_by_platform_type():
     handler = StubMessagePlatformHandler()
     manager = MessagePlatformPollingManager((handler,))
@@ -36,6 +41,13 @@ async def test_manager_routes_session_event_by_source():
 
     assert await manager.send_session_event("uid", "session", "stub-source", {"type": "completed"}) is True
     assert await manager.send_session_event("uid", "session", "unknown-source", {"type": "completed"}) is False
+
+
+@pytest.mark.asyncio
+async def test_manager_ignores_unsupported_session_event():
+    manager = MessagePlatformPollingManager((UnsupportedEventMessagePlatformHandler(),))
+
+    assert await manager.send_session_event("uid", "session", "stub-source", {"type": "typing"}) is True
 
 
 def test_manager_accepts_empty_handler_registry():
@@ -109,18 +121,33 @@ async def test_manager_start_is_idempotent_and_stop_clears_runtime_tasks(monkeyp
 
     monkeypatch.setattr(manager, "_supervisor_loop", wait_until_stopped)
     monkeypatch.setattr(manager, "_outbox_loop", wait_until_stopped)
+    monkeypatch.setattr(manager, "_primary_outbox_loop", wait_until_stopped)
+    monkeypatch.setattr(manager, "_auxiliary_outbox_loop", wait_until_stopped)
 
     manager.start()
-    first_supervisor = manager._supervisor_task
-    first_outbox = manager._outbox_task
+    first_tasks = (
+        manager._supervisor_task,
+        manager._outbox_task,
+        manager._primary_outbox_task,
+        manager._auxiliary_outbox_task,
+    )
+
+    assert all(task is not None for task in first_tasks)
+
     manager.start()
 
     assert manager.is_running is True
-    assert manager._supervisor_task is first_supervisor
-    assert manager._outbox_task is first_outbox
+    assert (
+        manager._supervisor_task,
+        manager._outbox_task,
+        manager._primary_outbox_task,
+        manager._auxiliary_outbox_task,
+    ) == first_tasks
 
     await manager.stop()
 
     assert manager.is_running is False
     assert manager._supervisor_task is None
     assert manager._outbox_task is None
+    assert manager._primary_outbox_task is None
+    assert manager._auxiliary_outbox_task is None

@@ -13,6 +13,7 @@ from sqlmodel import select
 
 import app.core.crud.channel.cursor as channel_cursor_module
 import app.core.dispatchers.dispatcher as dispatcher_module
+import app.core.message_platforms.notifier as notifier_module
 import app.providers.database as database_module
 from app.core.constants import (
     END_SESSION_TOOL_NAME,
@@ -163,6 +164,7 @@ def _patch_runtime_database(monkeypatch: pytest.MonkeyPatch, factory: async_sess
     monkeypatch.setattr(ModelChannel, "get_decrypted_api_key", lambda _channel: "test-api-key")
     monkeypatch.setattr(channel_cursor_module, "AsyncSessionLocal", factory)
     monkeypatch.setattr(dispatcher_module, "AsyncSessionLocal", factory)
+    monkeypatch.setattr(notifier_module, "AsyncSessionLocal", factory)
 
 
 async def _seed_conversation(
@@ -1241,6 +1243,7 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
     )
 
     await executor_lifecycle_module.execute_session_reply_work(seeded_work.id, "worker-1")
+    assert notifier_events == []
 
     async with session_factory() as db:
         messages_result = await db.execute(select(Message).where(Message.session_id == session_id).order_by(Message.id.asc()))
@@ -1262,7 +1265,6 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
     assert session_events[0].event["skip_reply"] is True
     assert session_events[0].event["work_id"] == work_identity[0]
     assert session_events[0].event["work_sequence_no"] == work_identity[1]
-    assert notifier_events == []
     control_messages = await _list_control_messages(session_factory, session_id)
     _assert_end_session_control_pair(
         control_messages,
@@ -1302,6 +1304,7 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
 
     await executor_lifecycle_module.execute_session_reply_work(seeded_work.id, "worker-1")
     assert len(calls) == 1
+    assert notifier_events == []
 
     async with session_factory() as db:
         messages_result = await db.execute(select(Message).where(Message.session_id == session_id).order_by(Message.id.asc()))
@@ -1331,7 +1334,6 @@ async def test_queue_skip_reply_completes_silently_and_is_idempotent_on_reclaim(
     assert retried_control_ids == control_ids
     assert not [message for message in retried_messages if message.role == MessageRole.ASSISTANT and message.type == MessageType.TEXT]
     assert not [message for message in retried_messages if message.type in {MessageType.TOOL_CALL, MessageType.TOOL_RESULT} and message.id not in retried_control_ids]
-    assert notifier_events == []
 
 
 @pytest.mark.asyncio

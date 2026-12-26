@@ -310,7 +310,7 @@ async def _flush_notifications(harness: ReplyNotificationHarness) -> None:
         ("admin_cancel", SessionReplyWorkStatus.CANCELLED),
     ),
 )
-async def test_work_change_capacity_notification_keeps_session_ownership(
+async def test_work_change_notification_keeps_session_ownership(
     reply_harness: ReplyNotificationHarness,
     transition: str,
     expected_status: SessionReplyWorkStatus,
@@ -405,7 +405,11 @@ async def test_work_change_capacity_notification_keeps_session_ownership(
             )
             assert cancelled_count == 1
 
-    async def _wait_for_capacity() -> Notification:
+    expected_event = "capacity"
+    if transition in {"succeeded", "failed", "cancelled"}:
+        expected_event = "idle"
+
+    async def _wait_for_transition_notification() -> Notification:
         async with asyncio.timeout(WAIT_SECONDS):
             while True:
                 notified = await harness.inbox.wait(WAIT_SECONDS)
@@ -415,7 +419,7 @@ async def test_work_change_capacity_notification_keeps_session_ownership(
                 if batch.full_scan:
                     continue
                 for notification in batch.notifications:
-                    if notification.topic != NotificationTopic.SESSION_REPLY or notification.event != "capacity" or notification.scope.session_id != "s1":
+                    if notification.topic != NotificationTopic.SESSION_REPLY or notification.event != expected_event or notification.scope.session_id != "s1":
                         continue
                     resource = notification.resource
                     if is_admin_cancel and resource is not None:
@@ -425,8 +429,9 @@ async def test_work_change_capacity_notification_keeps_session_ownership(
                     return notification
 
     await _flush_notifications(harness)
-    notification = await _wait_for_capacity()
+    notification = await _wait_for_transition_notification()
     assert notification.scope.session_id == "s1"
+    assert notification.event == expected_event
     if is_admin_cancel:
         assert notification.scope.uid is None
         assert notification.resource is None

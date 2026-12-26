@@ -237,6 +237,42 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         )
         return result.scalars().first()
 
+    async def has_active_interactive_work_for_platform_user(
+        self,
+        db: AsyncSession,
+        *,
+        uid: str,
+        source: str,
+        message_platform_id: int,
+        message_platform_user_id: str,
+    ) -> bool:
+        result = await db.execute(
+            select(SessionReplyWorkItem.id)
+            .join(
+                ChatSession,
+                and_(
+                    ChatSession.session_id == SessionReplyWorkItem.session_id,
+                    ChatSession.uid == SessionReplyWorkItem.uid,
+                ),
+            )
+            .where(
+                SessionReplyWorkItem.uid == uid,
+                ChatSession.uid == uid,
+                ChatSession.source == source,
+                ChatSession.message_platform_id == message_platform_id,
+                ChatSession.message_platform_user_id == message_platform_user_id,
+                SessionReplyWorkItem.work_type.in_(
+                    [
+                        SessionReplyWorkType.FOREGROUND_REPLY,
+                        SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION,
+                    ]
+                ),
+                SessionReplyWorkItem.status.in_(SESSION_REPLY_ACTIVE_STATUSES),
+            )
+            .limit(1)
+        )
+        return result.scalar() is not None
+
     async def bind_message_platform(
         self,
         db: AsyncSession,

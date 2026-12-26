@@ -1,6 +1,10 @@
 import asyncio
+import hashlib
 import uuid
+from contextlib import AsyncExitStack
 from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
     ERR_MESSAGE_PLATFORM_EVENT_NOT_SENT,
@@ -9,17 +13,22 @@ from app.core.constants import (
 )
 from app.core.crud.message_platform.outbox import message_platform_outbox_crud
 from app.core.crud.message_platform.platform import message_platform_crud
+from app.core.crud.session.reply_work_item import session_reply_work_item_crud
+from app.core.crud.session.session import session_crud
 from app.core.crud.system.setting import system_setting_crud
 from app.core.error_display import present_error_payload
 from app.core.i18n import t
 from app.core.log import get_logger
-from app.core.message_platforms.base import MessagePlatformHandler
+from app.core.message_platforms.base import MessagePlatformHandler, UnsupportedMessagePlatformEvent
+from app.core.message_platforms.notifier import get_session_activity_delivery_lock
 from app.core.message_platforms.weixin_openclaw import weixin_openclaw_platform_handler
 from app.core.notifications.inbox import NotificationInbox
 from app.core.notifications.protocol import NotificationTopic
+from app.core.utils.reply_activity import ReplyPhase
 from app.core.utils.time import get_local_time
 from app.models.message_platform import MessagePlatformType
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
+from app.models.session import ChatSession
 from app.providers.database import AsyncSessionLocal
 
 logger = get_logger(__name__)
@@ -38,15 +47,27 @@ class MessagePlatformPollingManager:
         self._platform_configs: dict[int, dict[str, Any]] = {}
         self._supervisor_task: asyncio.Task | None = None
         self._outbox_task: asyncio.Task | None = None
+        self._primary_outbox_task: asyncio.Task | None = None
+        self._auxiliary_outbox_task: asyncio.Task | None = None
         self._config_inbox = NotificationInbox()
         self._outbox_inbox = NotificationInbox()
+        self._primary_outbox_wakeup = asyncio.Event()
+        self._auxiliary_outbox_wakeup = asyncio.Event()
         self._stopping = False
         self._reload_lock = asyncio.Lock()
         self._worker_id = uuid.uuid4().hex
 
     @property
     def is_running(self) -> bool:
-        return self._supervisor_task is not None and not self._supervisor_task.done() and self._outbox_task is not None and not self._outbox_task.done()
+        return all(
+            task is not None and not task.done()
+            for task in (
+                self._supervisor_task,
+                self._outbox_task,
+                self._primary_outbox_task,
+                self._auxiliary_outbox_task,
+            )
+        )
 
     def start(
         self,
@@ -63,17 +84,30 @@ class MessagePlatformPollingManager:
             self._outbox_inbox = outbox_inbox if outbox_inbox is not None else NotificationInbox()
             self._outbox_inbox.wake()
             self._outbox_task = asyncio.create_task(self._outbox_loop())
+        if self._primary_outbox_task is None or self._primary_outbox_task.done():
+            self._primary_outbox_task = asyncio.create_task(self._primary_outbox_loop())
+        if self._auxiliary_outbox_task is None or self._auxiliary_outbox_task.done():
+            self._auxiliary_outbox_task = asyncio.create_task(self._auxiliary_outbox_loop())
+        self._primary_outbox_wakeup.set()
+        self._auxiliary_outbox_wakeup.set()
 
     async def stop(self) -> None:
         self._stopping = True
         tasks = list(self._platform_tasks.values())
         self._platform_tasks.clear()
         self._platform_configs.clear()
-        for task in (self._supervisor_task, self._outbox_task):
+        for task in (
+            self._supervisor_task,
+            self._outbox_task,
+            self._primary_outbox_task,
+            self._auxiliary_outbox_task,
+        ):
             if task is not None:
                 tasks.append(task)
         self._supervisor_task = None
         self._outbox_task = None
+        self._primary_outbox_task = None
+        self._auxiliary_outbox_task = None
 
         for task in tasks:
             task.cancel()
@@ -171,29 +205,195 @@ class MessagePlatformPollingManager:
         self._config_inbox.wake()
 
     async def _outbox_loop(self) -> None:
-        next_cleanup_at = 0.0
-        next_reconcile_at = 0.0
-        next_due_at = 0.0
+        next_reconcile_at: float | None = None
         while not self._stopping:
             try:
                 loop = asyncio.get_running_loop()
-                now = loop.time()
                 batch = self._outbox_inbox.take()
-                if now >= next_cleanup_at:
+                now = loop.time()
+                should_reconcile = batch.full_scan
+                if next_reconcile_at is not None and now >= next_reconcile_at:
+                    should_reconcile = True
+                if should_reconcile:
+                    next_reconcile_at = now + NOTIFICATION_RECONCILE_INTERVAL_SECONDS
+                if batch.full_scan or batch.notifications:
+                    self._primary_outbox_wakeup.set()
+                    self._auxiliary_outbox_wakeup.set()
+                if should_reconcile:
+                    await self._enqueue_reply_activity_reconciliation()
+                reply_activity_scopes: dict[tuple[str, str], str] = {}
+                for notification in batch.notifications:
+                    uid = notification.scope.uid
+                    session_id = notification.scope.session_id
+                    if notification.topic != NotificationTopic.SESSION_REPLY or uid is None or session_id is None:
+                        continue
+                    scope = (uid, session_id)
+                    reply_activity_scopes[scope] = notification.notification_id
+                for (uid, session_id), notification_id in reply_activity_scopes.items():
+                    event_id = f"reply_activity_refresh:{notification_id}"
+                    event = {
+                        "event_id": event_id,
+                        "type": "reply_activity_refresh",
+                    }
+                    await self._enqueue_auxiliary_event(
+                        uid,
+                        session_id,
+                        event,
+                    )
+                wait = NOTIFICATION_RECONCILE_INTERVAL_SECONDS
+                if next_reconcile_at is not None:
+                    wait = max(0.0, next_reconcile_at - loop.time())
+                await self._outbox_inbox.wait(wait)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(t("LOG_MESSAGE_PLATFORM_OUTBOX_POLL_FAILED"))
+                self._outbox_inbox.wake()
+                await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
+
+    async def _enqueue_active_reply_activity_refreshes(self) -> None:
+        await self._enqueue_reply_activity_reconciliation()
+
+    async def _enqueue_reply_activity_reconciliation(self) -> None:
+        async with AsyncSessionLocal() as db:
+            active_scopes = await session_reply_work_item_crud.list_active_interactive_scopes(db)
+            latest_events = await message_platform_outbox_crud.list_latest_sent_reply_activity(db)
+            latest_sent_by_scope: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+            for uid, session_id, source, last_event in latest_events:
+                latest_sent_by_scope[(uid, session_id)] = (source, last_event)
+
+            events_to_enqueue: list[tuple[str, str, dict[str, str]]] = []
+            for uid, session_id in active_scopes:
+                scope = (uid, session_id)
+                latest_sent = latest_sent_by_scope.get(scope)
+                if latest_sent is not None and isinstance(latest_sent[1], dict) and latest_sent[1].get("phase") == ReplyPhase.THINKING.value:
+                    continue
+
+                session = await session_crud.get_by_session_id(db, session_id)
+                if session is None or session.uid != uid or self._source_handlers.get(session.source) is None:
+                    continue
+                if latest_sent is not None and session.source != latest_sent[0]:
+                    continue
+                if await message_platform_outbox_crud.has_pending_reply_activity_refresh(db, uid=uid, session_id=session_id):
+                    continue
+
+                events_to_enqueue.append(
+                    (
+                        uid,
+                        session_id,
+                        {
+                            "event_id": f"reply_activity:reconcile:active:{uid}:{session_id}:{uuid.uuid4().hex}",
+                            "type": "reply_activity_refresh",
+                        },
+                    )
+                )
+
+            for (uid, session_id), (source, last_event) in latest_sent_by_scope.items():
+                if not isinstance(last_event, dict) or last_event.get("phase") != ReplyPhase.THINKING.value:
+                    continue
+                last_event_id = last_event.get("event_id")
+                if not isinstance(last_event_id, str) or not last_event_id:
+                    continue
+                session = await session_crud.get_by_session_id(db, session_id)
+                if session is None or session.uid != uid or session.source != source or self._source_handlers.get(session.source) is None:
+                    continue
+                if await message_platform_outbox_crud.has_pending_reply_activity_refresh(db, uid=uid, session_id=session_id):
+                    continue
+                if await self._has_active_interactive_work(db, uid=uid, session=session):
+                    continue
+                events_to_enqueue.append(
+                    (
+                        uid,
+                        session_id,
+                        {
+                            "event_id": f"reply_activity:reconcile:idle:{last_event_id}:{uuid.uuid4().hex}",
+                            "type": "reply_activity_refresh",
+                        },
+                    )
+                )
+        for uid, session_id, event in events_to_enqueue:
+            await self._enqueue_auxiliary_event(uid, session_id, event)
+
+    async def _enqueue_auxiliary_event(self, uid: str, session_id: str, event: dict[str, str]) -> None:
+        async with AsyncSessionLocal() as db:
+            session = await session_crud.get_by_session_id(db, session_id)
+            if session is None or session.uid != uid or self._source_handlers.get(session.source) is None:
+                return
+            source = session.source
+            event_id = event["event_id"]
+            dedupe_key = hashlib.sha256(f"{uid}:{session_id}:{event_id}".encode()).hexdigest()
+            try:
+                has_pending_refresh = False
+                if event.get("type") == "reply_activity_refresh":
+                    has_pending_refresh = await message_platform_outbox_crud.has_pending_reply_activity_refresh(
+                        db,
+                        uid=uid,
+                        session_id=session_id,
+                        include_processing=False,
+                    )
+                if has_pending_refresh:
+                    return
+                await message_platform_outbox_crud.enqueue(
+                    db,
+                    dedupe_key=dedupe_key,
+                    uid=uid,
+                    session_id=session_id,
+                    source=source,
+                    event=event,
+                    delivery=MessagePlatformOutboxDelivery.AUXILIARY,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.bind(
+                    uid=uid,
+                    session_id=session_id,
+                    session_source=source,
+                    event_id=event_id,
+                ).exception("Failed to enqueue auxiliary message platform event")
+                return
+
+        self._auxiliary_outbox_wakeup.set()
+
+    async def _primary_outbox_loop(self) -> None:
+        await self._outbox_delivery_loop(
+            delivery=MessagePlatformOutboxDelivery.PRIMARY,
+            wakeup=self._primary_outbox_wakeup,
+            cleanup=True,
+        )
+
+    async def _auxiliary_outbox_loop(self) -> None:
+        await self._outbox_delivery_loop(
+            delivery=MessagePlatformOutboxDelivery.AUXILIARY,
+            wakeup=self._auxiliary_outbox_wakeup,
+            cleanup=False,
+        )
+
+    async def _outbox_delivery_loop(
+        self,
+        *,
+        delivery: MessagePlatformOutboxDelivery,
+        wakeup: asyncio.Event,
+        cleanup: bool,
+    ) -> None:
+        next_cleanup_at = 0.0
+        next_reconcile_at = 0.0
+        next_due_at = 0.0
+        if not cleanup:
+            next_cleanup_at = float("inf")
+        while not self._stopping:
+            try:
+                loop = asyncio.get_running_loop()
+                wakeup.clear()
+                if cleanup and loop.time() >= next_cleanup_at:
                     await self.cleanup_outbox()
                     next_cleanup_at = loop.time() + OUTBOX_CLEANUP_INTERVAL_SECONDS
 
-                full_scan = batch.full_scan or now >= next_reconcile_at or now >= next_due_at
-                if full_scan:
-                    next_reconcile_at = now + NOTIFICATION_RECONCILE_INTERVAL_SECONDS
-                    item_ids = None
-                else:
-                    item_ids = batch.resource_ids(NotificationTopic.OUTBOX, "message_platform_outbox")
-                if item_ids is None or item_ids:
-                    await self.process_outbox_batch(item_ids=item_ids)
+                await self.process_outbox_batch(delivery=delivery)
+                next_reconcile_at = loop.time() + NOTIFICATION_RECONCILE_INTERVAL_SECONDS
 
                 async with AsyncSessionLocal() as db:
-                    next_attempt_at = await message_platform_outbox_crud.get_next_attempt_at(db)
+                    next_attempt_at = await message_platform_outbox_crud.get_next_attempt_at(db, delivery=delivery)
                 local_time = get_local_time()
                 if next_attempt_at is not None and next_attempt_at.tzinfo is None:
                     next_attempt_at = next_attempt_at.replace(tzinfo=local_time.tzinfo)
@@ -202,12 +402,15 @@ class MessagePlatformPollingManager:
                     next_due_at = loop.time() + max(0.0, (next_attempt_at - local_time).total_seconds())
 
                 wait = max(0.0, min(next_cleanup_at, next_reconcile_at, next_due_at) - loop.time())
-                await self._outbox_inbox.wait(wait)
+                try:
+                    await asyncio.wait_for(wakeup.wait(), wait)
+                except TimeoutError:
+                    pass
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception(t("LOG_MESSAGE_PLATFORM_OUTBOX_POLL_FAILED"))
-                self._outbox_inbox.wake()
+                wakeup.set()
                 await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
 
     async def cleanup_outbox(self) -> int:
@@ -219,9 +422,10 @@ class MessagePlatformPollingManager:
         *,
         limit: int = OUTBOX_FETCH_LIMIT,
         item_ids: set[int] | None = None,
+        delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> int:
         async with AsyncSessionLocal() as db:
-            candidate_ids = await message_platform_outbox_crud.list_claimable_ids(db, limit=limit, item_ids=item_ids)
+            candidate_ids = await message_platform_outbox_crud.list_claimable_ids(db, limit=limit, item_ids=item_ids, delivery=delivery)
 
         processed_count = 0
         for item_id in candidate_ids:
@@ -239,12 +443,10 @@ class MessagePlatformPollingManager:
         if item.id is None:
             return
         try:
-            sent = await asyncio.wait_for(
-                self.send_session_event(item.uid, item.session_id, item.source, item.event),
+            event = await asyncio.wait_for(
+                self._send_outbox_event(item),
                 timeout=OUTBOX_DELIVERY_TIMEOUT_SECONDS,
             )
-            if not sent:
-                raise RuntimeError(t(ERR_MESSAGE_PLATFORM_EVENT_NOT_SENT))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -255,6 +457,7 @@ class MessagePlatformPollingManager:
                     worker_id=self._worker_id,
                     attempt_count=item.attempt_count,
                     error=str(exc),
+                    delivery=item.delivery,
                 )
             log = logger.bind(
                 outbox_id=item.id,
@@ -270,8 +473,65 @@ class MessagePlatformPollingManager:
                 log.warning(t("LOG_MESSAGE_PLATFORM_OUTBOX_RETRY"))
             return
 
+        await self._mark_outbox_item_sent(item, event=event)
+
+    async def _send_outbox_event(self, item: MessagePlatformOutbox) -> dict[str, Any] | None:
+        async with AsyncExitStack() as stack:
+            if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY:
+                lock = await get_session_activity_delivery_lock(item.uid, item.session_id)
+                await stack.enter_async_context(lock)
+            event = await self._prepare_outbox_event(item)
+            if event is None:
+                return None
+            sent = await self.send_session_event(item.uid, item.session_id, item.source, event)
+            if not sent:
+                raise RuntimeError(t(ERR_MESSAGE_PLATFORM_EVENT_NOT_SENT))
+            return event
+
+    async def _has_active_interactive_work(self, db: AsyncSession, *, uid: str, session: ChatSession) -> bool:
+        busy = await session_reply_work_item_crud.has_active_interactive_work(
+            db,
+            uid=uid,
+            session_id=session.session_id,
+        )
+        if busy:
+            return True
+        if session.message_platform_id is None or session.message_platform_user_id is None:
+            return False
+        return await session_crud.has_active_interactive_work_for_platform_user(
+            db,
+            uid=uid,
+            source=session.source,
+            message_platform_id=session.message_platform_id,
+            message_platform_user_id=session.message_platform_user_id,
+        )
+
+    async def _prepare_outbox_event(self, item: MessagePlatformOutbox) -> dict[str, Any] | None:
+        if item.delivery == MessagePlatformOutboxDelivery.PRIMARY and item.event.get("type") != "reply_activity_refresh":
+            return item.event
+
         async with AsyncSessionLocal() as db:
-            marked = await message_platform_outbox_crud.mark_sent(db, item_id=item.id, worker_id=self._worker_id)
+            session = await session_crud.get_by_session_id(db, item.session_id)
+            if session is None or session.uid != item.uid:
+                return None
+            if item.event.get("type") != "reply_activity_refresh":
+                return item.event
+            if session.source != item.source or self._source_handlers.get(session.source) is None:
+                return None
+            busy = await self._has_active_interactive_work(db, uid=item.uid, session=session)
+
+        phase = ReplyPhase.COMPLETED.value
+        if busy:
+            phase = ReplyPhase.THINKING.value
+        return {
+            "event_id": item.event.get("event_id"),
+            "type": "reply_activity",
+            "phase": phase,
+        }
+
+    async def _mark_outbox_item_sent(self, item: MessagePlatformOutbox, event: dict[str, Any] | None = None) -> None:
+        async with AsyncSessionLocal() as db:
+            marked = await message_platform_outbox_crud.mark_sent(db, item_id=item.id, worker_id=self._worker_id, event=event)
         if marked:
             logger.bind(
                 outbox_id=item.id,
@@ -285,14 +545,16 @@ class MessagePlatformPollingManager:
         handler = self._source_handlers.get(source)
         if handler is None:
             return False
-        if event.get("type") == "response_retracted" and not handler.supports_response_retraction:
-            return True
         display_event = event
         if event.get("type") == "proactive_reply_error":
             async with AsyncSessionLocal() as db:
                 settings = await system_setting_crud.get_error_display_settings(db)
             display_event = present_error_payload(event, settings)
-        return await handler.send_session_event(uid, session_id, source, display_event)
+        try:
+            return await handler.send_session_event(uid, session_id, source, display_event)
+        except UnsupportedMessagePlatformEvent as exc:
+            logger.bind(uid=uid, session_id=session_id, source=source, event_type=exc.event_type).debug("Unsupported message platform event ignored")
+            return True
 
     def get_handler(self, platform_type: MessagePlatformType) -> MessagePlatformHandler | None:
         return self._handlers.get(platform_type)

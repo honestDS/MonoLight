@@ -94,6 +94,7 @@ async def general_worker_context(database_factory, monkeypatch: pytest.MonkeyPat
             runtimes=[],
             runtime_calls=[],
             reply_inboxes=[],
+            message_platform_outbox_inboxes=[],
             stop_events=[],
             worker_task=None,
             executed=asyncio.Queue(),
@@ -118,7 +119,9 @@ async def general_worker_context(database_factory, monkeypatch: pytest.MonkeyPat
             def _tracked_subscribe(topics):
                 topic_list = tuple(topics)
                 inbox = subscribe(topic_list)
-                if NotificationTopic.SESSION_REPLY in topic_list:
+                if NotificationTopic.SESSION_REPLY in topic_list and NotificationTopic.OUTBOX in topic_list:
+                    context.message_platform_outbox_inboxes.append(inbox)
+                if NotificationTopic.SESSION_REPLY in topic_list and NotificationTopic.OUTBOX not in topic_list:
                     context.reply_inboxes.append(inbox)
                 return inbox
 
@@ -242,6 +245,7 @@ async def _start_general_worker(context) -> NotificationRuntime:
     runtime = context.runtimes[0]
     await asyncio.wait_for(runtime.wait_ready(), timeout=_WAIT_SECONDS)
     assert len(context.reply_inboxes) == 1
+    assert len(context.message_platform_outbox_inboxes) == 1
     return runtime
 
 

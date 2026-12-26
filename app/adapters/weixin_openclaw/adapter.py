@@ -45,10 +45,12 @@ from app.core.dispatchers.dispatcher import ChatDispatcher
 from app.core.exceptions import BaseBusinessException
 from app.core.i18n import t
 from app.core.log import get_logger
+from app.core.message_platforms.base import UnsupportedMessagePlatformEvent
 from app.core.message_platforms.outbound_text import split_outbound_text_by_newline
 from app.core.profile.selection import resolve_profile_for_session
 from app.core.session_reply_queue.manager import session_reply_queue_manager
 from app.core.utils.context_messages import message_token_text
+from app.core.utils.reply_activity import ReplyPhase
 from app.core.utils.session import generate_session_title_for_selected_profile
 from app.models.message import InternalMessage, MessageRole
 from app.models.message_platform import MessagePlatformSessionSettings, MessagePlatformStatus, MessagePlatformType
@@ -110,6 +112,35 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             "qrcode_status": "wait",
         }
 
+    async def _send_typing(self, user_id: str, status: int) -> None:
+        context_token = self.context_tokens.get(user_id, "")
+        if not context_token:
+            return
+        config = await self.request_json(
+            "POST",
+            "ilink/bot/getconfig",
+            payload={
+                "ilink_user_id": user_id,
+                "context_token": context_token,
+                "base_info": {"channel_version": self.config.channel_version},
+            },
+            token_required=True,
+        )
+        typing_ticket = str(config.get("typing_ticket") or "").strip()
+        if not typing_ticket:
+            return
+        await self.request_json(
+            "POST",
+            "ilink/bot/sendtyping",
+            payload={
+                "ilink_user_id": user_id,
+                "typing_ticket": typing_ticket,
+                "status": status,
+                "base_info": {"channel_version": self.config.channel_version},
+            },
+            token_required=True,
+        )
+
     async def poll_qrcode_status(self, qrcode: str) -> dict[str, Any]:
         data = await self.request_json(
             "GET",
@@ -140,12 +171,25 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         *,
         message_platform_user_id: str | None = None,
     ) -> bool:
+        user_id = message_platform_user_id
+        if user_id is None:
+            user_id = parse_session_user_id(session_id)
+        user_id = user_id.strip()
         event_type = str(event.get("type") or "").strip()
+        phase = str(event.get("phase") or "").strip()
+        status = 2
+        if event_type == "reply_activity" and phase == ReplyPhase.THINKING.value:
+            status = 1
+        if event_type == "reply_activity" and phase in {
+            ReplyPhase.THINKING.value,
+            ReplyPhase.COMPLETED.value,
+        }:
+            await self._send_typing(user_id, status)
+            return True
         if event_type not in {"proactive_reply", "proactive_reply_error"}:
             logger.bind(uid=uid, session_id=session_id, event_type=event_type).debug(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_IGNORED"))
-            return True
+            raise UnsupportedMessagePlatformEvent(event_type)
 
-        user_id = (message_platform_user_id if message_platform_user_id is not None else parse_session_user_id(session_id)).strip()
         if not user_id:
             logger.bind(uid=uid, session_id=session_id, event_type=event_type).warning(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_USER_MISSING"))
             return False
@@ -157,23 +201,24 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             return True
 
         any_sent = False
+        text_parts = None
         if has_visible_text:
             text_parts = split_outbound_text_by_newline(
                 text,
                 utf8_byte_limit=WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT,
             )
-            if text_parts is not None:
-                any_sent = await self.reply_text_parts(user_id, text_parts)
-            else:
-                any_sent = await self.reply_text(user_id, text)
+        if has_visible_text and text_parts is not None:
+            any_sent = await self.reply_text_parts(user_id, text_parts)
+        if has_visible_text and text_parts is None:
+            any_sent = await self.reply_text(user_id, text)
         for file_item in files:
             any_sent = await self.reply_file_item(user_id, file_item) or any_sent
 
         if any_sent:
             logger.bind(uid=uid, session_id=session_id, event_type=event_type, file_count=len(files)).info(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_SENT"))
-        else:
-            logger.bind(uid=uid, session_id=session_id, event_type=event_type, file_count=len(files)).warning(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_SEND_FAILED"))
-        return any_sent
+            return True
+        logger.bind(uid=uid, session_id=session_id, event_type=event_type, file_count=len(files)).warning(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_SEND_FAILED"))
+        return False
 
     async def chat(
         self,

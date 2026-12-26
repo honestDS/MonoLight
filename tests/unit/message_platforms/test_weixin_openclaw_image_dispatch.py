@@ -18,6 +18,9 @@ from app.adapters.weixin_openclaw.message import extract_text_and_attachments, m
 from app.adapters.weixin_openclaw.schemas import WeixinOpenClawChatResult, WeixinOpenClawMessage
 from app.core.constants import ERR_FILE_ARGUMENT_INVALID, ERR_SESSION_NO_PERMISSION
 from app.core.exceptions import ForbiddenException, ParameterException
+from app.core.i18n import t
+from app.core.log import logger
+from app.core.message_platforms.base import UnsupportedMessagePlatformEvent
 from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.core.prompts import WEIXIN_OPENCLAW_CONCISE_OUTPUT_SYSTEM_PROMPT
 from app.core.utils.context_messages import to_jsonable
@@ -220,29 +223,45 @@ async def test_failed_chat_does_not_generate_title(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unsupported_session_event_is_ignored_without_reply(monkeypatch):
+async def test_unsupported_session_event_raises_without_reply(monkeypatch):
     adapter = object.__new__(WeixinOpenClawAdapter)
     reply_calls = []
+    uid = "owner"
+    session_id = "weixin-openclaw:weixin-user"
+    event_type = "audit_confirmation_status"
+    records = []
 
-    async def reply_text(*args, **kwargs):
+    async def _reply_text(*args, **kwargs):
         reply_calls.append((args, kwargs))
         return True
 
-    async def reply_file_item(*args, **kwargs):
+    async def _reply_file_item(*args, **kwargs):
         reply_calls.append((args, kwargs))
         return True
 
-    monkeypatch.setattr(adapter, "reply_text", reply_text)
-    monkeypatch.setattr(adapter, "reply_file_item", reply_file_item)
+    monkeypatch.setattr(adapter, "reply_text", _reply_text)
+    monkeypatch.setattr(adapter, "reply_file_item", _reply_file_item)
 
-    sent = await adapter.send_session_event(
-        "owner",
-        "weixin-openclaw:weixin-user",
-        {"type": "audit_confirmation_status", "status": "pending"},
-    )
+    sink_id = logger.add(lambda message: records.append(message.record), level="DEBUG")
+    try:
+        with pytest.raises(UnsupportedMessagePlatformEvent) as exc_info:
+            await adapter.send_session_event(
+                uid,
+                session_id,
+                {"type": event_type, "status": "pending"},
+            )
+    finally:
+        logger.remove(sink_id)
 
-    assert sent is True
+    assert exc_info.value.event_type == event_type
     assert reply_calls == []
+    assert len(records) == 1
+    record = records[0]
+    assert record["level"].name == "DEBUG"
+    assert record["message"] == t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_IGNORED")
+    assert record["extra"]["event_type"] == event_type
+    assert record["extra"]["uid"] == uid
+    assert record["extra"]["session_id"] == session_id
 
 
 @pytest.mark.asyncio
@@ -518,8 +537,210 @@ async def test_platform_handler_run_passes_platform_stream_dispatch_to_collector
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "expected_status"),
+    [("thinking", 1), ("completed", 2)],
+    ids=["thinking-starts-typing", "completed-stops-typing"],
+)
+@pytest.mark.parametrize(
+    ("session_id", "message_platform_user_id", "expected_user_id"),
+    [
+        ("weixin-openclaw:weixin-user", None, "weixin-user"),
+        ("opaque-session-id", "weixin-user", "weixin-user"),
+        ("opaque-session-id", "  weixin-user  ", "weixin-user"),
+    ],
+    ids=["legacy-session-fallback", "opaque-session-explicit", "opaque-session-trimmed-explicit"],
+)
+async def test_send_session_event_sends_typing_protocol_for_reply_activity_phase(
+    monkeypatch,
+    phase,
+    expected_status,
+    session_id,
+    message_platform_user_id,
+    expected_user_id,
+):
+    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {"weixin-user": "context-token"}
+    adapter.config = SimpleNamespace(channel_version="1.2.3")
+    request_calls = []
+
+    async def _request_json(method, path, **kwargs):
+        request_calls.append((method, path, kwargs))
+        if path == "ilink/bot/getconfig":
+            return {"typing_ticket": "typing-ticket"}
+        return {}
+
+    monkeypatch.setattr(adapter, "request_json", _request_json)
+
+    sent = await adapter.send_session_event(
+        uid="owner",
+        session_id=session_id,
+        event={"type": "reply_activity", "phase": phase},
+        message_platform_user_id=message_platform_user_id,
+    )
+
+    assert sent is True
+    assert len(request_calls) == 2
+    requests_by_path = {path: (method, kwargs["payload"]) for method, path, kwargs in request_calls}
+    assert set(requests_by_path) == {"ilink/bot/getconfig", "ilink/bot/sendtyping"}
+    assert requests_by_path["ilink/bot/getconfig"] == (
+        "POST",
+        {
+            "ilink_user_id": expected_user_id,
+            "context_token": "context-token",
+            "base_info": {"channel_version": "1.2.3"},
+        },
+    )
+    assert requests_by_path["ilink/bot/sendtyping"] == (
+        "POST",
+        {
+            "ilink_user_id": expected_user_id,
+            "typing_ticket": "typing-ticket",
+            "status": expected_status,
+            "base_info": {"channel_version": "1.2.3"},
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message_platform_user_id", "event", "expected_sent"),
+    [
+        ("", {"type": "proactive_reply", "content": "reply text"}, False),
+        ("", {"type": "reply_activity", "phase": "thinking"}, True),
+        (" \t ", {"type": "proactive_reply", "content": "reply text"}, False),
+        (" \t ", {"type": "reply_activity", "phase": "thinking"}, True),
+    ],
+    ids=[
+        "empty-user-body-not-sent",
+        "empty-user-typing-returned",
+        "whitespace-user-body-not-sent",
+        "whitespace-user-typing-returned",
+    ],
+)
+async def test_send_session_event_does_not_fallback_for_explicit_empty_platform_user_id(
+    monkeypatch,
+    message_platform_user_id,
+    event,
+    expected_sent,
+):
+    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {"weixin-user": "context-token"}
+    request_calls = []
+    reply_calls = []
+
+    async def _request_json(method, path, **kwargs):
+        request_calls.append((method, path, kwargs))
+        return {}
+
+    async def _reply_text(*args, **kwargs):
+        reply_calls.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(adapter, "request_json", _request_json)
+    monkeypatch.setattr(adapter, "reply_text", _reply_text)
+
+    sent = await adapter.send_session_event(
+        uid="owner",
+        session_id="weixin-openclaw:weixin-user",
+        event=event,
+        message_platform_user_id=message_platform_user_id,
+    )
+
+    assert sent is expected_sent
+    assert request_calls == []
+    assert reply_calls == []
+
+
+@pytest.mark.asyncio
+async def test_send_session_event_sends_text_without_stopping_typing(monkeypatch):
+    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {}
+    reply_calls = []
+    typing_calls = []
+
+    async def _reply_text(user_id, text, *, context_token=""):
+        reply_calls.append((user_id, text, context_token))
+        return True
+
+    async def _send_typing(user_id, status):
+        typing_calls.append((user_id, status))
+
+    monkeypatch.setattr(adapter, "reply_text", _reply_text)
+    monkeypatch.setattr(adapter, "_send_typing", _send_typing)
+
+    sent = await adapter.send_session_event(
+        "owner",
+        "weixin-openclaw:weixin-user",
+        {"type": "proactive_reply", "content": "reply text"},
+    )
+
+    assert sent is True
+    assert reply_calls == [("weixin-user", "reply text", "")]
+    assert typing_calls == []
+
+
+@pytest.mark.asyncio
+async def test_send_session_event_consumes_empty_error_reply_without_typing(monkeypatch):
+    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {}
+    reply_calls = []
+    typing_calls = []
+
+    async def _reply_text(*args, **kwargs):
+        reply_calls.append((args, kwargs))
+        return True
+
+    async def _send_typing(user_id, status):
+        typing_calls.append((user_id, status))
+
+    monkeypatch.setattr(adapter, "reply_text", _reply_text)
+    monkeypatch.setattr(adapter, "_send_typing", _send_typing)
+
+    sent = await adapter.send_session_event(
+        "owner",
+        "weixin-openclaw:weixin-user",
+        {"type": "proactive_reply_error", "content": "  \n\t"},
+    )
+
+    assert sent is True
+    assert reply_calls == []
+    assert typing_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_path",
+    ["ilink/bot/getconfig", "ilink/bot/sendtyping"],
+)
+async def test_send_session_event_propagates_thinking_typing_request_failure(monkeypatch, failed_path):
+    adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {"weixin-user": "context-token"}
+    adapter.config = SimpleNamespace(channel_version="1")
+    request_calls = []
+
+    async def _request_json(method, path, **kwargs):
+        request_calls.append((method, path, kwargs))
+        if path == failed_path:
+            raise RuntimeError("typing request failed")
+        return {"typing_ticket": "typing-ticket"}
+
+    monkeypatch.setattr(adapter, "request_json", _request_json)
+
+    with pytest.raises(RuntimeError, match="typing request failed"):
+        await adapter.send_session_event(
+            "owner",
+            "weixin-openclaw:weixin-user",
+            {"type": "reply_activity", "phase": "thinking"},
+        )
+
+    assert failed_path in [path for _method, path, _kwargs in request_calls]
+
+
+@pytest.mark.asyncio
 async def test_send_session_event_sends_normal_short_text(monkeypatch):
     adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {}
     reply_calls = []
 
     async def reply_text(user_id, text, *, context_token=""):
@@ -541,6 +762,7 @@ async def test_send_session_event_sends_normal_short_text(monkeypatch):
 @pytest.mark.asyncio
 async def test_send_session_event_consumes_whitespace_only_content_without_sending(monkeypatch):
     adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {}
     reply_text_calls = []
     reply_text_parts_calls = []
     reply_file_item_calls = []
@@ -576,6 +798,7 @@ async def test_send_session_event_consumes_whitespace_only_content_without_sendi
 @pytest.mark.asyncio
 async def test_send_session_event_sends_file_for_whitespace_only_content(monkeypatch):
     adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {}
     reply_text_calls = []
     reply_text_parts_calls = []
     reply_file_item_calls = []
@@ -647,6 +870,7 @@ async def test_send_session_event_sends_oversized_newline_text_as_separate_reque
 @pytest.mark.asyncio
 async def test_send_session_event_returns_false_for_oversized_text(monkeypatch):
     adapter = object.__new__(WeixinOpenClawAdapter)
+    adapter.context_tokens = {}
 
     async def reply_items(*args, **kwargs):
         raise AssertionError("reply_items must not be called for oversized text")

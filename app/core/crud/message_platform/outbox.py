@@ -10,7 +10,7 @@ from app.core.crud.base import CRUDBase
 from app.core.notifications.protocol import NotificationTopic
 from app.core.notifications.transactions import notify_after_commit
 from app.core.utils.time import get_local_time
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
 
 OUTBOX_MAX_ATTEMPTS = 5
 OUTBOX_LEASE_SECONDS = 330
@@ -35,6 +35,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         session_id: str,
         source: str,
         event: dict[str, Any],
+        delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> tuple[MessagePlatformOutbox, bool]:
         item = MessagePlatformOutbox(
             dedupe_key=dedupe_key,
@@ -42,6 +43,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
             session_id=session_id,
             source=source,
             event=event,
+            delivery=delivery,
         )
         db.add(item)
         try:
@@ -68,12 +70,38 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         result = await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.dedupe_key == dedupe_key))
         return result.scalars().first()
 
+    async def has_pending_reply_activity_refresh(
+        self,
+        db: AsyncSession,
+        *,
+        uid: str,
+        session_id: str,
+        include_processing: bool = True,
+    ) -> bool:
+        statuses = (MessagePlatformOutboxStatus.PENDING,)
+        if include_processing:
+            statuses += (MessagePlatformOutboxStatus.PROCESSING,)
+
+        result = await db.execute(
+            select(MessagePlatformOutbox.id)
+            .where(
+                MessagePlatformOutbox.uid == uid,
+                MessagePlatformOutbox.session_id == session_id,
+                MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                MessagePlatformOutbox.status.in_(statuses),
+                MessagePlatformOutbox.event["type"].as_string() == "reply_activity_refresh",
+            )
+            .limit(1)
+        )
+        return result.scalar_one_or_none() is not None
+
     async def list_claimable_ids(
         self,
         db: AsyncSession,
         *,
         limit: int = 20,
         item_ids: set[int] | None = None,
+        delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> list[int]:
         if item_ids is not None and not item_ids:
             return []
@@ -82,14 +110,20 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
             or_(
                 (MessagePlatformOutbox.status == MessagePlatformOutboxStatus.PENDING) & (MessagePlatformOutbox.next_attempt_at <= now),
                 (MessagePlatformOutbox.status == MessagePlatformOutboxStatus.PROCESSING) & (MessagePlatformOutbox.lock_until < now),
-            )
+            ),
+            MessagePlatformOutbox.delivery == delivery,
         )
         if item_ids is not None:
             statement = statement.where(MessagePlatformOutbox.id.in_(item_ids))
         result = await db.execute(statement.order_by(MessagePlatformOutbox.created_at.asc(), MessagePlatformOutbox.id.asc()).limit(limit))
         return [item_id for item_id in result.scalars().all() if item_id is not None]
 
-    async def get_next_attempt_at(self, db: AsyncSession) -> datetime | None:
+    async def get_next_attempt_at(
+        self,
+        db: AsyncSession,
+        *,
+        delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
+    ) -> datetime | None:
         result = await db.execute(
             select(
                 func.min(
@@ -99,7 +133,10 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
                         else_=None,
                     )
                 )
-            ).where(MessagePlatformOutbox.status.in_((MessagePlatformOutboxStatus.PENDING, MessagePlatformOutboxStatus.PROCESSING)))
+            ).where(
+                MessagePlatformOutbox.status.in_((MessagePlatformOutboxStatus.PENDING, MessagePlatformOutboxStatus.PROCESSING)),
+                MessagePlatformOutbox.delivery == delivery,
+            )
         )
         return result.scalar_one_or_none()
 
@@ -132,8 +169,17 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
             return None
         return await self.get(db, item_id)
 
-    async def mark_sent(self, db: AsyncSession, *, item_id: int, worker_id: str) -> bool:
+    async def mark_sent(self, db: AsyncSession, *, item_id: int, worker_id: str, event: dict[str, Any] | None = None) -> bool:
         now = get_local_time()
+        values: dict[str, Any] = {
+            "status": MessagePlatformOutboxStatus.SENT,
+            "sent_at": now,
+            "locked_by": None,
+            "lock_until": None,
+            "last_error": None,
+        }
+        if event is not None:
+            values["event"] = event
         result = await db.execute(
             update(MessagePlatformOutbox)
             .where(
@@ -141,17 +187,37 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
                 MessagePlatformOutbox.status == MessagePlatformOutboxStatus.PROCESSING,
                 MessagePlatformOutbox.locked_by == worker_id,
             )
-            .values(
-                status=MessagePlatformOutboxStatus.SENT,
-                sent_at=now,
-                locked_by=None,
-                lock_until=None,
-                last_error=None,
-            )
+            .values(**values)
             .execution_options(synchronize_session=False)
         )
         await db.commit()
         return result.rowcount == 1
+
+    async def list_latest_sent_reply_activity(
+        self,
+        db: AsyncSession,
+    ) -> list[tuple[str, str, str, dict[str, Any]]]:
+        result = await db.execute(
+            select(
+                MessagePlatformOutbox.uid,
+                MessagePlatformOutbox.session_id,
+                MessagePlatformOutbox.source,
+                MessagePlatformOutbox.event,
+            )
+            .where(
+                MessagePlatformOutbox.delivery == MessagePlatformOutboxDelivery.AUXILIARY,
+                MessagePlatformOutbox.status == MessagePlatformOutboxStatus.SENT,
+                MessagePlatformOutbox.event["type"].as_string() == "reply_activity",
+            )
+            .order_by(MessagePlatformOutbox.sent_at.desc(), MessagePlatformOutbox.id.desc())
+        )
+        latest_by_scope: dict[tuple[str, str], tuple[str, str, str, dict[str, Any]]] = {}
+        for uid, session_id, source, event in result.all():
+            scope = (uid, session_id)
+            if scope in latest_by_scope:
+                continue
+            latest_by_scope[scope] = (uid, session_id, source, event)
+        return list(latest_by_scope.values())
 
     async def delete_by_session(
         self,
@@ -199,10 +265,11 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         worker_id: str,
         attempt_count: int,
         error: str,
+        delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
         max_attempts: int = OUTBOX_MAX_ATTEMPTS,
     ) -> MessagePlatformOutboxStatus | None:
         now = get_local_time()
-        failed = attempt_count >= max_attempts
+        failed = delivery == MessagePlatformOutboxDelivery.AUXILIARY or attempt_count >= max_attempts
         next_status = MessagePlatformOutboxStatus.FAILED if failed else MessagePlatformOutboxStatus.PENDING
         values: dict[str, Any] = {
             "status": next_status,
@@ -222,7 +289,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
             .values(**values)
             .execution_options(synchronize_session=False)
         )
-        if result.rowcount == 1 and next_status == MessagePlatformOutboxStatus.PENDING:
+        if result.rowcount == 1 and delivery == MessagePlatformOutboxDelivery.PRIMARY and next_status == MessagePlatformOutboxStatus.PENDING:
             notify_after_commit(
                 db,
                 NotificationTopic.OUTBOX,

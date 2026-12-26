@@ -98,7 +98,7 @@ def _assert_general_notification_runtime(notification_runtimes):
             )
         ),
         frozenset((NotificationTopic.MESSAGE_PLATFORM,)),
-        frozenset((NotificationTopic.OUTBOX,)),
+        frozenset((NotificationTopic.OUTBOX, NotificationTopic.SESSION_REPLY)),
         frozenset((NotificationTopic.SCHEDULED_TASK,)),
     }
 

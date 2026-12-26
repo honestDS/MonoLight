@@ -25,7 +25,11 @@ from app.core.notifications.runtime import NotificationRuntime
 from app.core.notifications.server import NotificationServer
 from app.core.utils.time import get_local_time
 from app.models.message_platform import MessagePlatform, MessagePlatformType
-from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
+from app.models.message_platform_outbox import (
+    MessagePlatformOutbox,
+    MessagePlatformOutboxDelivery,
+    MessagePlatformOutboxStatus,
+)
 from app.models.session import ChatSession
 
 
@@ -89,15 +93,15 @@ async def outbox_harness(
         scan_completed = asyncio.Event()
         get_next_attempt_at = message_platform_outbox_crud.get_next_attempt_at
 
-        async def observe_scan(db: AsyncSession):
-            next_attempt_at = await get_next_attempt_at(db)
+        async def _observe_scan(db: AsyncSession, *, delivery):
+            next_attempt_at = await get_next_attempt_at(db, delivery=delivery)
             scan_completed.set()
             return next_attempt_at
 
         monkeypatch.setattr(
             message_platform_outbox_crud,
             "get_next_attempt_at",
-            observe_scan,
+            _observe_scan,
         )
 
         token = secrets.token_hex(32)
@@ -255,10 +259,18 @@ async def test_tcp_notification_delivers_one_deduplicated_outbox_event(
 
     async with outbox_harness.factory() as db:
         items = list((await db.execute(select(MessagePlatformOutbox).order_by(MessagePlatformOutbox.id))).scalars().all())
+
+    primary_items = [item for item in items if item.delivery == MessagePlatformOutboxDelivery.PRIMARY]
     assert len(items) == 1
+    assert len(primary_items) == 1
+    assert primary_items[0].id == first.id
+    assert primary_items[0].status == MessagePlatformOutboxStatus.SENT
     assert delivered.status == MessagePlatformOutboxStatus.SENT
     assert delivered.attempt_count == 1
-    assert [sent_event for _, sent_event in outbox_harness.handler.sent] == [payload]
+    sent_primary_events = [sent_event for _, sent_event in outbox_harness.handler.sent if sent_event.get("type") == "proactive_reply"]
+    sent_completed_events = [sent_event for _, sent_event in outbox_harness.handler.sent if sent_event.get("type") == "reply_activity"]
+    assert sent_primary_events == [payload]
+    assert sent_completed_events == []
 
 
 @pytest.mark.asyncio
@@ -290,11 +302,12 @@ async def test_failed_delivery_retries_after_its_due_time_without_another_publis
     )
     assert delivered.status == MessagePlatformOutboxStatus.SENT
     assert delivered.attempt_count == 2
-    assert [sent_event for _, sent_event in outbox_harness.handler.sent] == [
+    primary_sends = [(sent_at, sent_event) for sent_at, sent_event in outbox_harness.handler.sent if sent_event.get("type") == "proactive_reply"]
+    assert [sent_event for _, sent_event in primary_sends] == [
         payload,
         payload,
     ]
-    first_sent_at, second_sent_at = (sent_at for sent_at, _ in outbox_harness.handler.sent)
+    first_sent_at, second_sent_at = (sent_at for sent_at, _ in primary_sends)
     assert second_sent_at - first_sent_at >= retry_delay - 0.03
 
 
@@ -321,8 +334,10 @@ async def test_future_pending_item_is_sent_when_its_due_time_arrives(
     )
     assert delivered.status == MessagePlatformOutboxStatus.SENT
     assert delivered.attempt_count == 1
-    assert len(outbox_harness.handler.sent) == 1
-    assert outbox_harness.handler.sent[0][0] >= due_not_before
+    primary_sends = [(sent_at, event) for sent_at, event in outbox_harness.handler.sent if event.get("type") == "proactive_reply"]
+    assert len(primary_sends) == 1
+    assert primary_sends[0][1] == item.event
+    assert primary_sends[0][0] >= due_not_before
 
 
 @pytest.mark.asyncio
@@ -350,8 +365,10 @@ async def test_expired_processing_lease_is_claimed_and_delivered(
     )
     assert delivered.status == MessagePlatformOutboxStatus.SENT
     assert delivered.attempt_count == 2
-    assert len(outbox_harness.handler.sent) == 1
-    assert outbox_harness.handler.sent[0][0] >= due_not_before
+    primary_sends = [(sent_at, event) for sent_at, event in outbox_harness.handler.sent if event.get("type") == "proactive_reply"]
+    assert len(primary_sends) == 1
+    assert primary_sends[0][1] == item.event
+    assert primary_sends[0][0] >= due_not_before
 
 
 @pytest.mark.asyncio
@@ -378,17 +395,42 @@ async def test_reconciliation_recovers_due_item_inserted_without_notification(
 
     assert delivered.status == MessagePlatformOutboxStatus.SENT
     assert delivered.attempt_count == 1
-    assert [sent_event for _, sent_event in outbox_harness.handler.sent] == [item.event]
+    primary_events = [sent_event for _, sent_event in outbox_harness.handler.sent if sent_event.get("type") == "proactive_reply"]
+    assert primary_events == [item.event]
 
 
 @pytest.mark.asyncio
 async def test_idle_manager_does_not_poll_outbox_selects(
     outbox_harness: OutboxHarness,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    await outbox_harness.manager.stop()
+
+    expected_deliveries = {
+        MessagePlatformOutboxDelivery.PRIMARY,
+        MessagePlatformOutboxDelivery.AUXILIARY,
+    }
+    scanned_deliveries: set[MessagePlatformOutboxDelivery] = set()
+    startup_scans_completed = asyncio.Event()
+    get_next_attempt_at = message_platform_outbox_crud.get_next_attempt_at
+
+    async def _observe_startup_scan(db: AsyncSession, *, delivery: MessagePlatformOutboxDelivery):
+        next_attempt_at = await get_next_attempt_at(db, delivery=delivery)
+        scanned_deliveries.add(delivery)
+        if scanned_deliveries == expected_deliveries:
+            startup_scans_completed.set()
+        return next_attempt_at
+
+    monkeypatch.setattr(
+        message_platform_outbox_crud,
+        "get_next_attempt_at",
+        _observe_startup_scan,
+    )
+
     engine = outbox_harness.factory.kw["bind"].sync_engine
     outbox_selects: list[str] = []
 
-    def count_outbox_selects(
+    def _count_outbox_selects(
         _connection,
         _cursor,
         statement: str,
@@ -400,10 +442,14 @@ async def test_idle_manager_does_not_poll_outbox_selects(
         if normalized.startswith("select") and "message_platform_outbox" in normalized:
             outbox_selects.append(statement)
 
-    sqlalchemy_event.listen(engine, "after_cursor_execute", count_outbox_selects)
+    sqlalchemy_event.listen(engine, "after_cursor_execute", _count_outbox_selects)
     try:
+        outbox_harness.manager.start(outbox_inbox=outbox_harness.inbox)
+        await asyncio.wait_for(startup_scans_completed.wait(), timeout=3)
+        await asyncio.sleep(0.05)
+        outbox_selects.clear()
         await asyncio.sleep(1.2)
     finally:
-        sqlalchemy_event.remove(engine, "after_cursor_execute", count_outbox_selects)
+        sqlalchemy_event.remove(engine, "after_cursor_execute", _count_outbox_selects)
 
     assert outbox_selects == []

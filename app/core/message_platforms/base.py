@@ -16,10 +16,15 @@ from app.models.message_platform import MessagePlatform, MessagePlatformType
 logger = get_logger(__name__)
 
 
+class UnsupportedMessagePlatformEvent(Exception):
+    def __init__(self, event_type: str) -> None:
+        self.event_type = event_type
+        super().__init__(event_type)
+
+
 class MessagePlatformHandler(ABC):
     platform_type: MessagePlatformType
     sources: frozenset[str]
-    supports_response_retraction: bool = False
 
     async def _dispatch_inbound_message(
         self,

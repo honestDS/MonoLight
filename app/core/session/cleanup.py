@@ -12,6 +12,7 @@ from app.core.crud.task.background import background_task_crud
 from app.core.crud.task.scheduled import scheduled_task_crud
 from app.core.crud.terminal.session import terminal_session_crud
 from app.core.exceptions import ServerException
+from app.core.message_platforms.notifier import send_session_completion_once
 from app.core.retrieval.chat_cache import refresh_chat_history_cache
 from app.core.terminal.manager import cleanup_terminal_sessions_by_chat_session
 
@@ -64,6 +65,7 @@ async def delete_session_data(
         error_reason="会话已删除，待确认审计已取消",
         commit=False,
     )
+    await send_session_completion_once(session.uid, session_id, session.source, db=db)
     await session_reply_work_item_crud.delete_by_session(
         db,
         session_id=session_id,
