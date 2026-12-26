@@ -125,6 +125,7 @@ class SecurityConfig(BaseModel):
     @field_validator("audit_report_language")
     @classmethod
     def validate_audit_report_language(cls, value: str) -> str:
+        # 限制审计报告语言为系统支持的语言标识
         if value not in SUPPORTED_LOCALES:
             raise ValueError(t(ERR_PROFILE_AUDIT_REPORT_LANGUAGE_UNSUPPORTED, language=value))
         return value
@@ -198,6 +199,7 @@ class ChatHistoryRecallConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_candidate_k(self, info: ValidationInfo) -> "ChatHistoryRecallConfig":
+        # 完整配置校验时，确认聊天历史候选数量不少于最终返回数量
         if (info.context or {}).get("partial_update"):
             return self
         if self.candidate_k < self.top_k:
@@ -213,6 +215,7 @@ class KnowledgeRecallConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_candidate_k(self, info: ValidationInfo) -> "KnowledgeRecallConfig":
+        # 完整配置校验时，确认知识候选数量不少于最终返回数量
         if (info.context or {}).get("partial_update"):
             return self
         if self.candidate_k < self.top_k:
@@ -235,6 +238,7 @@ class LongTermMemoryConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_prefixed_flat_fields(cls, data: Any) -> Any:
+        # 将历史 memory_ 前缀字段补入当前配置字段，并保留显式提供的当前值
         if not isinstance(data, dict):
             return data
         normalized = dict(data)
@@ -246,6 +250,7 @@ class LongTermMemoryConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_embedding_selection_pair(self, info: ValidationInfo) -> "LongTermMemoryConfig":
+        # 完整配置校验时，确认记忆嵌入渠道与模型成对提供
         if (info.context or {}).get("partial_update"):
             return self
         if (self.embedding_channel_id is None) != (self.embedding_model_id is None):
@@ -254,6 +259,7 @@ class LongTermMemoryConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_candidate_k(self, info: ValidationInfo) -> "LongTermMemoryConfig":
+        # 完整配置校验时，确认记忆候选数量不少于最终返回数量
         if (info.context or {}).get("partial_update"):
             return self
         if self.candidate_k < self.top_k:
@@ -270,6 +276,7 @@ class LongTermMemoryOrganizationConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_organization_selection(self) -> "LongTermMemoryOrganizationConfig":
+        # 确认记忆整理渠道与模型成对配置
         if (self.organization_channel_id is None) != (self.organization_model_id is None):
             raise ValueError(t(ERR_MEMORY_ORGANIZATION_MODEL_CONFIG_INVALID))
         return self
@@ -535,6 +542,7 @@ class ProfileCreate(ProfileBase):
     @field_validator("configs")
     @classmethod
     def validate_configs(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # 通过统一 Profile 配置模型校验创建配置并输出规范字典
         return ProfileConfig.model_validate(value).model_dump(exclude_unset=True)
 
 
@@ -552,6 +560,7 @@ class ProfileUpdate(SQLModel):
     @field_validator("configs")
     @classmethod
     def validate_configs(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        # 在局部更新模式下校验配置副本，保留空更新语义
         if value is None:
             return None
         return ProfileConfig.model_validate(

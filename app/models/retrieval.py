@@ -1,3 +1,8 @@
+"""
+定义聊天历史与向量集合的稀疏检索派生数据结构。
+保存分词缓存、集合版本和工作级历史窗口，供聊天及知识检索复用。
+"""
+
 from sqlmodel import JSON, Column, Field, SQLModel
 
 

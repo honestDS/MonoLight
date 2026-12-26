@@ -1,3 +1,8 @@
+"""
+提供长期记忆的查询、变更、整理、索引维护及作业管理接口。
+按账号权限确定用户范围，将请求交给记忆领域服务，并统一组装分页和变更响应。
+"""
+
 from __future__ import annotations
 
 from enum import StrEnum
@@ -105,6 +110,7 @@ async def _resolve_user_scope(
     *,
     all_users: bool = False,
 ) -> str | None:
+    # 确定当前请求可访问的用户范围，管理员可选择指定用户或全体用户。
     is_superuser = bool(getattr(current_user, "is_superuser", False))
     if uid is None:
         return None if all_users and is_superuser else current_user.uid
@@ -124,6 +130,7 @@ async def _resolve_memory_owner(
     *,
     allow_history: bool = False,
 ) -> str:
+    # 为普通账号限定自身范围，并为管理员解析记录或历史所属用户。
     if not bool(getattr(current_user, "is_superuser", False)):
         return current_user.uid
 
@@ -144,6 +151,7 @@ async def _resolve_job_owner(
     *,
     error_key: str = ERR_MEMORY_JOB_NOT_FOUND,
 ) -> str:
+    # 为普通账号限定自身范围，并为管理员解析作业所属用户。
     if not bool(getattr(current_user, "is_superuser", False)):
         return current_user.uid
 
@@ -154,10 +162,12 @@ async def _resolve_job_owner(
 
 
 def _new_dedupe_key(prefix: str = "memory-api") -> str:
+    # 生成本次记忆操作使用的唯一请求标识。
     return f"{prefix}:{uuid4().hex}"
 
 
 def _json_value(value: Any) -> Any:
+    # 递归整理枚举与模型结果，隐藏内部 uid 并为带归属的模型输出 owner_uid。
     if isinstance(value, StrEnum):
         return value.value
     if hasattr(value, "model_dump"):
@@ -174,6 +184,7 @@ def _json_value(value: Any) -> Any:
 
 
 def _page_data(result: dict[str, Any]) -> PageData:
+    # 将领域查询的偏移和条数结果转换为接口分页结构。
     skip = int(result.get("skip", 0))
     limit = int(result.get("limit", 1))
     return PageData(
@@ -185,6 +196,7 @@ def _page_data(result: dict[str, Any]) -> PageData:
 
 
 def _mutation_data(result: Any) -> dict[str, Any]:
+    # 组装记忆变更的状态、作业及记录响应。
     return {
         "status": _json_value(result.status),
         "job": _json_value(result.job),
@@ -193,6 +205,7 @@ def _mutation_data(result: Any) -> dict[str, Any]:
 
 
 def _submission_data(result: Any) -> dict[str, Any]:
+    # 组装维护作业提交结果及是否新建的标志。
     return {"job": _json_value(result.job), "created": result.created}
 
 
@@ -208,6 +221,7 @@ async def list_memories_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在账号可见范围内分页查询记忆，补充当前用户及待修复数量信息。
     scoped_uid = await _resolve_user_scope(db, current_user, uid, all_users=True)
     repair_required_count = await memory_store_crud.count_repair_required(db, uid=scoped_uid)
     result = await list_memories(
@@ -236,6 +250,7 @@ async def get_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在当前账号允许的归属范围内读取记忆详情。
     result = await get_memory(db, uid=await _resolve_memory_owner(db, current_user, memory_id), memory_id=memory_id)
     return StandardResponse.success(data=result, message=MSG_MEMORY_DETAIL_SUCCESS)
 
@@ -251,6 +266,7 @@ async def create_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 按目标用户范围提交记忆创建请求并返回变更结果。
     result = await memory_service.create(
         db,
         uid=await _resolve_user_scope(db, current_user, uid),
@@ -275,6 +291,7 @@ async def update_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 按目标归属和预期版本提交记忆更新请求。
     result = await memory_service.update(
         db,
         uid=await _resolve_memory_owner(db, current_user, request.memory_id),
@@ -298,6 +315,7 @@ async def delete_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 按目标归属和预期版本提交记忆删除请求。
     result = await memory_service.delete(
         db,
         uid=await _resolve_memory_owner(db, current_user, request.memory_id),
@@ -316,6 +334,7 @@ async def get_memory_job_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在当前账号允许的范围内查询记忆作业详情。
     result = await get_job(db, uid=await _resolve_job_owner(db, current_user, job_id), job_id=job_id)
     return StandardResponse.success(data=result, message=MSG_MEMORY_JOB_DETAIL_SUCCESS)
 
@@ -331,6 +350,7 @@ async def list_memory_jobs_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 按用户范围、作业状态和操作类型分页查询记忆作业。
     result = await list_jobs(
         db,
         uid=await _resolve_user_scope(db, current_user, uid, all_users=True),
@@ -349,6 +369,7 @@ async def retry_memory_job_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在允许的用户范围内请求重试记忆作业。
     result = await retry_job(db, uid=await _resolve_job_owner(db, current_user, job_id), job_id=job_id)
     return StandardResponse.success(data=result, message=MSG_MEMORY_JOB_RETRIED)
 
@@ -359,6 +380,7 @@ async def cancel_memory_job_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在允许的用户范围内请求取消记忆作业。
     result = await cancel_job(db, uid=await _resolve_job_owner(db, current_user, job_id), job_id=job_id)
     return StandardResponse.success(data=result, message=MSG_MEMORY_JOB_CANCELLED)
 
@@ -369,6 +391,7 @@ async def get_memory_settings_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 读取目标用户的记忆设置与运行信息。
     result = await get_memory_settings(db, uid=await _resolve_user_scope(db, current_user, uid))
     return StandardResponse.success(data=result, message=MSG_MEMORY_SETTINGS_SUCCESS)
 
@@ -380,6 +403,7 @@ async def update_memory_settings_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 更新目标用户的自动整理开关及整理模型设置。
     result = await update_memory_settings(
         db,
         uid=await _resolve_user_scope(db, current_user, uid),
@@ -397,6 +421,7 @@ async def organize_memories_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 为目标用户提交长期记忆整理请求。
     result = await submit_memory_organization(
         db,
         uid=await _resolve_user_scope(db, current_user, uid),
@@ -412,6 +437,7 @@ async def reindex_memories_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 为目标用户提交记忆向量索引重建作业。
     request = request or MemoryMaintenanceRequest()
     result = await submit_memory_reindex(
         db,
@@ -430,6 +456,7 @@ async def list_memory_embedding_migrations_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 按账号可见范围分页查询记忆嵌入迁移作业。
     result = await list_embedding_migrations(
         db,
         uid=await _resolve_user_scope(db, current_user, uid, all_users=True),
@@ -445,6 +472,7 @@ async def get_memory_embedding_migration_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 查询有权访问的记忆嵌入迁移详情。
     result = await get_embedding_migration(
         db,
         uid=await _resolve_job_owner(db, current_user, job_id, error_key=ERR_MEMORY_MIGRATION_NOT_FOUND),
@@ -459,6 +487,7 @@ async def retry_memory_embedding_migration_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 请求重试有权访问的记忆嵌入迁移。
     result = await retry_embedding_migration(
         db,
         uid=await _resolve_job_owner(db, current_user, job_id, error_key=ERR_MEMORY_MIGRATION_NOT_FOUND),
@@ -473,6 +502,7 @@ async def cancel_memory_embedding_migration_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 请求取消有权访问的记忆嵌入迁移。
     result = await cancel_embedding_migration(
         db,
         uid=await _resolve_job_owner(db, current_user, job_id, error_key=ERR_MEMORY_MIGRATION_NOT_FOUND),
@@ -488,6 +518,7 @@ async def retry_memory_collection_cleanup_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 为指定作业提交向量集合清理重试请求。
     request = request or MemoryMaintenanceRequest()
     result = await submit_memory_cleanup_retry(
         db,
@@ -507,6 +538,7 @@ async def list_memory_history_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 解析记忆或历史记录的归属后分页查询修订历史。
     result = await list_memory_history(
         db,
         uid=await _resolve_memory_owner(db, current_user, memory_id, allow_history=True),
@@ -525,6 +557,7 @@ async def resume_current_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 按目标归属和预期版本提交当前记忆恢复请求。
     result = await memory_service.resume_current(
         db,
         uid=await _resolve_memory_owner(db, current_user, memory_id),
@@ -540,6 +573,7 @@ async def pin_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在允许的用户范围内固定指定记忆。
     result = await pin_memory(db, uid=await _resolve_memory_owner(db, current_user, memory_id), memory_id=memory_id)
     return StandardResponse.success(data=result, message=MSG_MEMORY_PINNED)
 
@@ -550,6 +584,7 @@ async def unpin_memory_api(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # 在允许的用户范围内取消记忆固定状态。
     result = await unpin_memory(db, uid=await _resolve_memory_owner(db, current_user, memory_id), memory_id=memory_id)
     return StandardResponse.success(data=result, message=MSG_MEMORY_UNPINNED)
 

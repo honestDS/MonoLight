@@ -1,3 +1,8 @@
+"""
+提供账号登录、本人信息查询和密码修改接口。
+复用账号数据访问与认证服务完成身份校验，统一返回接口响应。
+"""
+
 from fastapi import (
     APIRouter,
     Body,
@@ -42,6 +47,7 @@ router = APIRouter()
 
 @router.post("/login", response_model=StandardResponse)
 async def login(request: LoginRequest = Body(...), db: AsyncSession = Depends(get_db)):
+    # 校验账号状态及密码后签发访问令牌
     try:
         validate_password(request.password, require_non_empty=True, minimum_length=1)
     except ValueError:
@@ -68,6 +74,7 @@ async def change_password(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # 复核当前账号和原密码后更新密码散列
     user = await user_crud.get_by_uid(
         db,
         current_user.uid,
@@ -93,4 +100,5 @@ async def change_password(
 
 @router.get("/me", response_model=StandardResponse[UserResponse])
 async def get_me(current_user: User = Depends(get_current_user)):
+    # 返回当前已认证账号的对外信息
     return StandardResponse.success(data=UserResponse.model_validate(current_user))

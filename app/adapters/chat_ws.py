@@ -1,3 +1,8 @@
+"""
+将 WebSocket 对话输入接入回复队列并逐项交付回复事件。
+衔接输入回执、确认更新与实时回复流，连接通信由接口层负责。
+"""
+
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -31,6 +36,7 @@ logger = get_logger(__name__)
 
 class WebSocketChatAdapter(BaseChatAdapter):
     async def send_session_event(self, uid: str, session_id: str, event: dict[str, Any]) -> None:
+        # 通过会话通知服务向指定用户会话分发业务事件。
         await session_notifier.notify(uid, session_id, event)
 
     async def chat(
@@ -44,6 +50,7 @@ class WebSocketChatAdapter(BaseChatAdapter):
         actor_uid: str | None = None,
         actor_username: str | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 校验消息并提交回复工作，依次交付输入回执、确认事件和回复流，转换错误响应。
         if not session_id:
             raise BaseBusinessException(message=ERR_SESSION_ID_REQUIRED)
         try:

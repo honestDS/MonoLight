@@ -1,3 +1,8 @@
+"""
+在一个进程中合并运行后台任务、消息平台与会话回复三个角色。
+复用通知连接，各角色独立取得租约，并在启动清理完成后协同运行和退出。
+"""
+
 import asyncio
 import os
 
@@ -25,6 +30,7 @@ from app.workers.signals import install_shutdown_signal_handlers
 
 
 async def run_general_worker() -> None:
+    # 建立共享通知订阅，在启动清理完成后并行托管三个独立租约角色。
     shared_stop_event = asyncio.Event()
     startup_ready = asyncio.Event()
     install_shutdown_signal_handlers(shared_stop_event)
@@ -55,13 +61,16 @@ async def run_general_worker() -> None:
     scheduled_inbox = notifications.subscribe((NotificationTopic.SCHEDULED_TASK,))
 
     async def _run_role(name, callback) -> None:
+        # 在共享停止信号下运行一个角色，并在其退出时通知其他角色停止。
         try:
             await run_with_worker_lease(name, shared_stop_event, callback)
         finally:
             shared_stop_event.set()
 
     async def _run_background_task_role() -> None:
+        # 取得后台任务租约并协调启动清理就绪与整体退出。
         async def _run_owned_background_task(owned_stop_event: asyncio.Event) -> None:
+            # 将后台通知和启动就绪信号传给已获租约的任务角色。
             await run_owned_background_task_worker(
                 owned_stop_event,
                 inbox=background_inbox,
@@ -79,6 +88,7 @@ async def run_general_worker() -> None:
             shared_stop_event.set()
 
     async def _run_session_reply_role(owned_stop_event: asyncio.Event) -> None:
+        # 使用回复通知和流发布能力运行已完成启动清理的会话回复角色。
         await run_owned_session_reply_worker(
             owned_stop_event,
             inbox=reply_inbox,
@@ -87,6 +97,7 @@ async def run_general_worker() -> None:
         )
 
     async def _run_message_platform_role(owned_stop_event: asyncio.Event) -> None:
+        # 将平台配置、发件箱和定时任务通知交给消息平台角色。
         await run_owned_message_platform_worker(
             owned_stop_event,
             config_inbox=platform_inbox,
@@ -113,6 +124,7 @@ async def run_general_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行合并后台进程。
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

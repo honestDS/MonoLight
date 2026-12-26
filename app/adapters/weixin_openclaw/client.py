@@ -1,3 +1,8 @@
+"""
+封装微信 OpenClaw 接口与 CDN 的异步 HTTP 通信。
+管理客户端连接、协议请求头与超时设置，转换接口和媒体传输错误。
+"""
+
 from __future__ import annotations
 
 import base64
@@ -26,6 +31,7 @@ logger = get_logger(__name__)
 
 class WeixinOpenClawClient:
     def __init__(self, config: WeixinOpenClawConfig) -> None:
+        # 保存接口地址、访问凭证与客户端配置，准备按需建立连接。
         self.config = config
         self.base_url = config.base_url.rstrip("/")
         self.cdn_base_url = config.cdn_base_url.rstrip("/")
@@ -33,16 +39,19 @@ class WeixinOpenClawClient:
         self.session: aiohttp.ClientSession | None = None
 
     async def close(self) -> None:
+        # 关闭并清空当前 HTTP 会话。
         if self.session is not None:
             await self.session.close()
             self.session = None
 
     async def ensure_session(self) -> None:
+        # 按需创建带平台请求超时配置的 HTTP 会话。
         if self.session is None or self.session.closed:
             timeout = aiohttp.ClientTimeout(total=self.config.api_timeout_ms / 1000)
             self.session = aiohttp.ClientSession(timeout=timeout)
 
     def build_headers(self, *, token_required: bool) -> dict[str, str]:
+        # 构建协议请求头，并在需要认证时附加机器人访问凭证。
         headers = {
             "Content-Type": "application/json",
             "AuthorizationType": "ilink_bot_token",
@@ -65,6 +74,7 @@ class WeixinOpenClawClient:
         timeout_ms: int | None = None,
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        # 按接口类型设置超时并发送 JSON 请求，解析响应并报告 HTTP 或协议错误。
         await self.ensure_session()
         if self.session is None:
             raise RuntimeError(t(ERR_WEIXIN_OPENCLAW_SESSION_UNINITIALIZED))
@@ -112,6 +122,7 @@ class WeixinOpenClawClient:
             return result
 
     async def download_cdn_bytes(self, encrypted_query_param: str) -> bytes:
+        # 从 CDN 下载媒体字节并检查 HTTP 响应状态。
         await self.ensure_session()
         if self.session is None:
             raise RuntimeError(t(ERR_WEIXIN_OPENCLAW_SESSION_UNINITIALIZED))
@@ -129,6 +140,7 @@ class WeixinOpenClawClient:
             return await response.read()
 
     async def upload_cdn_bytes(self, upload_url: str, encrypted: bytes) -> str:
+        # 上传加密媒体并返回响应头中的下载参数。
         await self.ensure_session()
         if self.session is None:
             raise RuntimeError(t(ERR_WEIXIN_OPENCLAW_SESSION_UNINITIALIZED))
@@ -155,12 +167,15 @@ class WeixinOpenClawClient:
             return download_param
 
     def build_cdn_upload_url(self, upload_param: str, file_key: str) -> str:
+        # 对上传参数和文件标识编码后构造 CDN 上传地址。
         return f"{self.cdn_base_url}/upload?encrypted_query_param={quote(upload_param)}&filekey={quote(file_key)}"
 
     def build_cdn_download_url(self, encrypted_query_param: str) -> str:
+        # 对下载参数编码后构造 CDN 下载地址。
         return f"{self.cdn_base_url}/download?encrypted_query_param={quote(encrypted_query_param)}"
 
     def resolve_cdn_upload_url(self, payload: dict[str, Any], file_key: str) -> str:
+        # 从平台响应或其嵌套数据中解析可用上传地址。
         upload_full_url = str(payload.get("upload_full_url") or payload.get("uploadFullUrl") or "").strip()
         if upload_full_url:
             return upload_full_url

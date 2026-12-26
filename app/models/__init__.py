@@ -1,3 +1,8 @@
+"""
+汇总应用当前使用的持久化模型与关键枚举。
+为业务层和数据库初始化提供统一模型导入入口，具体表结构保留在各领域模型模块。
+"""
+
 from app.models.audit import AuditConfirmationClaim as AuditConfirmationClaim
 from app.models.audit import AuditExecutionRecord as AuditExecutionRecord
 from app.models.audit import AuditRecord as AuditRecord

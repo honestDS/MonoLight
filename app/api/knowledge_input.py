@@ -1,3 +1,8 @@
+"""
+为知识录入接口集中执行请求正文和上传文件的字节上限检查。
+超过上限时通过公共参数异常返回错误。
+"""
+
 from collections.abc import Awaitable, Callable
 
 from fastapi import Request, UploadFile
@@ -16,9 +21,11 @@ from app.core.exceptions import ParameterException
 
 class KnowledgeInputRoute(APIRoute):
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        # 为原路由处理器包装知识录入正文大小检查。
         original_handler = super().get_route_handler()
 
         async def bounded_handler(request: Request) -> Response:
+            # 有界读取 POST 请求正文并缓存，校验通过后交给原处理器。
             if request.method == "POST":
                 body = bytearray()
                 async for chunk in request.stream():
@@ -37,6 +44,7 @@ class KnowledgeInputRoute(APIRoute):
 
 
 async def read_knowledge_file(file: UploadFile) -> bytes:
+    # 逐块读取上传知识文件，并检查累计字节是否超过文件上限。
     content = bytearray()
     while chunk := await file.read(KNOWLEDGE_FILE_READ_CHUNK_BYTES):
         if len(content) + len(chunk) > KNOWLEDGE_FILE_MAX_BYTES:

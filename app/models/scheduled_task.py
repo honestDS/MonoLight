@@ -1,3 +1,8 @@
+"""
+定义会话绑定的定时任务、调度状态及接口响应结构。
+保存间隔或 Cron 规则、执行时间和次数，并提供响应时间的时区处理。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 
@@ -64,6 +69,7 @@ class ScheduledTaskResponse(ScheduledTaskBase):
         when_used="json",
     )
     def serialize_datetime(self, value: datetime | None) -> datetime | None:
+        # 为 JSON 输出补齐无时区时间的本地时区，已带时区的值保持原样。
         if value is None:
             return None
         if value.tzinfo is None:

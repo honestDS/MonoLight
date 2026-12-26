@@ -1,3 +1,8 @@
+"""
+定义会话业务事件的数据库记录。
+将事件正文及唯一标识归属到指定用户会话，事件投递流程由上层服务组织。
+"""
+
 from datetime import datetime
 from typing import Any
 

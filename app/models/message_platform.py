@@ -1,3 +1,8 @@
+"""
+定义消息平台的持久化模型、配置校验及接口数据结构。
+承载用户归属、Profile、连接状态和私密配置，并封装凭证读写转换。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -87,6 +92,7 @@ class MessagePlatform(MessagePlatformBase, table=True):
     updated_at: datetime | None = Field(default_factory=get_local_time, sa_column=Column(DateTime(timezone=True), onupdate=get_local_time))
 
     def get_config_secret(self, key: str, default: str = "") -> str:
+        # 读取指定私密配置，按密文前缀解密并在缺省时返回默认值
         value = str((self.config or {}).get(key) or "")
         if not value:
             return default
@@ -96,10 +102,12 @@ class MessagePlatform(MessagePlatformBase, table=True):
 
 
 def _encrypt_secret(value: str) -> str:
+    # 加密单个访问凭证并添加密文版本前缀
     return f"{ENCRYPTED_SECRET_PREFIX}{encrypt_api_key(value)}"
 
 
 def _encrypt_config(config: dict[str, Any] | None) -> dict[str, Any]:
+    # 复制平台配置，并加密尚未带密文前缀的连接凭证
     encrypted = dict(config or {})
     for key in ("token", "bot_token"):
         value = str(encrypted.get(key) or "").strip()
@@ -109,6 +117,7 @@ def _encrypt_config(config: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _decrypted_config(config: dict[str, Any] | None) -> dict[str, Any]:
+    # 复制并解密平台配置中的受保护凭证，解密异常时清空对应字段
     decrypted = dict(config or {})
     for key in ("token", "bot_token"):
         value = decrypted.get(key)
@@ -121,6 +130,7 @@ def _decrypted_config(config: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _validate_config(config: dict[str, Any] | None) -> dict[str, Any] | None:
+    # 校验平台配置结构，并以仅包含已设置字段的形式输出
     if config is None:
         return None
     return MessagePlatformConfig.model_validate(config).model_dump(exclude_unset=True)
@@ -148,6 +158,7 @@ class MessagePlatformCreate(SQLModel):
     @field_validator("config", mode="before")
     @classmethod
     def validate_config(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # 校验新建平台请求中的配置字段
         return _validate_config(value)
 
 
@@ -165,6 +176,7 @@ class MessagePlatformUpdate(SQLModel):
     @field_validator("config", mode="before")
     @classmethod
     def validate_config(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        # 校验更新请求中的可选平台配置
         return _validate_config(value)
 
 
@@ -189,6 +201,7 @@ class MessagePlatformResponse(BaseModel):
 
     @classmethod
     def model_validate(cls, obj, **kwargs):
+        # 从平台模型构建对外响应，并解密其中的受保护凭证字段
         if hasattr(obj, "config"):
             data = obj.model_dump()
             data["config"] = _decrypted_config(obj.config)

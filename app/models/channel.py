@@ -128,6 +128,7 @@ class ChannelModelAdvancedSettings(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_user_agent(cls, value: object) -> object:
+        # 将历史 User-Agent 配置合入自定义请求头，并保留显式请求头设置。
         if not isinstance(value, dict):
             return value
 
@@ -147,6 +148,7 @@ class ChannelModelAdvancedSettings(BaseModel):
     @field_validator("custom_headers", mode="before")
     @classmethod
     def validate_custom_headers(cls, value: object) -> dict[str, str]:
+        # 规范化并校验模型自定义 HTTP 请求头。
         return normalize_model_custom_headers(value)
 
 
@@ -154,6 +156,7 @@ class ChannelModelIdsNormalizationError(ValueError):
     """模型条目规范化失败，保留失败条目索引。"""
 
     def __init__(self, index: int, error: str, model_id: str):
+        # 保存条目索引、模型标识与错误信息，供接口定位规范化失败项。
         self.index = index
         self.error = error
         self.model_id = model_id
@@ -200,6 +203,7 @@ def _format_channel_model_validation_error(exc: Exception) -> str:
 
 
 def _normalize_reasoning_effort_candidates(value: object) -> list[str]:
+    # 按输入顺序清理、去重并校验思考等级候选列表。
     if isinstance(value, (list, tuple)):
         normalized_candidates = []
         seen: set[str] = set()
@@ -259,6 +263,7 @@ class ChannelModelItem(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def migrate_legacy_reasoning_effort(cls, value: object) -> object:
+        # 将已有单个思考等级转换为候选列表输入。
         if not isinstance(value, dict) or "reasoning_efforts" in value or "reasoning_effort" not in value:
             return value
 
@@ -270,6 +275,7 @@ class ChannelModelItem(BaseModel):
     @field_validator("reasoning_effort", mode="before")
     @classmethod
     def normalize_reasoning_effort(cls, value):
+        # 清理单个思考等级的空白，并统一空值表示。
         if value is None or not isinstance(value, str):
             return value
         normalized = value.strip()
@@ -278,10 +284,12 @@ class ChannelModelItem(BaseModel):
     @field_validator("reasoning_efforts", mode="before")
     @classmethod
     def normalize_reasoning_efforts(cls, value: object) -> list[str]:
+        # 校验并整理模型支持的思考等级候选。
         return _normalize_reasoning_effort_candidates(value)
 
     @model_validator(mode="after")
     def validate_usage_specific_fields(self):
+        # 校验模型用途与协议、专属参数及对话输出预算的一致性。
         if is_channel_model_pending_delete(self) and self.is_enabled:
             raise ValueError(ERR_CHANNEL_MODEL_PENDING_DELETE_ENABLED)
         if self.protocol is None:
@@ -434,11 +442,13 @@ class ChannelBase(SQLModel):
     @field_validator("api_key", mode="before")
     @classmethod
     def validate_api_key_field(cls, value: object) -> str | None:
+        # 校验渠道必填访问密钥，保留有效原文。
         return validate_channel_api_key(value)
 
     @field_validator("http_proxy", mode="before")
     @classmethod
     def validate_http_proxy(cls, value: object) -> str | None:
+        # 规范化渠道的可选 HTTP 代理配置。
         return normalize_http_proxy(value)
 
 
@@ -515,11 +525,13 @@ class ChannelUpdate(SQLModel):
     @field_validator("api_key", mode="before")
     @classmethod
     def validate_api_key_field(cls, value: object) -> str | None:
+        # 校验渠道更新中的可选访问密钥。
         return validate_channel_api_key(value, required=False)
 
     @field_validator("http_proxy", mode="before")
     @classmethod
     def validate_http_proxy(cls, value: object) -> str | None:
+        # 规范化渠道更新中的可选 HTTP 代理配置。
         return normalize_http_proxy(value)
 
 
@@ -587,6 +599,7 @@ class ChannelRule(BaseModel):
     @field_validator("reasoning_effort", mode="before")
     @classmethod
     def normalize_reasoning_effort(cls, value: object) -> object:
+        # 清理路由规则中选定思考等级的空白和空值。
         if value is None or not isinstance(value, str):
             return value
         normalized = value.strip()

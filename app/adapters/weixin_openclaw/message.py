@@ -1,3 +1,8 @@
+"""
+解析微信协议消息、会话标识、同步游标与多媒体正文。
+按用户会话合并分段输入，并借助媒体适配器还原图片和文件附件。
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,20 +29,24 @@ WEIXIN_OPENCLAW_SESSION_PREFIX = "weixin-openclaw:"
 
 
 def build_session_id(user_id: str) -> str:
+    # 按微信会话前缀和用户标识生成会话编号
     return f"{WEIXIN_OPENCLAW_SESSION_PREFIX}{user_id}"
 
 
 def parse_session_user_id(session_id: str) -> str:
+    # 从符合微信会话前缀的编号中提取用户标识
     if not session_id.startswith(WEIXIN_OPENCLAW_SESSION_PREFIX):
         return ""
     return session_id[len(WEIXIN_OPENCLAW_SESSION_PREFIX) :].strip()
 
 
 def text_item(text: str) -> dict[str, Any]:
+    # 将文本包装成微信协议的文本消息项
     return {"type": TEXT_ITEM_TYPE, "text_item": {"text": text}}
 
 
 def extract_text(item_list: list[dict[str, Any]] | None) -> str:
+    # 按顺序合并消息项中的非空文本正文
     if not item_list:
         return ""
     texts: list[str] = []
@@ -51,14 +60,17 @@ def extract_text(item_list: list[dict[str, Any]] | None) -> str:
 
 
 def extract_context_token(message: dict[str, Any]) -> str:
+    # 从平台消息支持的字段中提取回复上下文凭证
     return str(message.get("context_token") or message.get("contextToken") or message.get("context") or "").strip()
 
 
 def extract_sender_id(message: dict[str, Any]) -> str:
+    # 从平台消息支持的发送者字段中提取用户标识
     return str(message.get("from_user_id") or message.get("sender_user_id") or message.get("user_id") or message.get("peer_user_id") or message.get("talker") or "").strip()
 
 
 def extract_message_timestamp(message: dict[str, Any]) -> float:
+    # 读取消息时间并将毫秒时间戳转换为秒
     value = message.get("create_time_ms") or message.get("createTimeMs") or message.get("create_time") or message.get("createTime") or message.get("timestamp")
     if isinstance(value, (int, float)):
         return float(value) / 1000 if value > 1_000_000_000_000 else float(value)
@@ -72,6 +84,7 @@ def extract_message_timestamp(message: dict[str, Any]) -> float:
 
 
 def extract_messages(data: dict[str, Any]) -> list[dict[str, Any]]:
+    # 从平台响应或其嵌套数据中提取消息对象列表
     for key in ("msgs", "message_list", "msg_list", "messages", "list"):
         value = data.get(key)
         if isinstance(value, list):
@@ -83,6 +96,7 @@ def extract_messages(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def update_sync_buf(data: dict[str, Any]) -> str:
+    # 从平台响应或嵌套数据中提取下一轮同步游标
     for key in ("get_updates_buf", "sync_buf", "syncBuf", "next_sync_buf", "nextSyncBuf"):
         value = str(data.get(key) or "").strip()
         if value:
@@ -94,6 +108,7 @@ def update_sync_buf(data: dict[str, Any]) -> str:
 
 
 def merge_single_poll_messages(messages: list[WeixinOpenClawMessage]) -> list[WeixinOpenClawMessage]:
+    # 按用户和会话分组，在保留首次出现顺序的同时合并同轮消息
     grouped: dict[tuple[str, str], WeixinOpenClawMessage] = {}
     ordered_keys: list[tuple[str, str]] = []
     for message in messages:
@@ -107,6 +122,7 @@ def merge_single_poll_messages(messages: list[WeixinOpenClawMessage]) -> list[We
 
 
 def merge_message_pair(left: WeixinOpenClawMessage, right: WeixinOpenClawMessage) -> WeixinOpenClawMessage:
+    # 合并两条消息的正文、附件和原文，保留可用上下文及最早有效时间
     merged_text = merge_user_message_contents([left.text, right.text])
     text = merged_text.strip() if isinstance(merged_text, str) else merged_text
     raw_messages: list[dict[str, Any]] = []
@@ -129,12 +145,14 @@ def merge_message_pair(left: WeixinOpenClawMessage, right: WeixinOpenClawMessage
 
 
 def build_attachment_fallback_text(attachments: list[str]) -> str:
+    # 将附件路径列表转换为带文件名的备用正文
     if not attachments:
         return ""
     return "\n".join(f"[文件:{Path(item).name}]" for item in attachments)
 
 
 async def extract_text_and_attachments(adapter: Any, item_list: list[dict[str, Any]] | None) -> tuple[str | list[TextPart], list[str]]:
+    # 逐项解析正文、语音转写和引用消息，并通过媒体适配器下载图片与文件附件
     if not item_list:
         return "", []
 
