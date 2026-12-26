@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import JSON, String, and_, case, cast, delete, exists, false, func, literal, or_, type_coerce, update
+from sqlalchemy import JSON, String, and_, case, cast, delete, exists, false, func, literal, or_, true, type_coerce, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -51,6 +51,205 @@ from app.models.subagent import SubagentToolCall, SubagentWork
 from app.models.terminal_session import TerminalSession
 
 _TERMINAL_STATUS_VALUES = [status.value for status in SESSION_REPLY_TERMINAL_STATUSES]
+
+
+def _sqlite_background_task_cte() -> Any:
+    background_task = BackgroundTask.__table__
+    return (
+        select(
+            background_task.c.id.label("task_id"),
+            background_task.c.uid.label("task_uid"),
+            background_task.c.session_id.label("task_session_id"),
+            background_task.c.profile_id.label("task_profile_id"),
+            background_task.c.status.label("task_status"),
+            background_task.c.auto_reply.label("task_auto_reply"),
+            background_task.c.reply_status.label("task_reply_status"),
+            background_task.c.extra["auto_terminal_watch"].as_boolean().label("auto_terminal_watch"),
+            background_task.c.extra["origin_work_id"].as_integer().label("origin_work_id"),
+            background_task.c.extra["origin_work_identity"].as_string().label("origin_work_identity"),
+            background_task.c.extra["terminal_watch_deliveries"].as_string().label("terminal_watch_deliveries"),
+            background_task.c.extra["reply_owner"]["status"].as_string().label("reply_owner_status"),
+            background_task.c.extra["terminal_watch_subscription"].as_boolean().label("terminal_watch_subscription"),
+        )
+        .cte("cleanup_background_tasks", nesting=True)
+        .prefix_with("MATERIALIZED", dialect="sqlite")
+    )
+
+
+def _sqlite_protected_work_ids() -> Any:
+    work = SessionReplyWorkItem.__table__
+    task = _sqlite_background_task_cte()
+    task_scope = and_(
+        task.c.task_uid == work.c.uid,
+        task.c.task_session_id == work.c.session_id,
+        task.c.task_profile_id == work.c.profile_id,
+    )
+    origin_match = and_(
+        task.c.origin_work_id == work.c.id,
+        task.c.origin_work_identity == work.c.dedupe_key,
+    )
+
+    def _waiting_slot_contains_task_id(field: str) -> Any:
+        path = f"$.{field}"
+        slot = func.json_each(work.c.execution_state, literal(path)).table_valued("value").alias()
+        return exists(select(1).select_from(slot).where(func.json_extract(slot.c.value, literal("$.task_id")) == task.c.task_id).correlate(work, task))
+
+    waiting_slot = or_(*(_waiting_slot_contains_task_id(field) for field in ("pending_tools", "terminal_watch_waits")))
+    source_task_protection = or_(
+        and_(
+            task.c.task_status.in_([BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING]),
+            task.c.auto_terminal_watch.is_not(True),
+        ),
+        and_(
+            task.c.task_status.in_(
+                [
+                    BackgroundTaskStatus.PENDING,
+                    BackgroundTaskStatus.RUNNING,
+                    BackgroundTaskStatus.SUCCEEDED,
+                    BackgroundTaskStatus.FAILED,
+                ]
+            ),
+            task.c.task_auto_reply.is_(True),
+            task.c.task_reply_status.in_([BackgroundTaskReplyStatus.PENDING, BackgroundTaskReplyStatus.RUNNING]),
+            task.c.terminal_watch_deliveries.is_(None),
+        ),
+        and_(
+            task.c.task_status.in_([BackgroundTaskStatus.SUCCEEDED, BackgroundTaskStatus.FAILED, BackgroundTaskStatus.CANCELLED]),
+            task.c.auto_terminal_watch.is_not(True),
+            waiting_slot,
+            or_(
+                task.c.reply_owner_status.is_(None),
+                task.c.reply_owner_status != "handled",
+            ),
+            or_(
+                task.c.terminal_watch_subscription.is_not(True),
+                task.c.task_status != BackgroundTaskStatus.CANCELLED,
+            ),
+        ),
+    )
+    source_work_ids = (
+        select(work.c.id.label("work_id"))
+        .select_from(work.join(task, and_(task_scope, origin_match)))
+        .where(
+            work.c.status.in_([SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.MERGED]),
+            source_task_protection,
+        )
+        .correlate(None)
+    )
+
+    ledger = func.json_each(task.c.terminal_watch_deliveries).table_valued("key", "value").alias()
+    ledger_delivery = type_coerce(ledger.c.value, JSON)
+    ledger_work_ids = (
+        select(work.c.id.label("work_id"))
+        .select_from(work.join(task, task_scope).join(ledger, true()))
+        .where(
+            work.c.status.in_([SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.MERGED]),
+            ledger.c.key == cast(work.c.id, String),
+            ledger_delivery["identity"].as_string() == work.c.dedupe_key,
+            ledger_delivery["consumed"].as_boolean().is_(False),
+            task.c.task_status.in_(
+                [
+                    BackgroundTaskStatus.PENDING,
+                    BackgroundTaskStatus.RUNNING,
+                    BackgroundTaskStatus.SUCCEEDED,
+                    BackgroundTaskStatus.FAILED,
+                ]
+            ),
+            task.c.task_auto_reply.is_(True),
+            task.c.task_reply_status.in_([BackgroundTaskReplyStatus.PENDING, BackgroundTaskReplyStatus.RUNNING]),
+        )
+        .correlate(None)
+    )
+    protected_work_ids = source_work_ids.union(ledger_work_ids).cte("cleanup_external_work_ids", nesting=True).prefix_with("MATERIALIZED", dialect="sqlite")
+    return select(protected_work_ids.c.work_id).correlate(None)
+
+
+def _mysql_external_task_protection(work: Any) -> Any:
+    terminal_delivery_ledger = BackgroundTask.extra["terminal_watch_deliveries"]
+    terminal_delivery_path = literal('$.terminal_watch_deliveries."') + cast(work.id, String) + literal('"')
+    terminal_delivery = type_coerce(
+        func.json_extract(
+            BackgroundTask.extra,
+            terminal_delivery_path,
+        ),
+        JSON,
+    )
+    terminal_delivery_identity = terminal_delivery["identity"].as_string()
+    terminal_delivery_consumed = terminal_delivery["consumed"].as_boolean()
+    origin_match = and_(
+        BackgroundTask.extra["origin_work_id"].as_integer() == work.id,
+        BackgroundTask.extra["origin_work_identity"].as_string() == work.dedupe_key,
+    )
+    pending_terminal_delivery = or_(
+        and_(
+            terminal_delivery_identity == work.dedupe_key,
+            terminal_delivery_consumed.is_(False),
+        ),
+        and_(terminal_delivery_ledger.as_string().is_(None), origin_match),
+    )
+    task_scope = (
+        BackgroundTask.uid == work.uid,
+        BackgroundTask.session_id == work.session_id,
+        BackgroundTask.profile_id == work.profile_id,
+    )
+
+    def _waiting_slot_contains_task_id(field: str) -> Any:
+        path = f"$.{field}"
+        return func.json_contains(work.execution_state, func.json_object("task_id", BackgroundTask.id), literal(path)) == 1
+
+    waiting_slot = or_(*(_waiting_slot_contains_task_id(field) for field in ("pending_tools", "terminal_watch_waits")))
+    active_origin_task = and_(
+        BackgroundTask.status.in_([BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING]),
+        BackgroundTask.extra["auto_terminal_watch"].as_boolean().is_not(True),
+        origin_match,
+    )
+    replyable_external_task = and_(
+        BackgroundTask.status.in_(
+            [
+                BackgroundTaskStatus.PENDING,
+                BackgroundTaskStatus.RUNNING,
+                BackgroundTaskStatus.SUCCEEDED,
+                BackgroundTaskStatus.FAILED,
+            ]
+        ),
+        BackgroundTask.auto_reply.is_(True),
+        BackgroundTask.reply_status.in_([BackgroundTaskReplyStatus.PENDING, BackgroundTaskReplyStatus.RUNNING]),
+        pending_terminal_delivery,
+    )
+    resumable_origin_task = and_(
+        BackgroundTask.status.in_([BackgroundTaskStatus.SUCCEEDED, BackgroundTaskStatus.FAILED, BackgroundTaskStatus.CANCELLED]),
+        BackgroundTask.extra["auto_terminal_watch"].as_boolean().is_not(True),
+        origin_match,
+        waiting_slot,
+        or_(
+            BackgroundTask.extra["reply_owner"]["status"].as_string().is_(None),
+            BackgroundTask.extra["reply_owner"]["status"].as_string() != "handled",
+        ),
+        or_(
+            BackgroundTask.extra["terminal_watch_subscription"].as_boolean().is_not(True),
+            BackgroundTask.status != BackgroundTaskStatus.CANCELLED,
+        ),
+    )
+    external_task = (
+        select(1)
+        .select_from(BackgroundTask)
+        .where(
+            *task_scope,
+            work.status.in_([SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.MERGED]),
+            or_(active_origin_task, replyable_external_task, resumable_origin_task),
+        )
+        .correlate(work)
+    )
+    return exists(external_task)
+
+
+def _external_task_protection(work: Any, *, dialect_name: str) -> Any:
+    if dialect_name == "sqlite":
+        return and_(
+            work.status.in_([SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.MERGED]),
+            work.id.in_(_sqlite_protected_work_ids()),
+        )
+    return _mysql_external_task_protection(work)
 
 
 def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
@@ -146,85 +345,6 @@ def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
         else_=false(),
     )
 
-    terminal_delivery_ledger = BackgroundTask.extra["terminal_watch_deliveries"]
-    terminal_delivery_path = literal('$.terminal_watch_deliveries."') + cast(work.id, String) + literal('"')
-    terminal_delivery = type_coerce(
-        func.json_extract(
-            BackgroundTask.extra,
-            terminal_delivery_path,
-        ),
-        JSON,
-    )
-    terminal_delivery_identity = terminal_delivery["identity"].as_string()
-    terminal_delivery_consumed = terminal_delivery["consumed"].as_boolean()
-    origin_match = and_(
-        BackgroundTask.extra["origin_work_id"].as_integer() == work.id,
-        BackgroundTask.extra["origin_work_identity"].as_string() == work.dedupe_key,
-    )
-    pending_terminal_delivery = or_(
-        and_(
-            terminal_delivery_identity == work.dedupe_key,
-            terminal_delivery_consumed.is_(False),
-        ),
-        and_(terminal_delivery_ledger.as_string().is_(None), origin_match),
-    )
-    task_scope = (
-        BackgroundTask.uid == work.uid,
-        BackgroundTask.session_id == work.session_id,
-        BackgroundTask.profile_id == work.profile_id,
-    )
-
-    def _waiting_slot_contains_task_id(field: str) -> Any:
-        path = f"$.{field}"
-        if dialect_name == "sqlite":
-            slot = func.json_each(work.execution_state, literal(path)).table_valued("value").alias(f"reply_work_{field}_slot")
-            return exists(select(1).select_from(slot).where(func.json_extract(slot.c.value, literal("$.task_id")) == BackgroundTask.id).correlate(work, BackgroundTask))
-        return func.json_contains(work.execution_state, func.json_object("task_id", BackgroundTask.id), literal(path)) == 1
-
-    waiting_slot = or_(*(_waiting_slot_contains_task_id(field) for field in ("pending_tools", "terminal_watch_waits")))
-    active_origin_task = and_(
-        BackgroundTask.status.in_([BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING]),
-        BackgroundTask.extra["auto_terminal_watch"].as_boolean().is_not(True),
-        origin_match,
-    )
-    replyable_external_task = and_(
-        BackgroundTask.status.in_(
-            [
-                BackgroundTaskStatus.PENDING,
-                BackgroundTaskStatus.RUNNING,
-                BackgroundTaskStatus.SUCCEEDED,
-                BackgroundTaskStatus.FAILED,
-            ]
-        ),
-        BackgroundTask.auto_reply.is_(True),
-        BackgroundTask.reply_status.in_([BackgroundTaskReplyStatus.PENDING, BackgroundTaskReplyStatus.RUNNING]),
-        pending_terminal_delivery,
-    )
-    resumable_origin_task = and_(
-        BackgroundTask.status.in_([BackgroundTaskStatus.SUCCEEDED, BackgroundTaskStatus.FAILED, BackgroundTaskStatus.CANCELLED]),
-        BackgroundTask.extra["auto_terminal_watch"].as_boolean().is_not(True),
-        origin_match,
-        waiting_slot,
-        or_(
-            BackgroundTask.extra["reply_owner"]["status"].as_string().is_(None),
-            BackgroundTask.extra["reply_owner"]["status"].as_string() != "handled",
-        ),
-        or_(
-            BackgroundTask.extra["terminal_watch_subscription"].as_boolean().is_not(True),
-            BackgroundTask.status != BackgroundTaskStatus.CANCELLED,
-        ),
-    )
-    external_task = (
-        select(1)
-        .select_from(BackgroundTask)
-        .where(
-            *task_scope,
-            work.status.in_([SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.MERGED]),
-            or_(active_origin_task, replyable_external_task, resumable_origin_task),
-        )
-        .correlate(work)
-    )
-
     return or_(
         work.status.not_in(_TERMINAL_STATUS_VALUES),
         work.locked_by.is_not(None),
@@ -233,7 +353,7 @@ def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
         exists(audit_execution_work),
         exists(subagent_work),
         creator_terminal_session_protection,
-        exists(external_task),
+        _external_task_protection(work, dialect_name=dialect_name),
     )
 
 
@@ -1254,10 +1374,12 @@ class CRUDSessionReplyWorkItem:
         if batch_size <= 0 or work_ids == []:
             return 0
 
-        has_checkpoint = or_(
-            exists(select(1).select_from(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id == SessionReplyWorkItem.id)),
-            exists(select(1).select_from(SessionReplyCheckpointMessageReference).where(SessionReplyCheckpointMessageReference.work_id == SessionReplyWorkItem.id)),
-        )
+        checkpoint_work_ids = select(SessionReplyWorkCheckpoint.work_id)
+        message_reference_work_ids = select(SessionReplyCheckpointMessageReference.work_id)
+        if work_ids is not None:
+            checkpoint_work_ids = checkpoint_work_ids.where(SessionReplyWorkCheckpoint.work_id.in_(work_ids))
+            message_reference_work_ids = message_reference_work_ids.where(SessionReplyCheckpointMessageReference.work_id.in_(work_ids))
+        has_checkpoint = SessionReplyWorkItem.id.in_(checkpoint_work_ids.union(message_reference_work_ids))
         precheck = select(SessionReplyWorkItem.id).where(*_terminal_non_subagent_conditions(), has_checkpoint).limit(1)
         if work_ids is None and await db.scalar(precheck) is None:
             return 0
