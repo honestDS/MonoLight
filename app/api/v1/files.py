@@ -1,3 +1,8 @@
+"""
+管理用户临时文件上传下载，以及助手发送文件的凭证下载。
+核验会话归属和路径范围，并将发送前的文件失效转换为统一错误响应。
+"""
+
 import asyncio
 import os
 import shutil
@@ -30,11 +35,13 @@ router = APIRouter()
 
 
 def _sent_file_unavailable() -> ResourceNotFoundException:
+    # 构造带文件失效原因的统一资源不存在异常。
     return ResourceNotFoundException(message=ERR_FILE_NOT_FOUND, data={"reason": "file_unavailable"})
 
 
 class _SentFileResponse(FileResponse):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # 校验文件状态并推迟提交响应头，使发送前的文件失效可转换为业务错误。
         try:
             self.stat_result = await asyncio.to_thread(os.stat, self.path)
         except (FileNotFoundError, NotADirectoryError) as exc:
@@ -89,6 +96,7 @@ async def upload_file(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # 核验会话归属和目标路径后，将上传内容写入所属用户临时目录。
     try:
         owner_uid = current_user.uid
         if session_id:
@@ -136,6 +144,7 @@ async def upload_file(
         file_path = os.path.join(user_dir, safe_filename)
 
         def save_file() -> None:
+            # 将上传文件的内容复制到已经校验的临时文件路径。
             with open(file_path, "wb") as buffer:
                 shutil.copyfileobj(file.file, buffer)
 
@@ -158,6 +167,7 @@ async def download_file(
     db: AsyncSession = Depends(get_db),
     session_id: str | None = None,
 ):
+    # 按账号与会话归属解析用户临时文件并返回下载响应。
     owner_uid = current_user.uid
     if session_id:
         session = await get_session_for_user(
@@ -176,6 +186,7 @@ async def download_file(
 
 @router.get("/download-sent")
 async def download_sent_file(token: str, current_user: User = Depends(get_current_user)):
+    # 校验下载凭证和账号范围后交付助手发送的文件。
     try:
         path = await asyncio.to_thread(
             resolve_file_token,

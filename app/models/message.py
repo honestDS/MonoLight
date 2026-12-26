@@ -1,3 +1,8 @@
+"""
+定义统一内部消息、工具调用、多模态内容及消息持久化结构。
+保存会话与工作归属，并提供模型来源隔离、正文解码及接口响应转换。
+"""
+
 import json
 import time
 from datetime import datetime
@@ -85,6 +90,7 @@ def decode_message_content(
     content: str | None,
     content_format: MessageContentFormat,
 ) -> str | list[MessagePart] | None:
+    # 按保存的内容格式还原多模态消息部分，普通文本保持原样。
     if content_format == MessageContentFormat.PARTS and content is not None:
         return TypeAdapter(list[VoiceTextPart | TextPart | ImagePart | AudioPart | FilePart | MessagePart]).validate_json(content)
     return content
@@ -98,6 +104,7 @@ class InternalToolCall(BaseModel):
 
 
 def build_provider_source(*, channel_id: Any, model_id: Any, protocol: Any) -> dict[str, Any] | None:
+    # 校验并组装渠道、模型和协议的来源标识。
     if not (isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0):
         return None
     if not isinstance(model_id, str) or not model_id.strip():
@@ -115,6 +122,7 @@ def build_provider_source(*, channel_id: Any, model_id: Any, protocol: Any) -> d
 
 
 def provider_source_matches(provider_metadata: Any, source: Any) -> bool:
+    # 比较消息保存的有效模型来源与目标来源。
     if not isinstance(source, dict):
         return False
     valid_source = build_provider_source(
@@ -189,6 +197,7 @@ class InternalMessage(BaseModel):
         attachments: list[str] | None = None,
         **kwargs: Any,
     ) -> "InternalMessage":
+        # 构建保留用户正文和附件的内部消息，并初始化附件组装进度。
         return cls(
             role=MessageRole.USER,
             content=content,
@@ -200,11 +209,13 @@ class InternalMessage(BaseModel):
     def content_without_tool_call_placeholder(
         self,
     ) -> str | list[VoiceTextPart | TextPart | ImagePart | AudioPart | FilePart | MessagePart] | None:
+        # 读取模型可见正文，将工具调用专用占位文本按空正文处理。
         if self.role == MessageRole.ASSISTANT and self.tool_calls and isinstance(self.content, str) and self.content.strip() == TOOL_CALL_PLACEHOLDER:
             return None
         return self.content
 
     def discard_provider_state(self) -> None:
+        # 清除消息及工具调用中绑定模型来源的协议状态和推理内容。
         self.reasoning_content = None
         self.provider_metadata = {}
         if self.tool_calls is not None:
@@ -212,6 +223,7 @@ class InternalMessage(BaseModel):
                 tool_call.provider_metadata = None
 
     def for_provider(self, source: dict[str, Any] | None) -> "InternalMessage":
+        # 深复制消息，并在来源无法匹配时剥离专属协议状态。
         message = self.model_copy(deep=True)
         if not provider_source_matches(message.provider_metadata, source):
             message.discard_provider_state()
@@ -289,6 +301,7 @@ class MessageResponse(MessageBase):
     @field_validator("content", mode="before")
     @classmethod
     def parse_content(cls, v, info: ValidationInfo):
+        # 按消息格式解码多模态正文，并将审计确认 JSON 对象还原为接口结构。
         content_format = info.data.get("content_format", MessageContentFormat.TEXT)
         if isinstance(v, str) and content_format == MessageContentFormat.PARTS:
             parts = decode_message_content(v, content_format)
@@ -306,6 +319,7 @@ class MessageResponse(MessageBase):
     @field_validator("created_at", mode="before")
     @classmethod
     def convert_datetime_to_timestamp(cls, v):
+        # 将数据库时间对象转换为接口使用的秒级时间戳。
         if isinstance(v, datetime):
             return to_timestamp(v)
         return v

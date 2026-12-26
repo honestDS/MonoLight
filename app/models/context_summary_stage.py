@@ -1,3 +1,8 @@
+"""
+定义上下文总结阶段及分片结果的持久化结构。
+按回复工作、快照和阶段关联消息范围、模型预算及完成进度，供总结恢复与结果合并使用。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 

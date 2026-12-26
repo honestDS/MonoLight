@@ -1,3 +1,8 @@
+"""
+定义后台工具任务及结果回复的持久化和接口数据结构。
+保存任务归属、参数、执行结果、运行占用与回复状态，供任务管理和查询使用。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

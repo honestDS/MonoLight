@@ -1,3 +1,8 @@
+"""
+承载会话回复队列消费角色及独立调试启动入口。
+通过角色租约、公共启动恢复和通知订阅运行回复消费者，默认由 general 合并进程复用。
+"""
+
 import asyncio
 import os
 from collections.abc import Callable
@@ -27,6 +32,7 @@ async def run_owned_session_reply_worker(
     startup_cleaned: bool = False,
     stream_publisher: Callable[[Notification], bool] | None = None,
 ) -> None:
+    # 按需完成公共启动恢复，在已持有租约期间运行并收尾回复消费者
     if not startup_cleaned:
         await run_startup_cleanup(
             owned_stop_event,
@@ -45,6 +51,7 @@ async def run_owned_session_reply_worker(
 
 
 async def run_session_reply_worker() -> None:
+    # 为独立回复进程建立通知订阅和流发布能力并通过租约运行角色
     stop_event = asyncio.Event()
     install_shutdown_signal_handlers(stop_event)
     await create_database_tables()
@@ -62,6 +69,7 @@ async def run_session_reply_worker() -> None:
     )
 
     async def _run_owned(owned_stop_event: asyncio.Event) -> None:
+        # 将回复通知和实时流发布能力传给已获租约的回复角色
         await run_owned_session_reply_worker(
             owned_stop_event,
             inbox=inbox,
@@ -77,6 +85,7 @@ async def run_session_reply_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行会话回复独立进程入口
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

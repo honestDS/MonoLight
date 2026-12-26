@@ -1,3 +1,8 @@
+"""
+提供 HTTP 与 WebSocket 对话、会话管理及任务看板接口。
+校验账号和会话访问范围，衔接公共回复队列、历史读取、会话设置与实时订阅。
+"""
+
 import asyncio
 import time
 import uuid
@@ -112,6 +117,7 @@ router = APIRouter(prefix="/chat", tags=["Chat"], dependencies=[Depends(get_curr
 
 
 def _event_matches_session(event: object, session_id: str | None, *, require_session_id: bool = False) -> bool:
+    # 校验事件所属会话，并按调用要求决定是否接受缺少会话标识的事件。
     if not session_id or not isinstance(event, dict):
         return False
     event_session_id = event.get("session_id")
@@ -133,6 +139,7 @@ async def _create_new_web_session_with_profile_override(
     max_turns: int | None = None,
     force_create: bool = False,
 ) -> None:
+    # 在需要建档时，按 Profile 默认值和请求覆盖配置创建 Web 会话。
     if not force_create and profile_override_id is None and show_tool_calls is None and show_reasoning is None and enable_markdown is None and goal_mode is None and max_turns is None:
         return
 
@@ -303,6 +310,7 @@ async def _run_websocket_resume(
 
 
 def _wake_websocket_stream(websocket: WebSocket, state: _WebSocketChatState) -> None:
+    # 标记当前连接需要继续接收回复，并按需创建会话流订阅任务。
     state.stream_wakeup.set()
     if state.current_session_id is None or state.current_owner_uid is None:
         return
@@ -323,6 +331,7 @@ async def chat_completions(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 创建新会话或提交 HTTP 消息，返回会话编号或回复工作入队回执。
     uid = getattr(current_user, "uid", None)
 
     if request.stream:
@@ -389,6 +398,7 @@ async def get_reply_work_status(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 按权限读取回复工作状态，补充待办、后台活动和错误展示信息。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     status = await session_reply_queue_manager.get_work_status(db, work_id, uid=uid, is_admin=is_admin)
@@ -413,6 +423,7 @@ async def get_reply_work_status(
 
 @router.get("/sessions/activity")
 async def get_user_sessions_activity(db: AsyncSession = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    # 返回可见会话的活动、回复阶段，以及当前账号所属会话的已读和完成信息。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     sessions = await session_crud.get_user_activity(db, uid=uid, is_admin=is_admin)
@@ -450,6 +461,7 @@ async def get_user_sessions_activity(db: AsyncSession = Depends(get_db), current
 
 @router.get("/sessions/list")
 async def get_user_sessions(db: AsyncSession = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    # 返回可见会话列表，补充回复工作、平台通信设置及当前回复阶段。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     sessions = await message_crud.get_user_sessions(db, uid=uid, is_admin=is_admin)
@@ -529,6 +541,7 @@ async def get_session_todo(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 校验会话访问范围后读取当前待办计划及版本。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     session = await session_crud.get_by_session_id(db, session_id)
@@ -558,6 +571,7 @@ async def list_session_subagent_board(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 按会话实际 Profile 查询子代理看板的活动列表、近期记录与选中项。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     await ensure_sqlite_outer_transaction(db)
@@ -604,6 +618,7 @@ async def get_session_subagent_board_detail(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 校验会话及 Profile 后读取指定子代理的分轮记录和看板详情。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     await ensure_sqlite_outer_transaction(db)
@@ -635,6 +650,7 @@ async def delete_session(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 按当前账号权限清理会话及关联数据，并提交删除结果。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
 
@@ -658,6 +674,7 @@ async def stop_session(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 停止当前账号可操作的 Web 会话交互回复，并返回取消数量。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     session = await session_crud.get_by_session_id(db, session_id)
@@ -706,6 +723,7 @@ async def mark_session_read(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 校验消息属于当前账号的会话后推进已读位置，并返回持久化结果。
     uid = getattr(current_user, "uid", None)
     session = await session_crud.get_by_session_id(db, request.session_id)
     if not session:
@@ -746,6 +764,7 @@ async def create_session_guidance(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 为有权访问的外部平台会话保存用户指导消息。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     session = await session_crud.get_by_session_id(db, request.session_id)
@@ -787,6 +806,7 @@ async def update_session_setting(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 复核会话权限及当前工作限制后更新通信方式、展示选项和 Profile 覆盖配置。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
 
@@ -850,6 +870,7 @@ async def generate_title(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 核验会话可写范围后通过辅助渠道生成标题，并按配置进行模型调用回退。
     uid = getattr(current_user, "uid", None)
 
     try:
@@ -935,6 +956,7 @@ async def list_background_tasks(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 分页列出当前账号可见的后台任务，可按会话筛选。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     offset = (page - 1) * size
@@ -956,6 +978,7 @@ async def get_background_task_pending_activity(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 返回目标会话的后台任务活动标记，受账号访问范围限制。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     session = await get_session_for_user(
@@ -979,6 +1002,7 @@ async def get_background_task(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 按账号权限读取指定后台任务的详情。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     if is_admin:
@@ -999,6 +1023,7 @@ async def get_session_history(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
+    # 按权限读取分页或增量会话历史，并应用工具可见性与错误详情设置。
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     session = await get_session_for_user(

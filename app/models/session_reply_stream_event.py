@@ -1,3 +1,7 @@
+"""定义回复工作实时输出事件的持久化结构。
+按工作编号和事件序号关联输出负载，供回复流保存与恢复读取使用。
+"""
+
 from datetime import datetime
 from typing import Any
 

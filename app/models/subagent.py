@@ -1,3 +1,8 @@
+"""
+定义会话子代理身份、工作轮次、来源工具关联与看板记录。
+通过数据库关系保存父子工作归属、结果交付状态和看板版本，供子代理调度与查询使用。
+"""
+
 from datetime import datetime
 from typing import Any
 from uuid import uuid4

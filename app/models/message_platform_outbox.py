@@ -1,3 +1,8 @@
+"""
+定义消息平台出站事件发件箱及交付状态的持久化结构。
+记录事件所属会话、主要或辅助交付类型、重试时间和处理占用，供平台发送流程使用。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

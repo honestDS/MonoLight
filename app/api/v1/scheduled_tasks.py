@@ -1,3 +1,8 @@
+"""
+提供定时任务的分页查询、创建、修改、删除与执行时间预览接口。
+校验任务所属会话及可用 Profile，并在调度配置变化时重算下一次执行时间。
+"""
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,12 +25,14 @@ router = APIRouter(prefix="/scheduled-tasks", tags=["ScheduledTasks"], dependenc
 
 
 async def _validate_user_session(db: AsyncSession, session_id: str, uid: str) -> None:
+    # 确认目标会话存在且属于指定用户
     session = await session_crud.get_by_session_id(db, session_id)
     if not session or session.uid != uid:
         raise ResourceNotFoundException(message=ERR_SESSION_NOT_FOUND)
 
 
 async def _get_session_profile_id(db: AsyncSession, session_id: str, uid: str) -> int | None:
+    # 解析用户会话的实际 Profile 并锁定可用于运行的配置
     session = await session_crud.get_by_session_id(db, session_id)
     if not session or session.uid != uid:
         return None
@@ -48,6 +55,7 @@ async def list_scheduled_tasks(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 按账号权限和状态分页查询定时任务，补充所属用户名
     skip = (page - 1) * size
     is_admin = current_user.is_superuser
     tasks = await scheduled_task_crud.list_tasks(
@@ -81,6 +89,7 @@ async def create_scheduled_task(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 核验会话访问范围和运行配置后创建绑定会话的定时任务
     session = await session_crud.get_by_session_id(db, request.session_id)
     if not session or (not current_user.is_superuser and session.uid != current_user.uid):
         raise ResourceNotFoundException(message=ERR_SESSION_NOT_FOUND)
@@ -105,6 +114,7 @@ async def create_scheduled_task(
 
 @router.post("/preview")
 async def preview_scheduled_task(request: ScheduledTaskSchedule):
+    # 按请求中的调度规则预览接下来三次执行时间
     return StandardResponse.success(
         data={
             "next_run_times": get_next_run_times(
@@ -124,6 +134,7 @@ async def update_scheduled_task(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验任务归属并合并调度配置，按需重新安排执行时间及复核会话配置
     task = await scheduled_task_crud.get(db, task_id)
     if not task or (not current_user.is_superuser and task.uid != current_user.uid):
         return StandardResponse.error(code=404, message=ERR_BACKGROUND_TASK_NOT_FOUND)
@@ -192,6 +203,7 @@ async def update_scheduled_task(
 
 @router.post("/delete")
 async def delete_scheduled_task(task_id: int, db: AsyncSession = Depends(get_db), current_user=Depends(get_current_user)):
+    # 校验账号对任务的访问范围后删除指定任务
     task = await scheduled_task_crud.get(db, task_id)
     if not task or (not current_user.is_superuser and task.uid != current_user.uid):
         return StandardResponse.error(code=404, message=ERR_BACKGROUND_TASK_NOT_FOUND)

@@ -1,3 +1,8 @@
+"""
+提供用户知识库、托管知识、文档及整理迁移的管理接口。
+按账号归属组织查询和配置，将发布、整理与迁移请求交给领域服务和作业管理器。
+"""
+
 import uuid
 from typing import Any
 
@@ -116,6 +121,7 @@ router = APIRouter(prefix="/knowledge-base", tags=["KnowledgeBase"], dependencie
 
 
 async def load_owned_knowledge_base(db: AsyncSession, kb_id: int, current_user: Any) -> KnowledgeBase:
+    # 按账号权限加载知识库并校验可见范围。
     kb = await knowledge_base_crud.get(db, kb_id)
     if not kb:
         raise HTTPException(status_code=404, detail=ERR_KB_NOT_FOUND)
@@ -125,6 +131,7 @@ async def load_owned_knowledge_base(db: AsyncSession, kb_id: int, current_user: 
 
 
 async def load_owned_managed_knowledge_base(db: AsyncSession, kb_id: int, current_user: Any) -> KnowledgeBase:
+    # 加载有权访问的知识库，并确认其为托管知识库。
     knowledge_base = await load_owned_knowledge_base(db, kb_id, current_user)
     if knowledge_base.knowledge_base_type != KnowledgeBaseType.LLM_MANAGED:
         raise ManagedKnowledgeConflictError(ERR_MANAGED_KNOWLEDGE_BASE_NOT_MANAGED)
@@ -132,6 +139,7 @@ async def load_owned_managed_knowledge_base(db: AsyncSession, kb_id: int, curren
 
 
 def build_managed_knowledge_item_response(item, publication_job=None) -> ManagedKnowledgeItemResponse:
+    # 根据条目快照构建详情响应，补充内容预览与发布作业信息。
     payload = build_managed_knowledge_snapshot(item)
     payload["id"] = payload["knowledge_id"]
     content = payload.get("content") or ""
@@ -144,11 +152,13 @@ def build_managed_knowledge_item_response(item, publication_job=None) -> Managed
 
 
 def build_managed_knowledge_item_summary(item, publication_job=None) -> ManagedKnowledgeItemSummaryResponse:
+    # 将托管知识详情转换为列表使用的摘要结构。
     response = build_managed_knowledge_item_response(item, publication_job)
     return ManagedKnowledgeItemSummaryResponse.model_validate(response.model_dump())
 
 
 def build_managed_knowledge_mutation_response(result) -> ManagedKnowledgeMutationResponse:
+    # 组装托管知识变更的状态、条目和关联作业编号。
     status = getattr(result.status, "value", str(result.status))
     item = build_managed_knowledge_item_response(result.item, result.job) if result.item is not None else None
     job_id = getattr(result.job, "id", None) if result.job is not None else None
@@ -156,6 +166,7 @@ def build_managed_knowledge_mutation_response(result) -> ManagedKnowledgeMutatio
 
 
 def managed_user_dedupe_key(prefix: str, requested: str | None) -> str:
+    # 复用请求提供的去重标识，缺省时为本次提交生成唯一标识。
     return requested or f"{prefix}:{uuid.uuid4().hex}"
 
 
@@ -165,6 +176,7 @@ async def load_managed_knowledge_publication_jobs(
     knowledge_base: KnowledgeBase,
     items: list[ManagedKnowledgeItem],
 ) -> dict[int, KnowledgeJob]:
+    # 按条目版本批量匹配发布作业，补充失败或取消的创建来源信息。
     targets = [(item.id, item.version) for item in items if item.id is not None]
     latest_by_target = await knowledge_job_crud.latest_publication_jobs_for_targets(
         db,
@@ -194,6 +206,7 @@ async def load_managed_knowledge_publication_jobs(
 
 
 async def get_knowledge_base_profile_ids(db: AsyncSession, kb_id: int, uid: str) -> list[int]:
+    # 查询指定用户知识库绑定的 Profile 编号。
     return await knowledge_base_profile_binding_crud.list_profile_ids_by_knowledge_base(
         db,
         uid=uid,
@@ -207,6 +220,7 @@ async def build_knowledge_base_response(
     *,
     usernames_by_uid: dict[str, str] | None = None,
 ) -> KnowledgeBaseResponse:
+    # 组装知识库详情，补全所属用户名、Profile 绑定及迁移目标快照。
     response = KnowledgeBaseResponse.model_validate(kb)
     if usernames_by_uid is None:
         owner = await user_crud.get_by_uid(db, kb.uid)
@@ -254,6 +268,7 @@ async def load_embedding_model(
     model_id: str,
     lock_for_reference_write: bool = False,
 ) -> tuple[EmbeddingRuntimeConfig, dict[str, Any]]:
+    # 加载指定渠道模型的嵌入运行配置及已声明维度。
     config = await load_embedding_runtime_config(
         db,
         channel_id,
@@ -266,6 +281,7 @@ async def load_embedding_model(
 
 
 async def list_embedding_model_options(db: AsyncSession) -> list[dict[str, Any]]:
+    # 列出已启用渠道中可选择的启用嵌入模型。
     options = []
     for channel in await channel_crud.list_active(db):
         if not channel.base_url:
@@ -429,6 +445,7 @@ async def repair_knowledge_bases(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 按指定知识库或用户范围提交修复请求，并返回涉及的知识库信息。
     is_superuser = bool(getattr(current_user, "is_superuser", False))
     if kb_id is not None:
         knowledge_base = await load_owned_knowledge_base(db, kb_id, current_user)
@@ -465,6 +482,7 @@ async def get_knowledge_base(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 返回当前账号有权访问的知识库详情。
     knowledge_base = await load_owned_knowledge_base(db, kb_id, current_user)
     return StandardResponse.success(
         data=await build_knowledge_base_response(db, knowledge_base),
@@ -479,6 +497,7 @@ async def submit_knowledge_base_embedding_migration(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 校验知识库归属后提交嵌入模型迁移，并返回更新后的库状态。
     kb = await load_owned_knowledge_base(db, kb_id, current_user)
     await submit_user_knowledge_base_embedding_migration(
         db,
@@ -503,6 +522,7 @@ async def submit_knowledge_base_organization(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 为有权访问的托管知识库提交整理作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     job = await submit_knowledge_organization(
         db,
@@ -524,6 +544,7 @@ async def list_knowledge_base_organization_jobs(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 分页查询指定托管知识库的整理作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     result = await list_knowledge_organization_jobs(
         db,
@@ -542,6 +563,7 @@ async def get_knowledge_base_organization_job(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 校验知识库访问范围及作业归属后读取整理详情。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     result = await get_knowledge_organization_job(db, uid=knowledge_base.uid, job_id=job_id)
     if result.get("knowledge_base_id") != kb_id:
@@ -556,6 +578,7 @@ async def cancel_knowledge_base_organization_job(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 复核知识库及整理作业归属后请求取消作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     old_job = await get_knowledge_organization_job(db, uid=knowledge_base.uid, job_id=job_id)
     if old_job.get("knowledge_base_id") != knowledge_base.id:
@@ -571,6 +594,7 @@ async def retry_knowledge_base_organization_job(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 复核知识库及整理作业归属后请求重试作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     old_job = await get_knowledge_organization_job(db, uid=knowledge_base.uid, job_id=job_id)
     if old_job.get("knowledge_base_id") != kb_id:
@@ -606,6 +630,7 @@ async def list_managed_knowledge_items(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 分页检索托管知识条目，并补充各条目的发布作业状态。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     page_size = min(max(size, 1), 100)
     skip = max(page - 1, 0) * page_size
@@ -637,6 +662,7 @@ async def get_managed_knowledge_item(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 读取有效托管知识条目并补充当前版本的发布信息。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     item = await managed_knowledge_item_crud.get_by_id(
         db,
@@ -661,6 +687,7 @@ async def create_managed_knowledge_item(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 以用户接口来源提交托管知识创建作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     result = await knowledge_job_manager.submit_create(
         db,
@@ -685,6 +712,7 @@ async def update_managed_knowledge_item(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 按预期版本提交托管知识更新作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     result = await knowledge_job_manager.submit_update(
         db,
@@ -711,6 +739,7 @@ async def delete_managed_knowledge_item(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 按预期版本提交托管知识删除作业。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     result = await knowledge_job_manager.submit_delete(
         db,
@@ -734,6 +763,7 @@ async def retry_managed_knowledge_item(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 复核失败作业与条目版本后请求重试发布。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     result = await knowledge_job_manager.retry_failed_publication(
         db,
@@ -755,6 +785,7 @@ async def get_managed_knowledge_history(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 查询有权访问的托管知识条目修订历史。
     knowledge_base = await load_owned_managed_knowledge_base(db, kb_id, current_user)
     history = await managed_knowledge_service.list_history(
         db,
@@ -772,6 +803,7 @@ async def get_profile_knowledge_base_bindings(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 校验 Profile 访问范围后读取用户知识库绑定。
     profile = await profile_crud.get(db, profile_id)
     if not profile:
         raise HTTPException(status_code=404, detail=ERR_PROFILE_NOT_FOUND)
@@ -794,6 +826,7 @@ async def update_profile_knowledge_base_bindings(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 锁定并校验 Profile 后替换其用户知识库绑定。
     snapshot = await profile_crud.get(db, profile_id)
     if not snapshot:
         raise HTTPException(status_code=404, detail=ERR_PROFILE_NOT_FOUND)
@@ -825,6 +858,7 @@ async def query_test_knowledge_base(
     current_user: Any = Depends(get_current_user),
 ):
 
+    # 使用知识库所属用户的默认 Profile 测试检索效果。
     kb = await load_owned_knowledge_base(db, kb_id, current_user)
     profile = await profile_crud.get_default(db, uid=kb.uid)
     if not profile:
@@ -867,6 +901,7 @@ async def import_document(
     current_user: Any = Depends(get_current_user),
 ):
 
+    # 校验用户知识库后读取上传内容，并调用文档服务完成导入。
     kb = await load_owned_knowledge_base(db, kb_id, current_user)
     if kb.knowledge_base_type != KnowledgeBaseType.USER:
         raise HTTPException(status_code=409, detail=t(ERR_KB_MANAGED_DOCUMENT_IMPORT_FORBIDDEN))
@@ -892,6 +927,7 @@ async def preview_knowledge_entry_file(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 校验知识库访问范围并解码上传文件，返回录入正文预览。
     await load_owned_knowledge_base(db, kb_id, current_user)
     content = decode_knowledge_document(await read_knowledge_file(file))
     return StandardResponse.success(
@@ -909,6 +945,7 @@ async def create_knowledge_entry(
     db: AsyncSession = Depends(get_db),
     current_user: Any = Depends(get_current_user),
 ):
+    # 按知识库类型导入用户文档或提交托管知识创建作业。
     knowledge_base = await load_owned_knowledge_base(db, kb_id, current_user)
     if knowledge_base.knowledge_base_type == KnowledgeBaseType.USER:
         document = await create_user_knowledge_document(
@@ -954,6 +991,7 @@ async def list_documents(
     current_user: Any = Depends(get_current_user),
 ):
 
+    # 校验知识库访问范围后分页列出文档。
     await load_owned_knowledge_base(db, kb_id, current_user)
 
     skip = (page - 1) * size
@@ -984,6 +1022,7 @@ async def get_document_content(
     current_user: Any = Depends(get_current_user),
 ):
 
+    # 在有权访问的知识库内读取指定文档正文。
     await load_owned_knowledge_base(db, kb_id, current_user)
     document = await knowledge_base_document_crud.get_by_knowledge_base(
         db,
@@ -1003,6 +1042,7 @@ async def delete_document(
     current_user: Any = Depends(get_current_user),
 ):
 
+    # 锁定知识库后删除文档，登记迁移增量并清理关联向量。
     kb = await load_owned_knowledge_base(db, kb_id, current_user)
     locked_kb = await knowledge_base_crud.lock_owned_by_id(
         db,

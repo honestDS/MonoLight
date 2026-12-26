@@ -1,3 +1,8 @@
+"""
+文件职责：装配 HTTP 中间件与公共异常处理。
+将错误转换为统一响应，并维护请求语言与系统日志语言上下文。
+"""
+
 import os
 import time
 
@@ -29,12 +34,14 @@ logger = get_logger(__name__)
 
 
 async def favicon():
+    # 提供站点图标文件，文件缺失时返回统一错误响应。
     if os.path.exists(FAVICON_PATH):
         return FileResponse(FAVICON_PATH)
     return JSONResponse(status_code=404, content=StandardResponse.error(code=404, message=ERR_FAVICON_NOT_FOUND).model_dump())
 
 
 async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
+    # 记录数据库异常上下文并返回统一数据库错误响应。
     orig = getattr(exc, "orig", None)
     logger.error(
         "Database operation failed: method={} path={} sqlalchemy_error={} db_error={} db_message={}",
@@ -48,11 +55,13 @@ async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
 
 
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    # 将 HTTP 异常转换为保留原状态码的统一错误响应。
     detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
     return JSONResponse(status_code=exc.status_code, content=StandardResponse.error(code=exc.status_code, message=detail).model_dump())
 
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    # 将请求字段校验结果转换为可翻译的参数错误响应。
     detail = format_validation_errors(exc.errors())
     response = StandardResponse.error(code=422, message=ERR_VALIDATION_FAILED)
     if detail:
@@ -61,6 +70,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 
 async def business_exception_handler(request: Request, exc: BaseBusinessException):
+    # 转换业务异常响应，并为模型交互异常保留对话协议格式。
     if isinstance(exc, LLMException):
         ts = int(time.time())
         return JSONResponse(
@@ -78,6 +88,7 @@ async def business_exception_handler(request: Request, exc: BaseBusinessExceptio
 
 
 async def global_exception_handler(request: Request, exc: Exception):
+    # 记录未处理异常并返回统一服务器错误响应。
     logger.exception(
         "Unhandled exception: method={} path={} error={}",
         request.method,
@@ -89,6 +100,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 async def locale_middleware(request: Request, call_next):
+    # 设置请求与系统日志语言上下文，并在请求结束后恢复。
     locale_token = set_current_locale(normalize_locale(request.query_params.get("lang") or request.headers.get("Accept-Language")))
     log_locale_token = None
     try:
@@ -103,10 +115,12 @@ async def locale_middleware(request: Request, call_next):
 
 
 async def root():
+    # 返回应用运行状态信息。
     return {"status": "MonoLight is running"}
 
 
 def register_handlers(app: FastAPI) -> None:
+    # 注册站点图标路由及各类公共异常处理器。
     app.add_api_route("/favicon.ico", favicon, methods=["GET"], include_in_schema=False)
     app.add_exception_handler(SQLAlchemyError, sqlalchemy_exception_handler)
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
@@ -116,6 +130,7 @@ def register_handlers(app: FastAPI) -> None:
 
 
 def register_middlewares(app: FastAPI) -> None:
+    # 注册跨域访问规则与请求语言中间件。
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[],

@@ -108,6 +108,7 @@ class ChannelHTTPProxyRequest(BaseModel):
     @field_validator("http_proxy", mode="before")
     @classmethod
     def validate_http_proxy(cls, value: object) -> str | None:
+        # 规范化测试或模型列表请求中的 HTTP 代理配置。
         return normalize_http_proxy(value)
 
 
@@ -117,6 +118,7 @@ class ChannelAPIKeyRequest(ChannelHTTPProxyRequest):
     @field_validator("api_key", mode="before")
     @classmethod
     def validate_api_key(cls, value: object) -> str | None:
+        # 校验可选渠道访问密钥的输入形式。
         return validate_channel_api_key(value, required=False)
 
 
@@ -146,6 +148,7 @@ class ChannelChatTestRequest(ChannelAPIKeyRequest):
     @field_validator("reasoning_effort", mode="before")
     @classmethod
     def normalize_reasoning_effort(cls, value):
+        # 清理推理强度设置的空白，并将空字符串视为未指定。
         if value is None or not isinstance(value, str):
             return value
         normalized = value.strip()
@@ -163,12 +166,14 @@ class ChannelImageGenerationTestRequest(ChannelAPIKeyRequest):
 
 
 async def check_admin_privilege(current_user=Depends(get_current_user)):
+    # 校验当前账号具备渠道管理所需的管理员权限。
     if not getattr(current_user, "is_superuser", False):
         raise ForbiddenException(ERR_ONLY_ADMIN_ALLOWED)
     return current_user
 
 
 def _clean_channel_model_ids_for_usage(model_ids: list[dict] | None) -> list[dict]:
+    # 复制并清理模型标识，为对话模型补默认输出上限并移除无关图像参数。
     normalized_model_ids = []
     for item in model_ids or []:
         normalized_item = copy.deepcopy(item)
@@ -185,6 +190,7 @@ def _clean_channel_model_ids_for_usage(model_ids: list[dict] | None) -> list[dic
 
 
 def _prepare_channel_model_ids(model_ids: list[dict] | None) -> tuple[list[dict] | None, dict | None]:
+    # 规范化渠道模型条目，并将条目格式错误转换为可返回的错误信息。
     try:
         return normalize_channel_model_ids(_clean_channel_model_ids_for_usage(model_ids)), None
     except ChannelModelIdsNormalizationError as exc:
@@ -206,6 +212,7 @@ def _build_channel_model_update_impact_data(
     requires_confirmation: bool,
     config_impact_token: str | None = None,
 ) -> dict[str, object]:
+    # 汇总模型变更对记忆整理和 Profile 引用的影响及确认信息。
     data: dict[str, object] = {
         "requires_confirmation": requires_confirmation,
         "synced_memory_organization_settings": memory_impact.synced_settings,
@@ -238,6 +245,7 @@ def _build_channel_model_update_confirmation_token(
     profile_impacts: dict[str, int],
     profile_confirmation_fingerprints: list[str],
 ) -> str:
+    # 生成绑定渠道现状、目标配置和引用影响的确认摘要。
     payload = {
         "channel_id": channel_id,
         "current": {
@@ -281,6 +289,7 @@ def _has_channel_model_update_impact(
     memory_impact: MemoryOrganizationModelUpdateImpact,
     profile_impacts: dict[str, int],
 ) -> bool:
+    # 判断模型变更是否影响记忆整理设置或 Profile 引用。
     return memory_impact.has_impact or any(profile_impacts.get(key, 0) for key in _CHANNEL_MODEL_UPDATE_PROFILE_IMPACT_KEYS)
 
 
@@ -293,6 +302,7 @@ async def create_channel(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(check_admin_privilege),
 ):
+    # 校验渠道名称、地址和模型配置后保存渠道及访问密钥。
     channel_in.model_ids, normalization_error = _prepare_channel_model_ids(channel_in.model_ids)
     if normalization_error:
         return StandardResponse.error(code=422, message=ERR_CHANNEL_MODEL_IDS_ITEM_INVALID, **normalization_error)
@@ -320,6 +330,7 @@ async def create_channel(
 
 @router.get("/types", response_model=StandardResponse)
 async def get_channel_types():
+    # 返回模型用途与各用途支持的协议列表。
     return StandardResponse.success(
         data={
             "model_protocols": {usage.value: [protocol.value for protocol in protocols] for usage, protocols in MODEL_PROTOCOLS_BY_USAGE.items()},
@@ -334,6 +345,7 @@ async def list_channels(
     size: int = 10,
     db: AsyncSession = Depends(get_db),
 ):
+    # 分页返回渠道列表和总数。
     skip = (page - 1) * size
     channels = await channel_crud.get_multi(db, skip=skip, limit=size)
     total = await channel_crud.count(db)
@@ -349,6 +361,7 @@ async def list_channels(
 
 @router.get("/get", response_model=StandardResponse)
 async def get_channel(channel_id: int, db: AsyncSession = Depends(get_db)):
+    # 按编号读取渠道详情。
     db_obj = await channel_crud.get(db, channel_id)
     if not db_obj:
         raise ResourceNotFoundException(ERR_CHANNEL_NOT_FOUND)
@@ -393,6 +406,7 @@ async def test_channel_chat(
     payload: ChannelChatTestRequest = Body(...),
     _admin: dict = Depends(check_admin_privilege),
 ):
+    # 按选定的流式或非流式方式测试模型，记录用量并返回回复和延迟信息。
     protocol = payload.protocol
     api_key = payload.api_key
     base_url = payload.base_url
@@ -430,6 +444,7 @@ async def test_channel_chat(
     request_start = 0.0
 
     async def on_content(content: str) -> None:
+        # 记录流式测试中首段非空正文到达的耗时。
         nonlocal first_char_latency_ms
         if isinstance(content, str) and content and first_char_latency_ms is None:
             first_char_latency_ms = round((perf_counter() - request_start) * 1000, 2)
@@ -485,6 +500,7 @@ async def test_channel_image_generation(
     payload: ChannelImageGenerationTestRequest = Body(...),
     _admin: dict = Depends(check_admin_privilege),
 ):
+    # 使用固定示例请求测试图像模型，并返回首张图片及耗时。
     api_key = payload.api_key
     base_url = payload.base_url
     model_id = payload.model_id
@@ -550,6 +566,7 @@ async def update_channel(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(check_admin_privilege),
 ):
+    # 校验并预览渠道模型变更影响，经必要确认后同步配置引用并保存渠道。
     # 校验 model_ids 合法性（如果传入）
     if channel_in.model_ids is not None:
         channel_in.model_ids, normalization_error = _prepare_channel_model_ids(channel_in.model_ids)
@@ -752,6 +769,7 @@ async def delete_channel(
     db: AsyncSession = Depends(get_db),
     admin: dict = Depends(check_admin_privilege),
 ):
+    # 复核渠道引用约束，清理失效 Profile 规则和审计引用后删除渠道。
     try:
         db_obj = await channel_crud.lock_for_mutation(db, channel_id=channel_id, commit=False)
         if not db_obj:
