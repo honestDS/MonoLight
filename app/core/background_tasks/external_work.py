@@ -1,3 +1,8 @@
+"""
+负责回复工作等待后台结果时的关联校验、结果组装、消息保存和继续执行准备。
+协调任务取消、中断恢复及结果到达后的唤醒，不负责后台工具的实际执行。
+"""
+
 import json
 from typing import Any
 
@@ -60,6 +65,7 @@ async def cancel_origin_work_background_tasks(
     work_ids: list[int],
     commit: bool = True,
 ) -> list[int]:
+    # 移除原回复工作的终端等待关联，并按工作范围取消后台任务。
     if not work_ids:
         return []
     await remove_terminal_output_waiters_for_work(db, uid=uid, session_id=session_id, profile_id=profile_id, work_ids=work_ids)
@@ -67,14 +73,17 @@ async def cancel_origin_work_background_tasks(
 
 
 def _unknown_error() -> str:
+    # 生成后台执行结果未知的本地化错误提示。
     return t(ERR_BACKGROUND_TASK_EXECUTION_UNKNOWN)
 
 
 def _is_positive_int(value: Any) -> bool:
+    # 判断编号是否为正整数并排除布尔值。
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _slot(value: Any) -> tuple[int, str, str, int, str | None]:
+    # 校验挂起工具关联并提取任务、调用、回执及响应编号。
     if not isinstance(value, dict):
         raise ValueError(_unknown_error())
     task_id, call_id, name, message_id, response_id = (value.get(key) for key in ("task_id", "tool_call_id", "tool_name", "tool_result_message_id", "response_id"))
@@ -84,10 +93,12 @@ def _slot(value: Any) -> tuple[int, str, str, int, str | None]:
 
 
 def _status_value(status: Any) -> Any:
+    # 取得状态枚举或原始值以统一比较。
     return getattr(status, "value", status)
 
 
 def _remove_consumed_slots(state: dict[str, Any], consumed_slot_keys: set[tuple[int, str]]) -> None:
+    # 从工作状态中移除已接收的普通工具与终端观察等待项。
     for state_key in ("pending_tools", "terminal_watch_waits"):
         raw_state_slots = state.get(state_key)
         if not isinstance(raw_state_slots, list):
@@ -100,6 +111,7 @@ def _remove_consumed_slots(state: dict[str, Any], consumed_slot_keys: set[tuple[
 
 
 async def complete_stopped_task_replies(db: AsyncSession, *, work_id: int) -> None:
+    # 在停止任务的结果已发送后清理其他回复中的相应等待，并标记结果已交付。
     work = await session_reply_work_item_crud.get(db, work_id)
     if work is None:
         return
@@ -212,6 +224,7 @@ async def complete_stopped_task_replies(db: AsyncSession, *, work_id: int) -> No
 
 
 def _build_result(task: BackgroundTask) -> tuple[Any, str, str]:
+    # 按成功、失败、取消或执行结果未知状态构造续接结果、文本和执行状态。
     status = _status_value(task.status)
     extra = task.extra if isinstance(task.extra, dict) else {}
     if extra.get("audit_execution_unknown") or extra.get("execution_unknown"):
@@ -240,6 +253,7 @@ async def build_external_work_result(
     slot: dict[str, Any],
     task: BackgroundTask,
 ) -> tuple[dict[str, Any], str, str]:
+    # 核对任务、原回复与排队回执的关联，按需更新审计回执，返回续接载荷、结果文本和原工具调用编号。
     task_id, call_id, name, message_id, _response_id = _slot(slot)
     extra = task.extra if isinstance(task.extra, dict) else {}
     if task.id != task_id or task.uid != work.uid or task.session_id != work.session_id or task.profile_id != work.profile_id or extra.get("origin_work_id") != work.id or extra.get("origin_work_identity") != work.dedupe_key or task.tool_call_id != call_id or task.tool_name != name:
@@ -304,6 +318,7 @@ async def build_external_work_result(
 
 
 async def _load_work_session(db: AsyncSession, work: SessionReplyWorkItem) -> ChatSession:
+    # 校验回复工作的会话与配置归属并返回所属会话。
     session = await session_crud.get_by_session_id(db, work.session_id)
     if session is None or session.uid != work.uid:
         raise ValueError(_unknown_error())
@@ -324,6 +339,7 @@ async def _persist_external_work_markers(
     state: dict[str, Any],
     payloads: list[dict[str, Any]],
 ) -> list[int]:
+    # 保存后台结果标记消息，更新工作消息引用并按展示规则写入会话事件。
     session = await _load_work_session(db, work)
     if not _is_positive_int(work.id):
         raise ValueError(_unknown_error())
@@ -415,6 +431,7 @@ async def prepare_external_work_resume(
     profile_id: int,
     checkpoint: dict[str, Any],
 ) -> dict[str, Any]:
+    # 校验当前工作占用与外部结果，保存标记消息并更新检查点及恢复上下文。
     if checkpoint.get("deferred_external_results") is not True:
         return checkpoint
 
@@ -506,6 +523,7 @@ async def prepare_external_work_resume(
 
 
 async def _resume_waiting(work_id: int, uid: str, session_id: str, identity: str) -> bool:
+    # 在事务内收集完成结果，更新回执、检查点及事件，并唤醒原回复或登记中断。
     async with AsyncSessionLocal() as db:
         try:
             work = await external_work_crud.lock_waiting(db, work_id=work_id, uid=uid, session_id=session_id, identity=identity)
@@ -637,6 +655,7 @@ async def _origin_work_status(
     profile_id: int,
     identity: str,
 ) -> Any:
+    # 核对原工作范围与身份后读取最新状态。
     work = await session_reply_work_item_crud.get(db, work_id)
     if work is None or work.uid != uid or work.session_id != session_id or work.profile_id != profile_id or work.dedupe_key != identity:
         return None
@@ -652,6 +671,7 @@ async def _is_active_received_owner(
     session_id: str,
     profile_id: int,
 ) -> bool:
+    # 校验结果接收方的身份和工作序号，判断其是否仍可处理该结果。
     if not isinstance(owner, dict) or owner.get("status") != "received":
         return False
     owner_work_id = owner.get("work_id")
@@ -679,6 +699,7 @@ async def _is_active_received_owner(
 
 
 async def resume_external_work_for_task(task_id: int) -> bool:
+    # 按任务来源路由终端观察结果或恢复原回复，返回恢复处理结果。
     async with AsyncSessionLocal() as db:
         task = await background_task_crud.get(db, task_id)
         if task is None:
@@ -762,6 +783,7 @@ async def resume_external_work_for_task(task_id: int) -> bool:
 
 
 async def recover_interrupted_external_work() -> int:
+    # 登记中断任务的执行未知结果，同步审计状态并补查等待回复，返回中断任务数量。
     cutoff = get_local_time()
     async with AsyncSessionLocal() as db:
         interrupted = await interrupt_background_tasks(db, before=cutoff)
@@ -792,6 +814,7 @@ async def recover_interrupted_external_work() -> int:
 
 
 async def reconcile_external_work() -> int:
+    # 分页检查等待后台结果的工作，按任务尝试恢复并返回恢复数量。
     resumed_count, after_id = 0, 0
     while True:
         async with AsyncSessionLocal() as db:

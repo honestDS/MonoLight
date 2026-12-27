@@ -1,3 +1,7 @@
+"""
+负责启动清理与过期后台任务、结果回传占用的恢复。同步审计、取消回执与检索缓存，具体记录更新由数据访问层执行。
+"""
+
 from app.core.confirmation import update_confirmation_message_status
 from app.core.constants import ERR_BACKGROUND_TASK_EXECUTION_UNKNOWN, ERR_BACKGROUND_TASK_LEASE_MAX_ATTEMPTS_EXCEEDED
 from app.core.crud.profile.profile import profile_crud
@@ -16,6 +20,7 @@ from app.providers.database import AsyncSessionLocal
 
 
 async def clear_background_tasks_on_startup() -> int:
+    # 清理启动前遗留任务与挂起工作，同步审计、取消回执和缓存并返回处理总数。
     startup_at = get_local_time()
     error = t(ERR_BACKGROUND_TASK_EXECUTION_UNKNOWN)
     async with AsyncSessionLocal() as db:
@@ -55,11 +60,13 @@ async def clear_background_tasks_on_startup() -> int:
 
 
 async def recover_pending_background_task_replies() -> int:
+    # 将占用过期的结果回传恢复为待处理，返回恢复数量。
     async with AsyncSessionLocal() as db:
         return await background_task_crud.recover_expired_replies(db)
 
 
 async def recover_pending_background_tasks() -> list[int]:
+    # 按配置分页恢复过期任务占用，返回需要回传结果的任务编号。
     offset = 0
     limit = 100
     reply_task_ids: list[int] = []

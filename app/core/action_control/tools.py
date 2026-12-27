@@ -101,6 +101,7 @@ async def _load_bound_action(
     parameters: dict[str, Any],
     uid: str,
 ) -> tuple[PreparedAction, bool]:
+    # 核对审计记录中的系统操作与当前请求是否一致，返回操作快照和批准状态。
     if round_record.uid != uid:
         raise ForbiddenException(ERR_SYSTEM_ACTION_CONFIRMATION_REQUIRED)
     details = await audit_crud.list_tool_details(db, round_record.id)

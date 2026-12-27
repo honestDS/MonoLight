@@ -1,3 +1,8 @@
+"""
+负责将终端自动观察结果路由到原回复或合并后的工作，并准备继续执行上下文。
+维护各工作的交付记录、已读范围与结果消息，不执行终端命令或模型生成。
+"""
+
 import json
 from typing import Any
 
@@ -36,14 +41,17 @@ logger = get_logger(__name__)
 
 
 def _status_value(value: Any) -> Any:
+    # 取得状态枚举或原始值以统一比较。
     return getattr(value, "value", value)
 
 
 def _positive_int(value: Any) -> bool:
+    # 判断编号是否为正整数并排除布尔值。
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _watch_arguments(task: BackgroundTask) -> tuple[str, int] | None:
+    # 校验终端会话编号与输出偏移，返回有效观察范围。
     arguments = task.arguments if isinstance(task.arguments, dict) else {}
     terminal_session_id = arguments.get("terminal_session_id")
     after_offset = arguments.get("after_offset")
@@ -59,6 +67,7 @@ async def _consume_and_commit(
     work_id: int,
     identity: str,
 ) -> None:
+    # 按工作身份消费结果交付记录，必要时恢复回传状态并提交。
     if _status_value(task.reply_status) == BackgroundTaskReplyStatus.RUNNING.value:
         task.reply_status = BackgroundTaskReplyStatus.PENDING
         task.reply_locked_by = None
@@ -70,6 +79,7 @@ async def _consume_and_commit(
 
 
 async def _restore_reply_inbox(db: AsyncSession, task: BackgroundTask) -> None:
+    # 将运行中的结果回传恢复为待处理并释放占用，写入当前事务。
     if _status_value(task.reply_status) != BackgroundTaskReplyStatus.RUNNING.value:
         return
     task.reply_status = BackgroundTaskReplyStatus.PENDING
@@ -80,6 +90,7 @@ async def _restore_reply_inbox(db: AsyncSession, task: BackgroundTask) -> None:
 
 
 def _mark_routed(task: BackgroundTask, *, work_id: int, identity: str) -> bool:
+    # 标记指定工作的结果已路由并汇总任务整体路由状态。
     extra = task.extra if isinstance(task.extra, dict) else {}
     deliveries = get_terminal_watch_deliveries(task)
     delivery = deliveries.get(str(work_id))
@@ -106,6 +117,7 @@ async def _route_terminal_auto_watch_delivery(
     work_id: int,
     identity: str,
 ) -> bool:
+    # 锁定单个结果接收工作，校验归属并处理失效、工作合并和唤醒后提交。
     work = await terminal_watch_reply_crud.lock_origin(db, task, work_id=work_id, identity=identity)
     await terminal_watch_reply_crud.supersede_pending_timeouts(db, task)
 
@@ -289,6 +301,7 @@ async def _route_terminal_auto_watch_delivery(
 
 
 async def route_terminal_auto_watch_reply(db: AsyncSession, task: BackgroundTask) -> bool:
+    # 遍历自动观察结果尚未消费的交付记录，逐个路由到对应工作。
     extra = task.extra if isinstance(task.extra, dict) else {}
     if extra.get("auto_terminal_watch") is not True:
         return False
@@ -303,6 +316,7 @@ async def route_terminal_auto_watch_reply(db: AsyncSession, task: BackgroundTask
 
 
 def _output_waiters(task: BackgroundTask) -> dict[str, Any]:
+    # 读取按工作登记的终端输出等待条件。
     extra = task.extra if isinstance(task.extra, dict) else {}
     waiters = extra.get("output_waiters")
     return waiters if isinstance(waiters, dict) else {}
@@ -314,6 +328,7 @@ def _apply_output_waiter_result(
     waiter: Any,
     work: SessionReplyWorkItem | None,
 ) -> Any:
+    # 按工作身份和起始偏移应用专属输出结果，保留其余结果字段。
     if not isinstance(task_result, dict) or not isinstance(waiter, dict) or work is None:
         return task_result
     if waiter.get("identity") != work.dedupe_key:
@@ -343,6 +358,7 @@ def _slice_terminal_output(
     waiter: Any,
     work: SessionReplyWorkItem | None,
 ) -> Any:
+    # 按工作登记的输出起点裁剪终端结果并更新偏移和截断标记。
     if not isinstance(task_result, dict) or not isinstance(waiter, dict) or work is None:
         return task_result
     if waiter.get("identity") != work.dedupe_key:
@@ -378,6 +394,7 @@ def _result_payload(
     work: SessionReplyWorkItem | None = None,
     original_tool_result_message_id: int | None = None,
 ) -> dict[str, Any]:
+    # 剔除内部观察状态并按工作裁剪结果，构造用于继续执行的后台结果载荷。
     extra = task.extra if isinstance(task.extra, dict) else {}
     result: Any = task.result
     if result is None:
@@ -421,6 +438,7 @@ async def _result_payload_for_work(
     work: SessionReplyWorkItem,
     original_tool_result_message_id: int | None = None,
 ) -> dict[str, Any]:
+    # 构造工作专属载荷，并为共享输出等待者还原各自的原始用户请求。
     payload = _result_payload(task, work=work, original_tool_result_message_id=original_tool_result_message_id)
     if not _output_waiters(task):
         return payload
@@ -447,11 +465,13 @@ async def _result_payload_for_work(
 
 
 def _marker_key(task: BackgroundTask, work: SessionReplyWorkItem) -> str:
+    # 为结果消息生成去重标识，共享观察时按工作隔离。
     key = f"background-task:{task.id}:result"
     return f"{key}:{work.id}" if _output_waiters(task) else key
 
 
 def _result_text(payload: dict[str, Any]) -> str:
+    # 将载荷中的任务结果转换为文本。
     task_result = payload.get("task")
     return task_result if isinstance(task_result, str) else json.dumps(task_result, ensure_ascii=False)
 
@@ -461,6 +481,7 @@ def _sync_terminal_read_progress(
     work: SessionReplyWorkItem,
     payload: dict[str, Any],
 ) -> None:
+    # 将结果中的终端输出登记到当前输入批次的已读进度。
     task = payload.get("task")
     terminal_session_id = task.get("terminal_session_id") if isinstance(task, dict) else None
     if not isinstance(task, dict) or not isinstance(terminal_session_id, str) or not terminal_session_id.strip():
@@ -480,6 +501,7 @@ async def _persist_result_marker(
     task: BackgroundTask,
     payload: dict[str, Any],
 ) -> Message:
+    # 复用或保存所属工作的结果标记消息并核验已有消息归属。
     dedupe_key = _marker_key(task, work)
     marker = await message_crud.get_by_dedupe_key(db, dedupe_key)
     if marker is None:
@@ -508,6 +530,7 @@ async def prepare_terminal_auto_watch_resume(
     work: SessionReplyWorkItem,
     worker_id: str,
 ) -> bool:
+    # 接收观察结果，更新消息、已读进度与检查点，决定继续回复或完成无需输出的工作。
     await ensure_session_reply_work_claim(db)
     await db.refresh(work)
     message_work_id = await session_reply_work_item_crud.get_message_work_id(db, work)

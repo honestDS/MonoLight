@@ -1,3 +1,8 @@
+"""
+负责协调审计上下文文件写入与数据库准备结果保存。
+文件存储和记录更新由各自模块执行，保存未完成或出现异常时标记持久化失败。
+"""
+
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +30,7 @@ async def persist_prepared_audit_round(
     audit_root: str | Path = AUDIT_DIR,
     create_confirmation_claim: bool = True,
 ) -> bool:
+    # 保存审计上下文与本轮明细，按需创建确认占用，并返回是否保存完成。
     try:
         context_file_path = await write_audit_json(
             uid=uid,

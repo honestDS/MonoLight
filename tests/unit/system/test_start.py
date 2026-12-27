@@ -774,11 +774,14 @@ async def test_wait_for_notification_service_has_a_total_timeout(monkeypatch, no
         return None
 
     _stub_notification_client(monkeypatch, ping)
-    monkeypatch.setattr(start, "NOTIFICATION_START_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(start, "NOTIFICATION_START_TIMEOUT_SECONDS", 1.0)
     monkeypatch.setattr(start.asyncio, "sleep", skip_retry_delay)
 
-    with pytest.raises(TimeoutError, match="within 0.01 seconds"):
-        await start._wait_for_notification_service(process, ready_path=notification_ready_path)
+    with pytest.raises(TimeoutError, match="within 1 seconds"):
+        await asyncio.wait_for(
+            start._wait_for_notification_service(process, ready_path=notification_ready_path),
+            timeout=5.0,
+        )
 
     assert len(ping_calls) == 1
 

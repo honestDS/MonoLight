@@ -57,8 +57,8 @@ class _SentFileResponse(FileResponse):
         pending_start: Message | None = None
         response_committed = False
 
-        # 暂存响应头，直到实际打开文件并发送首个内容。
         async def _send_with_pending_start(message: Message) -> None:
+            # 暂存响应头，直到实际打开文件并发送首个内容。
             nonlocal pending_start, response_committed
             message_type = message["type"]
             if message_type == "http.response.start":

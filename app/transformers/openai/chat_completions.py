@@ -215,7 +215,8 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         http_proxy: str | None = None,
         custom_headers: dict[str, str] | None = None,
         **kwargs,
-    ) -> dict[str, Any]:  # 返回原始响应字典，由 Dispatcher 或 BaseTransformer 处理最终封装
+    ) -> dict[str, Any]:
+        # 返回原始响应字典，由 Dispatcher 或 BaseTransformer 处理最终封装
 
         headers = build_model_request_headers(api_key, custom_headers)
         request_messages = await self._materialize_audio_messages(messages)

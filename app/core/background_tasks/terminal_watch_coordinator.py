@@ -1,3 +1,8 @@
+"""
+负责终端自动观察任务、显式观察订阅及按工作隔离的输出等待协调。
+保存观察轮次、进程结束与失联结果，生成交付记录并安排后续观察；结果回复由专用路由处理。
+"""
+
 import hashlib
 from typing import Any, Literal
 
@@ -39,10 +44,12 @@ __all__ = [
 
 
 def _is_non_negative_int(value: Any) -> bool:
+    # 判断偏移值是否为非负整数，并排除布尔值。
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _serialize_terminal_request_message(message: InternalMessage) -> dict[str, Any]:
+    # 提取用户请求的身份、角色、正文和附件，生成快照。
     serialized = message.model_dump(mode="json", exclude_none=True)
     return {key: serialized[key] for key in ("id", "role", "content", "attachments") if key in serialized}
 
@@ -56,6 +63,7 @@ async def _find_terminal_creator_shell_tool_call(
     profile_id: int,
     candidate_message_ids: list[Any],
 ) -> InternalMessage | None:
+    # 从候选消息中核对并定位创建终端的 Shell 调用消息。
     for message_id in candidate_message_ids:
         if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
             continue
@@ -82,6 +90,7 @@ async def _find_audited_terminal_creator_shell_tool_call(
     session_id: str,
     profile_id: int,
 ) -> InternalMessage | None:
+    # 沿终端关联的审计记录定位创建终端的 Shell 调用消息。
     audit_record_id = terminal_session.audit_record_id
     if not isinstance(audit_record_id, int) or isinstance(audit_record_id, bool) or audit_record_id <= 0:
         return None
@@ -106,6 +115,7 @@ async def _find_terminal_request_context_before(
     profile_id: int,
     before_message_id: int,
 ) -> dict[str, Any] | None:
+    # 从指定消息之前的同范围历史中读取用户请求快照。
     history = await message_crud.get_history_backward_by_id(
         db,
         session_id=session_id,
@@ -139,6 +149,7 @@ async def _build_terminal_creator_background(
     request_context: list[dict[str, Any]],
     frozen_context_messages: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], Any, list[dict[str, Any]]]:
+    # 仅按终端创建工作的来源还原用户请求、创建目的和冻结上下文。
     if origin_work is None:
         return [], None, []
     is_independent_work = (await session_reply_work_item_crud.get_message_work_id(db, origin_work)) is not None
@@ -198,6 +209,7 @@ async def _load_terminal_watch_origin_context(
     origin_work_id: int | None,
     origin_work_identity: str | None,
 ) -> tuple[SessionReplyWorkItem | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    # 校验原工作身份与范围，并读取来源状态、用户请求和冻结上下文。
     if not isinstance(origin_work_id, int) or isinstance(origin_work_id, bool) or origin_work_id <= 0:
         return None, {}, [], []
     if not isinstance(origin_work_identity, str) or not origin_work_identity.strip():
@@ -241,6 +253,7 @@ async def _build_terminal_watch_background(
     origin_work_identity: str | None,
     creator_only: bool = False,
 ) -> tuple[list[dict[str, Any]], Any, list[dict[str, Any]]]:
+    # 组合原工作与终端创建历史，构建观察任务的请求、目的及冻结上下文。
     origin_work, origin_state, request_context, frozen_context_messages = await _load_terminal_watch_origin_context(
         db,
         uid=uid,
@@ -304,6 +317,7 @@ async def _build_terminal_watch_background(
 
 
 def _inherit_terminal_watch_background(extra: Any) -> tuple[list[dict[str, Any]], Any, list[dict[str, Any]]]:
+    # 从前一观察任务继承用户请求、目的和冻结上下文副本。
     source = extra if isinstance(extra, dict) else {}
     request_context = source.get("request_context")
     frozen_context_messages = source.get("frozen_context_messages")
@@ -318,6 +332,7 @@ def _split_terminal_output_waiters(
     extra: Any,
     content: dict[str, Any],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    # 按本轮输出覆盖范围和各工作起点划分已满足与继续等待的输出等待项。
     source = extra if isinstance(extra, dict) else {}
     raw_waiters = source.get("output_waiters")
     if not isinstance(raw_waiters, dict):
@@ -359,6 +374,7 @@ def _split_terminal_output_waiters(
 
 
 def _earliest_terminal_output_offset(waiters: dict[str, dict[str, Any]]) -> int:
+    # 取得输出等待项中最早的读取偏移。
     offsets: list[int] = []
     for waiter in waiters.values():
         offsets.append(waiter["after_offset"])
@@ -366,6 +382,7 @@ def _earliest_terminal_output_offset(waiters: dict[str, dict[str, Any]]) -> int:
 
 
 def _extract_terminal_output_waiter_results(task: BackgroundTask, content: dict[str, Any]) -> dict[str, Any]:
+    # 提取并存储工作专属输出及字节信息，返回移除内部字段的公共结果。
     clean_content = dict(content)
     waiter_results = clean_content.pop("_output_waiter_results", None)
     output_bytes = clean_content.pop("_terminal_output_bytes", None)
@@ -382,6 +399,7 @@ def _extract_terminal_output_waiter_results(task: BackgroundTask, content: dict[
 
 
 def _clear_terminal_watch_background_context(extra: dict[str, Any]) -> None:
+    # 清空共享观察任务中的请求、目的和冻结上下文，避免沿用单一工作的上下文。
     extra["request_context"] = []
     extra["purpose"] = None
     extra.pop("frozen_context_messages", None)
@@ -394,6 +412,7 @@ def _update_active_terminal_watch_arguments(
     condition: Literal["output", "process_exit"],
     output_waiters: dict[str, dict[str, Any]],
 ) -> None:
+    # 合并输出观察读取起点，并按等待项调整活动任务参数。
     active_arguments = dict(active_watch.arguments) if isinstance(active_watch.arguments, dict) else {}
     if condition == "output" and active_arguments.get("condition") == "output":
         after_offset = min(active_arguments["after_offset"], after_offset)
@@ -414,6 +433,7 @@ def _merge_active_terminal_watch(
     origin_work_identity: str | None,
     update_origin: bool,
 ) -> None:
+    # 将新输出等待项及可选来源工作合入活动观察任务，同步读取起点和上下文范围。
     active_extra = dict(active_watch.extra) if isinstance(active_watch.extra, dict) else {}
     _, active_waiters = _split_terminal_output_waiters(active_extra, {})
     for work_id, waiter in output_waiters.items():
@@ -443,6 +463,7 @@ async def _attach_terminal_output_to_final_result(
     identity: str,
     after_offset: int,
 ) -> BackgroundTask | None:
+    # 为已有结束结果登记工作专属输出和交付记录，恢复待回传状态。
     task = await terminal_watch_reply_crud.lock_result(db, task)
     if task is None:
         return None
@@ -516,6 +537,7 @@ async def _attach_terminal_output_to_final_result(
 
 
 async def _finish_terminal_watch_transaction(db: AsyncSession, *, commit: bool) -> None:
+    # 按调用参数提交事务或仅刷新当前修改。
     if commit:
         await db.commit()
         return
@@ -531,6 +553,7 @@ async def _load_previous_terminal_auto_watch(
     profile_id: int,
     terminal_session_id: str,
 ) -> BackgroundTask | None:
+    # 校验上一自动观察结果的归属、事件与可继续读取条件。
     previous_task = await background_task_crud.get(db, previous_task_id)
     if previous_task is None:
         return None
@@ -567,6 +590,7 @@ async def _load_next_terminal_auto_watch(
     profile_id: int,
     terminal_session_id: str,
 ) -> BackgroundTask | None:
+    # 读取并核对已关联的后续自动观察任务。
     next_task = await background_task_crud.get(db, next_auto_watch_task_id)
     if next_task is None:
         return None
@@ -600,6 +624,7 @@ async def create_terminal_auto_watch(
     origin_work_identity: str | None = None,
     commit: bool = True,
 ) -> BackgroundTask | None:
+    # 创建或复用自动观察，合并输出等待项，按需复用结束结果并维护前后轮次关联。
     locked = await background_task_crud.lock_terminal_watch(
         db,
         uid=uid,
@@ -788,6 +813,7 @@ async def create_terminal_watch_subscription(
     extra: dict[str, Any],
     commit: bool = True,
 ) -> BackgroundTask | None:
+    # 为显式终端观察创建或复用订阅，协调共享观察及已结束结果的补发。
     subscription_arguments = dict(arguments) if isinstance(arguments, dict) else {}
     terminal_session_id = subscription_arguments.get("terminal_session_id")
     after_offset = subscription_arguments.get("after_offset")
@@ -1003,6 +1029,7 @@ async def create_terminal_watch_subscription(
 
 
 def _terminal_watch_origin(value: BackgroundTask) -> tuple[int, str] | None:
+    # 读取观察任务绑定的有效原工作编号和身份。
     extra = value.extra if isinstance(value.extra, dict) else {}
     work_id = extra.get("origin_work_id")
     identity = extra.get("origin_work_identity")
@@ -1012,6 +1039,7 @@ def _terminal_watch_origin(value: BackgroundTask) -> tuple[int, str] | None:
 
 
 def _terminal_watch_fallback_origin(subscriptions: list[BackgroundTask], work_ids: list[int]) -> tuple[int, str] | None:
+    # 从未被移除的普通观察订阅中选择替补来源工作。
     for subscription in subscriptions:
         extra = subscription.extra if isinstance(subscription.extra, dict) else {}
         if extra.get("auto_terminal_watch") is True:
@@ -1026,6 +1054,7 @@ def _terminal_watch_fallback_origin(subscriptions: list[BackgroundTask], work_id
 
 
 def _remove_terminal_output_waiters(task: BackgroundTask, work_ids: list[int], *, fallback_origin: tuple[int, str] | None = None) -> bool:
+    # 移除指定工作的输出等待、专属结果与交付记录，按剩余接收方更新来源和回传状态。
     extra = dict(task.extra) if isinstance(task.extra, dict) else {}
     raw_waiters = extra.get("output_waiters")
     if not isinstance(raw_waiters, dict):
@@ -1093,6 +1122,7 @@ async def remove_terminal_output_waiters_for_work(
     profile_id: int,
     work_ids: list[int],
 ) -> None:
+    # 锁定同范围观察任务，清理指定工作的输出等待关联并保存。
     if not work_ids:
         return
 
@@ -1143,6 +1173,7 @@ def _build_terminal_watch_deliveries(
     *,
     terminal_session_id: str,
 ) -> dict[str, dict[str, Any]]:
+    # 依据事件、匹配订阅与等待工作生成按工作身份区分的结果交付清单。
     task_result = task.result if isinstance(task.result, dict) else {}
     task_content = task_result.get("content")
     task_content = task_content if isinstance(task_content, dict) else {}
@@ -1246,6 +1277,7 @@ async def _complete_terminal_watch_subscriptions(
     subscriptions: list[BackgroundTask],
     content: dict[str, Any],
 ) -> list[BackgroundTask]:
+    # 根据命中以及结束、异常事件保存各订阅结果，单纯超时则继续等待。
     raw_matched_ids = content.get("matched_watch_task_ids")
     matched_ids = {matched_id for matched_id in raw_matched_ids if isinstance(matched_id, int) and not isinstance(matched_id, bool) and matched_id > 0} if isinstance(raw_matched_ids, (list, tuple, set)) else set()
     event = content.get("event")
@@ -1290,6 +1322,7 @@ async def _build_terminal_completion_extra(
     terminal_session: TerminalSession,
     history: list[BackgroundTask],
 ) -> dict[str, Any]:
+    # 为终端结束结果继承历史观察上下文，缺少历史时从创建工作还原来源。
     terminal_session_id = terminal_session.terminal_session_id
     inherited_request_context, inherited_purpose, inherited_frozen_context = _inherit_terminal_watch_background(history[-1].extra if history else None)
     extra: dict[str, Any] = {
@@ -1327,6 +1360,7 @@ async def persist_terminal_completion(
     content: dict[str, Any],
     command_results: dict[str, Any],
 ) -> BackgroundTask | None:
+    # 保存或补充终端结束结果，按需完成订阅、生成交付清单并登记提交后通知。
     terminal_session_id = terminal_session.terminal_session_id
     active_task = await background_task_crud.get_active_terminal_watch(
         db,
@@ -1456,6 +1490,7 @@ async def persist_terminal_loss(
     terminal_session_id: str,
     worker_id: str,
 ) -> BackgroundTask | None:
+    # 锁定已失联终端，将结果未知与输出边界记录为终端异常完成结果。
     terminal_session = await terminal_session_crud.lock_session(db, terminal_session_id, worker_id=worker_id)
     if terminal_session is None or terminal_session.status != TerminalSessionStatus.LOST:
         return None
@@ -1490,6 +1525,7 @@ async def complete_terminal_watch_round(
     worker_id: str,
     content: dict[str, Any],
 ) -> bool:
+    # 保存本轮观察及订阅结果，维护交付清单、后续观察和超时替换并提交事务。
     await db.refresh(task)
     persisted_result = task.result if isinstance(task.result, dict) else {}
     persisted_content = persisted_result.get("content") if isinstance(persisted_result, dict) else None

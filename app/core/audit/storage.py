@@ -1,3 +1,8 @@
+"""
+负责审计上下文文件的路径校验、写入及清理计划与执行。
+按用户和审计记录管理文件；数据库关联由调用方维护，清理通过文件删除日志记录结果。
+"""
+
 import asyncio
 import os
 import stat
@@ -47,6 +52,7 @@ class AuditCleanupResult:
 
 
 def _ensure_audit_root(audit_root: str | Path) -> Path:
+    # 创建并校验审计根目录，返回解析后的路径。
     root_path = Path(audit_root)
     if root_path.is_symlink():
         raise ValueError(t(ERR_AUDIT_ROOT_SYMLINK))
@@ -55,6 +61,7 @@ def _ensure_audit_root(audit_root: str | Path) -> Path:
 
 
 def _ensure_user_audit_dir(uid: str, audit_root: str | Path) -> Path:
+    # 创建并校验用户专属审计目录。
     root_path = _ensure_audit_root(audit_root)
     user_path = get_user_audit_dir(uid, audit_root=root_path)
     if user_path.is_symlink():
@@ -74,6 +81,7 @@ def validate_audit_file_path(
     audit_root: str | Path = AUDIT_DIR,
     require_exists: bool = False,
 ) -> Path:
+    # 校验文件归属、记录编号和命名，并按需确认文件存在。
     root_path = Path(audit_root).resolve(strict=False)
     user_path = get_user_audit_dir(uid, audit_root=root_path)
     candidate = Path(path)
@@ -99,6 +107,7 @@ def _write_audit_json_sync(
     payload: dict[str, Any],
     audit_root: str | Path,
 ) -> Path:
+    # 将审计上下文写入同目录临时文件并替换目标文件，返回校验后的路径。
     user_path = _ensure_user_audit_dir(uid, audit_root)
     target_path = get_audit_file_path(uid, audit_record_id, audit_root=audit_root)
     target_path = validate_audit_file_path(target_path.absolute(), uid=uid, audit_record_id=audit_record_id, audit_root=audit_root)
@@ -140,6 +149,7 @@ async def write_audit_json(
     payload: dict[str, Any],
     audit_root: str | Path = AUDIT_DIR,
 ) -> Path:
+    # 在线程中写入审计上下文，返回保存路径。
     return await asyncio.to_thread(_write_audit_json_sync, uid, audit_record_id, payload, audit_root)
 
 
@@ -151,6 +161,7 @@ async def write_audit_json_and_associate(
     associate_path: Callable[[str], Awaitable[None]],
     audit_root: str | Path = AUDIT_DIR,
 ) -> Path:
+    # 保存并校验审计文件后调用回调关联路径。
     stored_path = await write_audit_json(uid=uid, audit_record_id=audit_record_id, payload=payload, audit_root=audit_root)
     validated_path = validate_audit_file_path(stored_path, uid=uid, audit_record_id=audit_record_id, audit_root=audit_root, require_exists=True)
     await associate_path(str(validated_path))
@@ -165,6 +176,7 @@ def plan_audit_storage_cleanup(
     protected_paths: set[str] | None = None,
     now_timestamp: float | None = None,
 ) -> AuditStorageCleanupPlan:
+    # 按保留期、引用与保护列表生成清理计划，记录缺失引用和扫描错误但不删除文件。
     if retention_days < 1:
         raise ValueError(t(ERR_AUDIT_RETENTION_INVALID))
 
@@ -193,6 +205,7 @@ def plan_audit_storage_cleanup(
     root_scan_failed = False
 
     def _is_local_audit_reference(path: Path) -> bool:
+        # 判断引用是否属于本地用户目录内的合法审计文件。
         try:
             relative_path = path.relative_to(root_path)
         except ValueError:
@@ -208,6 +221,7 @@ def plan_audit_storage_cleanup(
         return record_id.isascii() and record_id.isdecimal() and record_id.lstrip("0") != ""
 
     def _is_protected_file(file_path: Path, is_temp_file: bool) -> bool:
+        # 判断审计文件或对应临时文件是否受保护。
         if file_path in normalized_protected:
             return True
         if not is_temp_file:
@@ -298,10 +312,12 @@ def cleanup_audit_storage(
     *,
     removal_journal: FileDownloadCleanupJournal,
 ) -> AuditCleanupResult:
+    # 复核候选文件状态后通过删除日志执行清理，汇总删除、缺失和失败结果。
     result = AuditCleanupResult()
     missing_referenced_files: set[str] = set()
 
     def _record_missing(candidate: AuditFileCleanupCandidate, cutoff_ns: int) -> None:
+        # 为已引用的缺失文件写入删除日志并收集结果。
         if not candidate.referenced:
             return
         try:
@@ -312,6 +328,7 @@ def cleanup_audit_storage(
         missing_referenced_files.add(str(candidate.path))
 
     def _has_same_stat(current_stat: os.stat_result, expected_stat: os.stat_result) -> bool:
+        # 核对候选文件身份、修改时间、大小与类型是否保持一致。
         return os.path.samestat(current_stat, expected_stat) and current_stat.st_mtime_ns == expected_stat.st_mtime_ns and current_stat.st_ctime_ns == expected_stat.st_ctime_ns and current_stat.st_size == expected_stat.st_size and current_stat.st_mode == expected_stat.st_mode
 
     for candidate in candidates:

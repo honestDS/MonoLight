@@ -14,12 +14,14 @@ from .contracts import ActionDefinition
 
 
 def _prepare_uninstall(parameters: dict[str, Any]) -> dict[str, Any]:
+    # 校验技能卸载参数并生成待删除目录的目标快照
     if set(parameters) - {"skill_id"}:
         raise ParameterException(ERR_SYSTEM_ACTION_UNKNOWN)
     return prepare_skill_deletion(paths.SKILLS_DIR, parameters.get("skill_id"))
 
 
 def _execute_uninstall(parameters: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
+    # 按准备时的目标快照删除共享技能包并返回操作结果
     delete_skill(paths.SKILLS_DIR, parameters["skill_id"], expected_target=target)
     return {
         "status": "success",
@@ -30,6 +32,7 @@ def _execute_uninstall(parameters: dict[str, Any], target: dict[str, Any]) -> di
 
 
 def get_skill_uninstall_definition() -> ActionDefinition:
+    # 提供技能卸载的权限要求、准备与执行函数及确认说明配置
     return ActionDefinition(
         action_id="skills.uninstall",
         permission="superuser",

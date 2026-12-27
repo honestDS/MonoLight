@@ -1,3 +1,8 @@
+"""
+负责将已完成的后台结果交付给当前运行中的回复工作。
+校验范围与身份，维护接收归属、消息标记和等待状态；事务提交由调用方负责。
+"""
+
 import copy
 import json
 from typing import Any
@@ -20,18 +25,22 @@ from app.models.session_reply_work_item import SessionReplyWorkStatus, SessionRe
 
 
 def _unknown() -> ValueError:
+    # 构造后台结果关联未知的业务错误。
     return ValueError(t(ERR_BACKGROUND_TASK_EXECUTION_UNKNOWN))
 
 
 def _status(value: Any) -> Any:
+    # 取得状态枚举或原始值以统一比较。
     return getattr(value, "value", value)
 
 
 def _state(work: Any) -> dict[str, Any]:
+    # 读取工作执行状态的字典副本。
     return dict(work.execution_state) if isinstance(work.execution_state, dict) else {}
 
 
 def _ids(values: list[Any]) -> list[int]:
+    # 筛选有效正整数编号并按原顺序去重。
     result: list[int] = []
     for value in values:
         if isinstance(value, int) and not isinstance(value, bool) and value > 0 and value not in result:
@@ -40,11 +49,13 @@ def _ids(values: list[Any]) -> list[int]:
 
 
 def _payload_ids(payload: dict[str, Any]) -> list[int]:
+    # 汇总结果载荷与分组任务中的有效任务编号。
     values = [payload.get("task_id"), *[item.get("task_id") for item in (payload.get("tasks") or []) if isinstance(item, dict)]]
     return _ids(values)
 
 
 def _active(status: Any) -> bool:
+    # 判断回复工作是否仍可继续执行或等待。
     return _status(status) in {
         SessionReplyWorkStatus.READY_FOR_LLM.value,
         SessionReplyWorkStatus.RUNNING.value,
@@ -53,10 +64,12 @@ def _active(status: Any) -> bool:
 
 
 def _is_other_active_board_review(work: Any, current: Any) -> bool:
+    # 判断来源是否为另一个仍活动的看板复核工作。
     return work.id != current.id and _active(work.status) and _state(work).get("subagent_board_review_pending") is True
 
 
 async def _same_scope(db: AsyncSession, work: Any, current: Any) -> bool:
+    # 核对用户、会话、配置与操作账号，阻止独立工作之间混收结果。
     if work.uid != current.uid or work.session_id != current.session_id or work.profile_id != current.profile_id or _state(work).get("actor_uid", work.uid) != _state(current).get("actor_uid", current.uid):
         return False
     if work.id != current.id and (await session_reply_work_item_crud.get_message_work_id(db, work) is not None or await session_reply_work_item_crud.get_message_work_id(db, current) is not None):
@@ -65,6 +78,7 @@ async def _same_scope(db: AsyncSession, work: Any, current: Any) -> bool:
 
 
 def _clean_slots(slots: Any, received: set[int], auto_sessions: set[str]) -> list[dict[str, Any]]:
+    # 移除已接收任务或终端会话对应的等待项。
     if not isinstance(slots, list):
         return []
     result = []
@@ -79,6 +93,7 @@ def _clean_slots(slots: Any, received: set[int], auto_sessions: set[str]) -> lis
 
 
 def _clean_context(payloads: Any, received: set[int]) -> list[dict[str, Any]]:
+    # 从续接载荷删除已接收任务，并按剩余任务更新分组主条目。
     if not isinstance(payloads, list):
         return []
     result = []
@@ -98,6 +113,7 @@ def _clean_context(payloads: Any, received: set[int]) -> list[dict[str, Any]]:
 
 
 def _clean_state(state: dict[str, Any], received: set[int], auto_sessions: set[str]) -> dict[str, Any]:
+    # 复制并清理已接收结果对应的等待、任务编号与续接状态。
     cleaned = copy.deepcopy(state)
     for key in ("pending_tools", "terminal_watch_waits"):
         if key in cleaned:
@@ -125,10 +141,12 @@ def _clean_state(state: dict[str, Any], received: set[int], auto_sessions: set[s
 
 
 def _has_waits(state: dict[str, Any]) -> bool:
+    # 检查是否仍有工具、终端、外部结果或子代理等待。
     return any(isinstance(state.get(key), list) and state[key] for key in ("pending_tools", "terminal_watch_waits", "external_resume_context", "terminal_auto_watch_task_ids", "child_work_waits"))
 
 
 def _read_marker(marker: Message, current: Any, task_id: int | None = None) -> dict[str, Any]:
+    # 核对结果标记的范围、结构及任务关联并返回解析载荷。
     if marker.uid != current.uid or marker.session_id != current.session_id or marker.profile_id != current.profile_id or _status(marker.type) != MessageType.BACKGROUND_TASK_RESULT.value:
         raise _unknown()
     try:
@@ -149,6 +167,7 @@ async def receive_pending_external_results(
     session_id: str,
     profile_id: int,
 ) -> list[InternalMessage]:
+    # 在当前回复占用下接收完成结果，保存消息并调整来源工作等待及接收归属，返回内部消息。
     claim = getattr(db, "info", {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
     if claim is None:
         return []
@@ -231,6 +250,7 @@ async def receive_pending_external_results(
     work_cache[current.id] = current
 
     async def get_work(origin_id: Any) -> Any:
+        # 按编号复用已加载工作，缺失时查询并缓存。
         if not isinstance(origin_id, int) or isinstance(origin_id, bool) or origin_id <= 0:
             return None
         if origin_id not in work_cache:
@@ -238,6 +258,7 @@ async def receive_pending_external_results(
         return work_cache[origin_id]
 
     async def valid_origin(origin_id: Any, identity: Any, allow_succeeded: bool = False) -> Any:
+        # 核对来源工作的范围、身份和状态，按需接受已成功完成的工作。
         origin = await get_work(origin_id)
         if origin is None or not await _same_scope(db, origin, current) or not isinstance(identity, str) or origin.dedupe_key != identity:
             return None

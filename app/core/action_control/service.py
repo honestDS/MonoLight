@@ -45,10 +45,12 @@ def get_action_definition(action_id: str) -> ActionDefinition:
 
 
 def _has_action_permission(definition: ActionDefinition, actor: User | None) -> bool:
+    # 检查当前账号是否启用并具备操作要求的超级管理员权限。
     return bool(actor is not None and definition.permission == "superuser" and actor.is_active and actor.is_superuser)
 
 
 def _require_action_permission(definition: ActionDefinition, actor: User | None) -> User:
+    # 校验操作权限并返回操作账号，权限不足时抛出业务异常。
     if not _has_action_permission(definition, actor):
         raise ForbiddenException(ERR_SYSTEM_ACTION_PERMISSION_DENIED)
     return cast(User, actor)
