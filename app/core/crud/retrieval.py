@@ -26,12 +26,17 @@ from app.models.user import User
 from app.providers.database.client import ensure_sqlite_outer_transaction
 
 logger = get_logger(__name__)
+_SQLITE_PRIMARY_ERROR_CODE_MASK = 0xFF
 
 
 def is_search_cache_busy_error(error: SQLAlchemyError) -> bool:
     """判断 SQLAlchemy 错误是否为 SQLite BUSY 或其扩展冲突错误。"""
     error_code = getattr(getattr(error, "orig", None), "sqlite_errorcode", None)
-    return isinstance(error_code, int) and (error_code & 0xFF) == sqlite3.SQLITE_BUSY
+    if not isinstance(error_code, int):
+        return False
+    # SQLite 扩展错误码的低 8 位保存主错误码。
+    primary_error_code = error_code & _SQLITE_PRIMARY_ERROR_CODE_MASK
+    return primary_error_code == sqlite3.SQLITE_BUSY
 
 
 async def run_search_cache_operation[ResultT](
