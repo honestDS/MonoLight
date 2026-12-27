@@ -1,3 +1,7 @@
+"""检测解释器、操作系统/CPU 架构及 Linux libc，选择匹配的随包 SQLite 组件。
+无匹配组件时返回 None，由加载模块使用系统 SQLite。
+"""
+
 import os
 import platform
 import re
@@ -10,6 +14,7 @@ from app.core.constants import SQLITE_MIN_GLIBC_VERSION, SQLITE_MIN_MUSL_VERSION
 
 
 def _parse_version(version: str) -> tuple[int, int] | None:
+    # 从版本文本提取主次版本数字。
     match = re.search(r"(\d+)\.(\d+)", version)
     if match is None:
         return None
@@ -17,6 +22,7 @@ def _parse_version(version: str) -> tuple[int, int] | None:
 
 
 def select_sqlite_component(*, system: str, machine: str, pointer_bits: int, windows_major: int = 0, libc_name: str = "", libc_version: str = "") -> str | None:
+    # 按系统、解释器位数、架构和 libc 最低版本选择组件。
     if pointer_bits != 64:
         return None
 
@@ -49,6 +55,7 @@ def select_sqlite_component(*, system: str, machine: str, pointer_bits: int, win
 
 
 def _linux_libc() -> tuple[str, str]:
+    # 优先查询 glibc 配置，再通过 ldd 识别 musl 及版本。
     try:
         libc_info = os.confstr("CS_GNU_LIBC_VERSION")
     except (AttributeError, OSError, ValueError):
@@ -82,6 +89,7 @@ def _linux_libc() -> tuple[str, str]:
 
 
 def _windows_python_machine() -> str:
+    # 根据 Python 构建标签识别 Windows 解释器架构。
     python_platform = sysconfig.get_platform().casefold()
     if python_platform == "win-amd64":
         return "AMD64"
@@ -91,6 +99,7 @@ def _windows_python_machine() -> str:
 
 
 def detect_sqlite_component() -> str | None:
+    # 汇总 CPython 版本、平台和运行库信息并返回适配组件。
     if sys.implementation.name != "cpython" or sys.version_info < (3, 13):
         return None
 

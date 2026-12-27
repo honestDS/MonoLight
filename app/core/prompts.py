@@ -1,3 +1,8 @@
+"""
+集中定义模型使用的系统提示、运行规则和消息模板。
+供对话、后台任务、记忆与知识整理、审计等流程按各自职责引用。
+"""
+
 import json
 
 from app.core.constants import (

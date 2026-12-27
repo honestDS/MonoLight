@@ -1,3 +1,8 @@
+"""定义用户知识库和托管知识库主体、嵌入配置与迁移/索引运行状态及 Profile 绑定关系。
+
+持久化字段和数据库约束在此定义，迁移、检索和绑定操作由领域服务执行。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 

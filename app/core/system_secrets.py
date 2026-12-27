@@ -35,6 +35,7 @@ class SystemSecrets:
 
 class SystemSecretsError(RuntimeError):
     def __init__(self, message_key: str, params: Mapping[str, Any] | None = None, **kwargs: Any):
+        # 职责：合并错误文案参数并保存可翻译错误信息
         merged_params = dict(params or {})
         merged_params.update(kwargs)
         self.message_key = message_key
@@ -47,14 +48,17 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
 def _raise_file_invalid() -> None:
+    # 职责：抛出系统密钥文件格式异常
     raise SystemSecretsError(ERR_SYSTEM_SECRETS_FILE_INVALID)
 
 
 def _raise_migration_invalid() -> None:
+    # 职责：抛出系统密钥迁移或替换参数异常
     raise SystemSecretsError(ERR_SYSTEM_SECRETS_MIGRATION_INVALID)
 
 
 def _path_exists_without_following_symlink(path: Path) -> bool:
+    # 职责：检查路径存在情况并拒绝符号链接
     try:
         path_stat = os.lstat(path)
     except FileNotFoundError:
@@ -68,6 +72,7 @@ def _path_exists_without_following_symlink(path: Path) -> bool:
 
 
 def _existing_file_stat(path: Path) -> os.stat_result:
+    # 职责：获取普通文件状态并拒绝链接和其他文件类型
     try:
         path_stat = os.lstat(path)
     except FileNotFoundError:
@@ -81,12 +86,14 @@ def _existing_file_stat(path: Path) -> os.stat_result:
 
 
 def _ensure_existing_file_is_unchanged(path: Path, expected_stat: os.stat_result) -> None:
+    # 职责：核对当前路径的设备与文件标识仍与预期一致
     current_stat = _existing_file_stat(path)
     if (current_stat.st_dev, current_stat.st_ino) != (expected_stat.st_dev, expected_stat.st_ino):
         _raise_file_invalid()
 
 
 def _ensure_open_path_is_unchanged(path: Path, file_descriptor: int) -> None:
+    # 职责：核对路径与已打开描述符仍指向同一文件
     try:
         path_stat = os.lstat(path)
     except OSError:
@@ -101,6 +108,7 @@ def _ensure_open_path_is_unchanged(path: Path, file_descriptor: int) -> None:
 
 
 def _open_flags(base_flags: int) -> int:
+    # 职责：按平台补充二进制和不跟随符号链接的打开标记
     flags = base_flags
     if hasattr(os, "O_BINARY"):
         flags |= os.O_BINARY
@@ -110,6 +118,7 @@ def _open_flags(base_flags: int) -> int:
 
 
 def _load_from_file(secrets_path: Path) -> SystemSecrets:
+    # 职责：打开并校验密钥文件身份，解析校验内容后返回密钥对象
     if not _path_exists_without_following_symlink(secrets_path):
         raise SystemSecretsError(ERR_SYSTEM_SECRETS_FILE_MISSING)
 
@@ -137,6 +146,7 @@ def _load_from_file(secrets_path: Path) -> SystemSecrets:
 
 
 def _object_pairs_to_dict(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # 职责：将JSON键值对转为字典并拒绝重复键
     document: dict[str, Any] = {}
     for key, value in pairs:
         if key in document:
@@ -146,10 +156,12 @@ def _object_pairs_to_dict(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _is_hex_key(value: object) -> bool:
+    # 职责：判断值是否为64位十六进制字符串
     return isinstance(value, str) and len(value) == 64 and all(char in _HEX_DIGITS for char in value)
 
 
 def _parse_document(document: object) -> SystemSecrets:
+    # 职责：校验文件版本、字段和密钥格式并构造系统密钥对象
     if not isinstance(document, dict) or "version" not in document:
         _raise_file_invalid()
 
@@ -180,10 +192,12 @@ def _parse_document(document: object) -> SystemSecrets:
 
 
 def load_system_secrets(secrets_path: Path = SYSTEM_SECRETS_PATH) -> SystemSecrets:
+    # 职责：读取并校验持久化系统密钥
     return _load_from_file(secrets_path)
 
 
 def _system_secrets_from_environment(environment: Mapping[str, str]) -> SystemSecrets:
+    # 职责：从成对旧环境配置迁入密钥，两项均未提供时生成新密钥
     jwt_present = "JWT_SECRET_KEY" in environment
     encryption_present = "MONOLIGH_ENCRYPTION_KEY" in environment
 
@@ -213,6 +227,7 @@ def _system_secrets_from_environment(environment: Mapping[str, str]) -> SystemSe
 
 
 def _acquire_lock(lock_file: Any) -> None:
+    # 职责：按平台等待获取独占文件锁
     if os.name == "nt":
         import msvcrt
 
@@ -232,6 +247,7 @@ def _acquire_lock(lock_file: Any) -> None:
 
 
 def _release_lock(lock_file: Any) -> None:
+    # 职责：按平台释放已获取文件锁
     if os.name == "nt":
         import msvcrt
 
@@ -245,6 +261,7 @@ def _release_lock(lock_file: Any) -> None:
 
 @contextmanager
 def _system_secrets_lock(lock_path: Path) -> Iterator[None]:
+    # 职责：校验并打开锁文件，在上下文中持锁并确保退出时释放关闭
     _path_exists_without_following_symlink(lock_path)
     file_descriptor: int | None = None
     lock_file: Any | None = None
@@ -276,6 +293,7 @@ def _system_secrets_lock(lock_path: Path) -> Iterator[None]:
 
 
 def _fsync_parent_directory(path: Path) -> None:
+    # 职责：在支持的平台尝试同步密钥文件所在目录
     if os.name == "nt":
         return
 
@@ -296,6 +314,7 @@ def _write_system_secrets(
     *,
     replace_existing: bool = False,
 ) -> bool:
+    # 职责：先写临时文件并刷盘，再按创建或替换模式写入密钥文件，返回是否完成写入
     payload = json.dumps(
         {
             "version": SYSTEM_SECRETS_FILE_VERSION,
@@ -362,6 +381,7 @@ def initialize_system_secrets(
     lock_path: Path = SYSTEM_SECRETS_LOCK_PATH,
     environment: Mapping[str, str] | None = None,
 ) -> SystemSecrets:
+    # 职责：在锁内读取现有密钥，文件缺失时迁入或生成并保存，再复读返回
     secrets_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -378,6 +398,7 @@ def initialize_system_secrets(
 
 
 def _validate_replacement_secrets(value: object) -> SystemSecrets:
+    # 职责：校验替换操作的密钥对象类型及字段格式
     if not isinstance(value, SystemSecrets):
         _raise_migration_invalid()
     if not isinstance(value.jwt_secret_key, str) or not value.jwt_secret_key:
@@ -393,6 +414,7 @@ def replace_system_secrets(
     secrets_path: Path = SYSTEM_SECRETS_PATH,
     lock_path: Path = SYSTEM_SECRETS_LOCK_PATH,
 ) -> SystemSecrets:
+    # 职责：在锁内核对当前值与预期值，按需替换并复读验证
     expected = _validate_replacement_secrets(expected)
     replacement = _validate_replacement_secrets(replacement)
     secrets_path.parent.mkdir(parents=True, exist_ok=True)
@@ -409,10 +431,12 @@ def replace_system_secrets(
 
 
 def get_jwt_secret_key() -> str:
+    # 职责：从持久化密钥对象读取JWT签名密钥
     return load_system_secrets().jwt_secret_key
 
 
 def get_channel_encryption_key() -> bytes:
+    # 职责：从持久化密钥对象读取渠道加密密钥
     return load_system_secrets().channel_encryption_key
 
 

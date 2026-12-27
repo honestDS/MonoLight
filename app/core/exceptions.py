@@ -1,3 +1,8 @@
+"""
+统一业务异常类型、可翻译消息及标准响应数据，并提供沿异常关联查找模型请求拒绝的能力。
+异常的业务处理和 HTTP 响应由调用方完成。
+"""
+
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +32,7 @@ class MessageSpec:
     default: str | None = None
 
     def render(self) -> str:
+        # 按当前语言渲染消息键及参数。
         return t(self.key, default=self.default or self.key, **(self.params or {}))
 
 
@@ -41,6 +47,7 @@ class BaseBusinessException(Exception):
         cause: str | None = None,
         **kwargs,
     ):
+        # 合并文案参数、保存业务码/数据/原因并初始化本地化异常消息。
         merged_params = dict(params or {})
         if kwargs:
             merged_params.update(kwargs)
@@ -55,9 +62,11 @@ class BaseBusinessException(Exception):
         super().__init__(self.render_message())
 
     def render_message(self) -> str:
+        # 渲染当前业务异常消息。
         return self.message_spec.render()
 
     def to_response(self) -> dict[str, Any]:
+        # 生成包含业务码、本地化消息和数据的响应字典。
         return {
             "code": self.code,
             "message": self.render_message(),
@@ -67,36 +76,43 @@ class BaseBusinessException(Exception):
 
 class AuthException(BaseBusinessException):
     def __init__(self, message: str = ERR_UNAUTHORIZED, code: int = 401, **kwargs):
+        # 初始化认证异常，默认业务码 401。
         super().__init__(code=code, message=message, **kwargs)
 
 
 class ForbiddenException(BaseBusinessException):
     def __init__(self, message: str = ERR_SESSION_NO_PERMISSION, code: int = 403, **kwargs):
+        # 初始化访问权限异常，默认业务码 403。
         super().__init__(code=code, message=message, **kwargs)
 
 
 class ResourceNotFoundException(BaseBusinessException):
     def __init__(self, message: str = ERR_KB_NOT_FOUND, code: int = 404, **kwargs):
+        # 初始化资源不存在异常，默认业务码 404。
         super().__init__(code=code, message=message, **kwargs)
 
 
 class ParameterException(BaseBusinessException):
     def __init__(self, message: str = ERR_VALIDATION_FAILED, code: int = 400, **kwargs):
+        # 初始化参数校验异常，默认业务码 400。
         super().__init__(code=code, message=message, **kwargs)
 
 
 class ServerException(BaseBusinessException):
     def __init__(self, message: str = ERR_INTERNAL_SERVER_ERROR, code: int = 500, **kwargs):
+        # 初始化服务异常，默认业务码 500。
         super().__init__(code=code, message=message, **kwargs)
 
 
 class ApiKeyException(BaseBusinessException):
     def __init__(self, message: str = ERR_API_KEY_CRYPTO_FAILED, code: int = 500, **kwargs):
+        # 初始化密钥处理异常，默认业务码 500。
         super().__init__(code=code, message=message, **kwargs)
 
 
 class LLMException(BaseBusinessException):
     def __init__(self, message: str = ERR_LLM_UNEXPECTED_ERROR, code: int = 502, **kwargs):
+        # 初始化模型调用异常，默认业务码 502。
         super().__init__(code=code, message=message, **kwargs)
 
 
@@ -114,6 +130,7 @@ class LLMRequestRejectedException(LLMException):
         data: dict[str, Any] | None = None,
         **kwargs,
     ):
+        # 保存拒绝来源、原因、回退标记和上游详情并组织响应数据。
         self.source = source
         self.reason = reason
         self.allow_channel_fallback = allow_channel_fallback
@@ -129,10 +146,12 @@ class LLMRequestRejectedException(LLMException):
 
 
 def find_llm_request_rejection(exc: BaseException) -> LLMRequestRejectedException | None:
+    # 沿异常关联查找模型拒绝并优先返回不允许渠道回退的拒绝。
     seen: set[int] = set()
     first_fallback: LLMRequestRejectedException | None = None
 
     def visit(current: BaseException) -> LLMRequestRejectedException | None:
+        # 递归检查关联异常、跳过重复对象并记录首个可回退拒绝。
         nonlocal first_fallback
 
         current_id = id(current)
@@ -175,6 +194,7 @@ class LLMOutputLimitException(LLMException):
     """模型输出达到上限，直接结束生成且不重试渠道。"""
 
     def __init__(self, message: str = ERR_LLM_OUTPUT_LIMIT_REACHED, **kwargs):
+        # 初始化模型输出到达上限异常。
         super().__init__(message=message, **kwargs)
 
 
@@ -182,6 +202,7 @@ class LLMResponseRefusedException(LLMException):
     """模型供应商拒绝生成响应。"""
 
     def __init__(self, message: str = ERR_LLM_RESPONSE_REFUSED, **kwargs):
+        # 初始化模型拒绝响应异常。
         super().__init__(message=message, **kwargs)
 
 
@@ -189,6 +210,7 @@ class LLMResponseIncompleteException(LLMException):
     """模型供应商返回未完成的响应。"""
 
     def __init__(self, message: str = ERR_LLM_RESPONSE_INCOMPLETE, **kwargs):
+        # 初始化模型响应未完成异常。
         super().__init__(message=message, **kwargs)
 
 
@@ -203,15 +225,18 @@ class LLMContextLengthException(LLMException):
         provider_message: str | None = None,
         **kwargs,
     ):
+        # 保存上游说明并初始化上下文长度超限异常。
         self.provider_message = provider_message
         super().__init__(message=message, code=code, **kwargs)
 
 
 class EmbeddingException(LLMException):
     def __init__(self, message: str = ERR_PROFILE_EMBEDDING_CALL_FAILED, code: int = 502, **kwargs):
+        # 初始化嵌入调用异常，默认业务码 502。
         super().__init__(message=message, code=code, **kwargs)
 
 
 class RerankException(LLMException):
     def __init__(self, message: str = ERR_PROFILE_RERANK_CALL_FAILED, code: int = 502, **kwargs):
+        # 初始化重排调用异常，默认业务码 502。
         super().__init__(message=message, code=code, **kwargs)

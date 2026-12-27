@@ -1,3 +1,8 @@
+"""
+定义定时任务创建、更新和调度规则的请求结构，在创建请求中复用公共调度校验；
+任务持久化与实际触发由定时任务服务负责。
+"""
+
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.utils.scheduled_time import validate_schedule
@@ -12,6 +17,7 @@ class ScheduledTaskSchedule(BaseModel):
 
     @model_validator(mode="after")
     def validate_schedule_fields(self) -> "ScheduledTaskSchedule":
+        # 校验间隔、Cron、时区及单次执行选项的组合，并保存规范化的 Cron 表达式。
         self.cron_expression = validate_schedule(
             interval_seconds=self.interval_seconds,
             cron_expression=self.cron_expression,

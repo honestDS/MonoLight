@@ -1,3 +1,8 @@
+"""
+定义知识整理的冻结快照、快照条目、执行阶段与片段记录，保存版本边界、模型配置及阶段结果。
+整理范围构建、模型调用和发布协调由知识领域服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

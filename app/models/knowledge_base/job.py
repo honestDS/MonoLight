@@ -1,3 +1,8 @@
+"""
+定义知识异步作业的操作类型、状态及持久化记录，保存变更请求、执行结果、重试与租约信息。
+作业提交、领取和执行由知识作业服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

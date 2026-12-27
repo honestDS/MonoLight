@@ -1,3 +1,8 @@
+"""
+本文件负责将随包技能市场安装到共享技能目录，协调首次初始化标记与手动恢复。
+具体技能目录管理由 skills 模块负责。
+"""
+
 import asyncio
 import errno
 import os
@@ -19,6 +24,7 @@ from app.core.exceptions import ParameterException, ServerException
 
 
 def skill_marketplace_installed(skills_root: Path) -> bool:
+    # 检查技能市场目录及必需说明、安装脚本是否存在。
     marketplace_path = skills_root / SKILL_MARKETPLACE_ID
     try:
         marketplace_stat = marketplace_path.lstat()
@@ -33,6 +39,7 @@ def skill_marketplace_installed(skills_root: Path) -> bool:
 
 
 def _install_skill_marketplace(*, restore: bool) -> None:
+    # 按初始化或恢复规则暂存并安装随包技能市场，处理已存在目标和目录冲突。
     skills_root = paths.SKILLS_DIR
     builtin_skills_root = paths.BUILTIN_SKILLS_DIR
     target_path = skills_root / SKILL_MARKETPLACE_ID
@@ -64,6 +71,7 @@ def _install_skill_marketplace(*, restore: bool) -> None:
 
 
 def restore_skill_marketplace() -> None:
+    # 按恢复模式安装技能市场并转换文件系统/运行异常。
     try:
         _install_skill_marketplace(restore=True)
     except (OSError, RuntimeError) as exc:
@@ -71,6 +79,7 @@ def restore_skill_marketplace() -> None:
 
 
 async def initialize_skill_marketplace(db: AsyncSession) -> None:
+    # 申请首次安装标记，按需在线程安装并提交，异常时回滚。
     try:
         first_initialization = await system_setting_crud.claim_skill_marketplace_initialization(db)
         if first_initialization:

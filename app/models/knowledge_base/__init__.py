@@ -1,3 +1,8 @@
+"""
+统一导出知识库、文档、托管知识、知识作业、嵌入迁移和整理模型及接口数据结构。
+具体定义保留在各子模块中，为调用方提供稳定的公开导入入口。
+"""
+
 from .base import KnowledgeBase as KnowledgeBase
 from .base import KnowledgeBaseCore as KnowledgeBaseCore
 from .base import KnowledgeBaseIndexStatus as KnowledgeBaseIndexStatus

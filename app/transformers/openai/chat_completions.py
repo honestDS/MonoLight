@@ -1,3 +1,9 @@
+"""OpenAI Chat Completions 转换器。
+
+负责 OpenAI Chat Completions 请求和响应与内部消息之间的转换，处理多模态输入、工具与思考元数据，并规范化流事件。
+网络共用能力由协议基类负责。
+"""
+
 import json
 from collections.abc import AsyncGenerator
 from typing import (
@@ -35,6 +41,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _extract_provider_error(cls, provider_error: Any) -> dict[str, Any]:
+        # 从上游错误对象或 JSON 文本中提取错误详情。
         payload = cls._decode_json_payload(provider_error)
         if not isinstance(payload, dict):
             return {}
@@ -49,6 +56,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         message: str,
         status: int | None,
     ) -> LLMException:
+        # 识别上下文超限并构造专用异常，其余错误复用基类异常。
         error = cls._extract_provider_error(provider_error)
         code = error.get("code")
         if isinstance(code, str) and code.strip().lower() == cls._CONTEXT_LENGTH_ERROR_CODE:
@@ -68,6 +76,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _normalize_usage(cls, usage: Any) -> dict[str, Any]:
+        # 规范化输入、输出、总量和缓存 Token 计数，并保留其他用量字段。
         normalized = dict(usage) if isinstance(usage, dict) else {}
         prompt_details = normalized.get("prompt_tokens_details")
         cached_tokens = prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None
@@ -83,6 +92,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @staticmethod
     def _reasoning_content(message: dict[str, Any]) -> str | None:
+        # 从标准及备用字段中提取思考文本。
         reasoning_content = message.get("reasoning_content")
         if isinstance(reasoning_content, str):
             return reasoning_content
@@ -91,6 +101,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _tool_call_provider_metadata(cls, tool_call: dict[str, Any]) -> dict[str, Any] | None:
+        # 保留工具调用及函数的附加协议字段。
         metadata = {key: value for key, value in tool_call.items() if key not in {"id", "function"}}
         function = tool_call.get("function")
         if isinstance(function, dict):
@@ -107,6 +118,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         choice: dict[str, Any],
         message: dict[str, Any],
     ) -> dict[str, Any]:
+        # 构造候选项与消息的附加协议元数据。
         return {
             "protocol": cls._PROTOCOL_METADATA,
             "choice": {key: value for key, value in choice.items() if key not in {"message", "finish_reason"}},
@@ -120,6 +132,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         choice: dict[str, Any],
         message: dict[str, Any],
     ) -> dict[str, Any]:
+        # 组合响应、候选项和消息的附加协议信息。
         message_metadata = cls._message_provider_metadata(choice, message)
         return {
             "protocol": cls._PROTOCOL_METADATA,
@@ -137,6 +150,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         tools: list[dict[str, Any]] | None,
         channel_id: int | None = None,
     ) -> dict[str, Any]:
+        # 构造本地估算使用的消息与工具载荷。
         payload: dict[str, Any] = {"messages": cls.to_provider(messages, model_id=model_id, channel_id=channel_id)}
         if tools:
             payload["tools"] = tools
@@ -159,6 +173,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         reasoning_effort: Any = None,
         cache_key: str | None = None,
     ) -> dict[str, Any]:
+        # 组装对话输入、流选项、采样、工具、思考等级及缓存键。
         payload = {
             "model": model_id,
             "messages": cls.to_provider(
@@ -249,6 +264,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 读取音频内容，构造请求并逐项返回规范化流片段。
         headers = build_model_request_headers(api_key, custom_headers)
         request_messages = await self._materialize_audio_messages(messages)
         payload = self._request_payload(
@@ -281,6 +297,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _normalize_stream_event(cls, event: Any) -> tuple[dict[str, Any] | None, bool]:
+        # 处理上游错误，规范化用量和思考字段，并返回是否有有效输出。
         if not isinstance(event, dict):
             return None, False
 
@@ -328,6 +345,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def to_provider(cls, internal_messages: list[InternalMessage], **kwargs) -> list[dict[str, Any]]:
+        # 按目标来源筛选协议状态，转换多模态消息与工具调用并处理占位正文。
         tool_call_placeholder = kwargs.get("tool_call_placeholder") is True
         source = build_provider_source(
             channel_id=kwargs.get("channel_id"),
@@ -411,6 +429,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def from_provider(cls, provider_response: Any, *, tool_call_placeholder: bool = False) -> InternalMessage:
+        # 从首个候选解析内部正文、思考、拒绝和工具调用，并保留协议附加信息。
         choices = provider_response.get("choices") if isinstance(provider_response, dict) else None
         if not choices:
             raise LLMException(ERR_LLM_EMPTY_RESPONSE)
@@ -462,6 +481,7 @@ class OpenAIChatCompletionsTransformer(BaseOpenAITransformer):
 
     @classmethod
     def to_internal_response(cls, provider_response: Any, default_model: str, **kwargs: Any) -> InternalResponse:
+        # 封装内部消息、模型、用量和结束原因。
         if not isinstance(provider_response, dict):
             return super().to_internal_response(provider_response, default_model, **kwargs)
 

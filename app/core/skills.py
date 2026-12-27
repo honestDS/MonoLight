@@ -1,3 +1,8 @@
+"""
+提供共享技能包发现、元数据读取、分页目录浏览和删除能力。
+校验技能路径边界并生成删除目标快照，供工具和系统操作控制层复用。
+"""
+
 import os
 import shutil
 import stat
@@ -25,14 +30,17 @@ from app.core.i18n import t
 
 
 def _raise_error(error_key: str) -> None:
+    # 抛出按当前语言渲染的技能校验错误。
     raise ValueError(t(error_key))
 
 
 def _valid_skill_id(skill_id: object) -> bool:
+    # 判断技能标识是否符合单级目录命名限制。
     return isinstance(skill_id, str) and bool(skill_id.strip()) and not skill_id.startswith(".") and not any(char in skill_id for char in ("/", "\\", ":", "\0")) and not PurePosixPath(skill_id).is_absolute() and not PureWindowsPath(skill_id).is_absolute() and not PureWindowsPath(skill_id).drive
 
 
 def _validated_path_parts(path: str) -> list[str]:
+    # 校验包内相对路径并拆分有效路径部分。
     if not isinstance(path, str) or not path.strip() or "\0" in path or ":" in path or PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute() or PureWindowsPath(path).root or PureWindowsPath(path).drive:
         _raise_error(ERR_SKILL_PATH_INVALID)
 
@@ -43,11 +51,13 @@ def _validated_path_parts(path: str) -> list[str]:
 
 
 def _validate_page(offset: int, limit: int) -> None:
+    # 校验分页偏移和条数范围。
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= SKILL_PAGE_MAX_LIMIT:
         _raise_error(ERR_SKILL_PAGE_INVALID)
 
 
 def _within(path: Path, parent: Path) -> bool:
+    # 检查路径是否属于给定父路径。
     try:
         path.relative_to(parent)
     except ValueError:
@@ -56,6 +66,7 @@ def _within(path: Path, parent: Path) -> bool:
 
 
 def _resolve_root(skills_root: Path) -> Path | None:
+    # 解析技能根路径，缺失时返回None。
     try:
         return skills_root.resolve(strict=True)
     except FileNotFoundError:
@@ -63,6 +74,7 @@ def _resolve_root(skills_root: Path) -> Path | None:
 
 
 def _resolve_package(root: Path, skill_id: str) -> Path:
+    # 解析技能包目录并校验其归属技能根目录。
     try:
         package = (root / skill_id).resolve(strict=True)
     except FileNotFoundError:
@@ -78,6 +90,7 @@ def _resolve_package(root: Path, skill_id: str) -> Path:
 
 
 def _resolve_target(package: Path, parts: list[str]) -> Path:
+    # 解析包内目标路径并检查目录边界。
     try:
         target = package.joinpath(*parts).resolve(strict=True)
     except FileNotFoundError:
@@ -91,6 +104,7 @@ def _resolve_target(package: Path, parts: list[str]) -> Path:
 
 
 def _recover_metadata_name(header: bytes) -> str | None:
+    # 从头部字节中尝试读取唯一有效的name字段。
     candidate = None
     for line in header.splitlines():
         if line.startswith(b"name:"):
@@ -109,6 +123,7 @@ def _recover_metadata_name(header: bytes) -> str | None:
 
 
 def _metadata(package: Path, skill_id: str) -> dict:
+    # 有界读取技能说明头部，返回名称/描述/路径和有效性状态。
     fallback = {
         "id": skill_id,
         "name": skill_id,
@@ -190,6 +205,7 @@ def list_skills(
     offset: int = 0,
     limit: int = SKILL_PAGE_DEFAULT_LIMIT,
 ) -> dict:
+    # 扫描有效技能包，按标识排序并返回分页元数据。
     _validate_page(offset, limit)
     root = _resolve_root(skills_root)
     if root is None:
@@ -243,6 +259,7 @@ def browse_skill(
     offset: int = 0,
     limit: int = SKILL_PAGE_DEFAULT_LIMIT,
 ) -> dict:
+    # 分页浏览包内目录条目，校验范围且不递归跟随目录链接。
     if not _valid_skill_id(skill_id):
         _raise_error(ERR_SKILL_ID_INVALID)
     parts = _validated_path_parts(path)
@@ -257,6 +274,7 @@ def browse_skill(
         _raise_error(ERR_SKILL_NOT_DIRECTORY)
 
     def sorted_children(directory: Path) -> list[tuple[str, str]]:
+        # 读取子项并按名称排序供遍历复用。
         with os.scandir(directory) as children:
             return sorted(((child.name, child.path) for child in children), key=lambda item: item[0])
 
@@ -318,6 +336,7 @@ def browse_skill(
 
 
 def prepare_skill_deletion(skills_root: Path, skill_id: str) -> dict[str, Any]:
+    # 校验删除目标并记录技能包及根目录的文件身份快照。
     if not _valid_skill_id(skill_id):
         raise ParameterException(ERR_SKILL_ID_INVALID)
 
@@ -353,6 +372,7 @@ def prepare_skill_deletion(skills_root: Path, skill_id: str) -> dict[str, Any]:
 
 
 def delete_skill(skills_root: Path, skill_id: str, *, expected_target: dict | None = None) -> None:
+    # 复核可选目标快照后删除技能包，对目录链接只删除链接入口。
     try:
         snapshot = prepare_skill_deletion(skills_root, skill_id)
         if expected_target is not None and expected_target != snapshot:

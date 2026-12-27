@@ -1,3 +1,8 @@
+"""
+本文件负责 OpenAI 风格嵌入请求与用量解析、分批向量生成及可选维度参数回退，
+供通用嵌入客户端复用。
+"""
+
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -24,6 +29,7 @@ logger = get_logger(__name__)
 class OpenAIEmbeddingTransformer(BaseEmbeddingTransformer):
     @staticmethod
     def extract_usage(response: dict[str, Any]) -> tuple[str | None, int | None]:
+        # 说明：提取响应模型与输入 Token，prompt_tokens 字段缺失时才尝试 total_tokens
         model = response.get("model")
         model = model if isinstance(model, str) else None
         usage = response.get("usage")
@@ -53,6 +59,7 @@ class OpenAIEmbeddingTransformer(BaseEmbeddingTransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 说明：组装并发送嵌入请求、记录上游用量并返回原始响应
         headers = build_model_request_headers(api_key, custom_headers)
 
         payload = {
@@ -110,6 +117,7 @@ class OpenAIEmbeddingTransformer(BaseEmbeddingTransformer):
         custom_headers: dict[str, str] | None = None,
         on_usage: Callable[[str | None, int | None], Awaitable[None]] | None = None,
     ) -> list[list[float]]:
+        # 说明：分批生成向量、回调用量并核对数量及已确认支持的指定维度
         if not input_texts:
             return []
 
@@ -158,6 +166,7 @@ class OpenAIEmbeddingTransformer(BaseEmbeddingTransformer):
         http_proxy: str | None = None,
         custom_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        # 尝试指定维度；支持情况未知且请求失败时回退无维度请求，返回响应及支持标记。
         if dimensions and dimensions_supported is not False:
             try:
                 response = await self.get_embeddings(
@@ -189,4 +198,5 @@ class OpenAIEmbeddingTransformer(BaseEmbeddingTransformer):
 
     @staticmethod
     def _normalize_embedding_base_url(base_url: str) -> str:
+        # 说明：去除末尾斜杠及 embeddings 端点后缀，得到基础地址
         return base_url.rstrip("/").removesuffix("/embeddings")

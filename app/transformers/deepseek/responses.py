@@ -1,3 +1,9 @@
+"""负责 DeepSeek Responses 协议的输入输出转换。
+
+处理思考条目与工具调用的来源匹配，协调流式增量与完整快照，并规范化用量与错误。
+共用传输由 http_transport 负责。
+"""
+
 import json
 from collections.abc import AsyncGenerator
 from copy import deepcopy
@@ -49,6 +55,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         messages: list[InternalMessage],
         tools: list[dict[str, Any]] | None,
     ) -> dict[str, Any]:
+        # 构造本地估算所用的 Responses 输入与工具载荷。
         payload: dict[str, Any] = {
             "input": cls.to_provider(messages, model_id=model_id, channel_id=channel_id),
         }
@@ -65,6 +72,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         http_proxy: str | None = None,
         **kwargs,
     ) -> list[dict[str, Any]]:
+        # 经共用传输查询模型列表。
         return await http_transport.list_models(
             api_key=api_key,
             base_url=base_url,
@@ -88,6 +96,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 构造非流式 Responses 请求并返回原始响应。
         channel_id = kwargs.get("channel_id")
         payload = self._request_payload(
             model_id=model_id,
@@ -125,6 +134,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 维护文本、思考、拒绝和工具片段状态并转换统一流输出。
         channel_id = kwargs.get("channel_id")
         payload = self._request_payload(
             model_id=model_id,
@@ -146,6 +156,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         reasoning_done_items: list[tuple[Any, dict[str, Any]]] = []
 
         def output_index(event: dict[str, Any]) -> Any:
+            # 规范化输出项索引用于流状态定位。
             value = event.get("output_index")
             if isinstance(value, bool):
                 return str(value)
@@ -154,6 +165,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             return str(value)
 
         def content_key(event: dict[str, Any], content_index: Any = None) -> tuple[Any, Any]:
+            # 组合输出项与内容部分索引形成片段键。
             index = event.get("content_index", content_index)
             if index is None:
                 index = 0
@@ -164,12 +176,14 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             return output_index(event), index
 
         def add_delta(values: dict[tuple[Any, Any], str], key: tuple[Any, Any], text: str) -> str:
+            # 追加有效文本增量并返回本次文本。
             if not text:
                 return ""
             values[key] = values.get(key, "") + text
             return text
 
         def add_snapshot(values: dict[tuple[Any, Any], str], key: tuple[Any, Any], text: str) -> str:
+            # 仅补发与已收文本连续的快照后缀。
             previous = values.get(key, "")
             if text.startswith(previous):
                 suffix = text[len(previous) :]
@@ -180,6 +194,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             return suffix
 
         def tool_index(value: Any) -> int | None:
+            # 将有效非布尔索引转换为整数。
             if isinstance(value, bool) or value is None:
                 return None
             try:
@@ -193,6 +208,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             *,
             fallback_index: int | None = None,
         ) -> dict[str, Any]:
+            # 按索引及调用或条目标识查找创建工具状态并更新别名与快照。
             item = item if isinstance(item, dict) else {}
             raw_index = event.get("output_index")
             if raw_index is None:
@@ -235,14 +251,17 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             return state
 
         def tool_id(state: dict[str, Any], *, allow_item_id: bool = False) -> str | None:
+            # 取得调用标识并按需允许条目标识回退。
             return state["call_id"] or (state["item_id"] if allow_item_id else None)
 
         def argument_text(value: Any) -> str:
+            # 将工具参数片段统一为文本。
             if isinstance(value, str):
                 return value
             return self._stringify(value) if value is not None else ""
 
         def tool_metadata(state: dict[str, Any]) -> dict[str, Any] | None:
+            # 从工具状态的条目快照提取协议元数据。
             return self._tool_call_provider_metadata(state["item"])
 
         def update_item_snapshot(
@@ -251,6 +270,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             *,
             fallback_index: int | None = None,
         ) -> tuple[dict[str, Any], bool]:
+            # 将思考、消息和函数调用完整快照补为尚未输出的增量。
             delta: dict[str, Any] = {}
             substantive = False
             item_type = item.get("type")
@@ -328,6 +348,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
             return {}, False
 
         def normalize_event(event: Any) -> tuple[dict[str, Any] | None, bool]:
+            # 处理 Responses 增量、完成快照和错误并返回统一事件及有效输出标记。
             if not isinstance(event, dict):
                 return None, False
             event_type = event.get("type")
@@ -489,6 +510,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def to_provider(cls, internal_messages: list[InternalMessage], **kwargs) -> list[dict[str, Any]]:
+        # 将内部消息转成 Responses 输入条目并按来源补充思考和工具上下文。
         channel_id = kwargs.get("channel_id")
         model_id = kwargs.get("model_id")
         provider_items: list[dict[str, Any]] = []
@@ -559,6 +581,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def from_provider(cls, provider_response: Any) -> InternalMessage:
+        # 解析思考、正文、拒绝与函数调用并构建内部消息。
         if not isinstance(provider_response, dict):
             raise LLMException(ERR_LLM_EMPTY_RESPONSE)
         cls._raise_response_error_if_needed(provider_response)
@@ -618,6 +641,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def to_internal_response(cls, provider_response: Any, default_model: str, **kwargs: Any) -> InternalResponse:
+        # 封装内部消息、模型、规范化用量、结束原因和协议元数据。
         if not isinstance(provider_response, dict):
             raise LLMException(ERR_LLM_API_RESPONSE_ERROR, detail=provider_response)
         cls._raise_response_error_if_needed(provider_response)
@@ -645,6 +669,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         channel_id: Any,
         model_id: Any,
     ) -> str | None:
+        # 核对来源渠道、模型、协议及元数据协议以确定可复用来源。
         metadata = message.provider_metadata if isinstance(message.provider_metadata, dict) else {}
         raw_source = metadata.get("source")
         if not isinstance(raw_source, dict):
@@ -672,6 +697,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _outbound_reasoning(cls, message: InternalMessage, source_protocol: str | None) -> list[dict[str, Any]]:
+        # 按匹配的来源协议复用或转换可回传思考条目。
         if source_protocol is None:
             return []
         metadata = message.provider_metadata if isinstance(message.provider_metadata, dict) else {}
@@ -707,6 +733,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @staticmethod
     def _chat_reasoning(message: InternalMessage) -> tuple[bool, str]:
+        # 从内部字段与聊天协议元数据中提取思考文本。
         metadata = message.provider_metadata if isinstance(message.provider_metadata, dict) else {}
         raw_message = metadata.get("message")
         candidates = [message.reasoning_content]
@@ -720,6 +747,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @staticmethod
     def _plain_reasoning_item(text: str) -> dict[str, Any]:
+        # 构造思考文本条目，空文本使用协议占位内容。
         return {
             "type": "reasoning",
             "content": [
@@ -732,11 +760,13 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @staticmethod
     def _has_reasoning_text(item: dict[str, Any]) -> bool:
+        # 检查思考条目是否含非空文本。
         content = item.get("content")
         return isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "reasoning_text" and isinstance(part.get("text"), str) and bool(part["text"].strip()) for part in content)
 
     @staticmethod
     def _sanitize_reasoning_item(item: dict[str, Any]) -> dict[str, Any]:
+        # 深拷贝允许回传的思考条目身份、状态和内容。
         sanitized = {"type": "reasoning"}
         for field in ("id", "status", "content"):
             if field in item:
@@ -745,6 +775,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @staticmethod
     def _sanitize_tool_item(item: dict[str, Any]) -> dict[str, Any]:
+        # 保留可回传的函数调用身份和状态字段。
         sanitized: dict[str, Any] = {"type": "function_call"}
         for field in ("id", "status"):
             if field in item:
@@ -753,6 +784,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _content_as_input(cls, content: Any) -> str | list[dict[str, Any]] | None:
+        # 转换文本、图像和文件为输入部分并对音频报不支持。
         if content is None or isinstance(content, str):
             return content
         if not isinstance(content, list):
@@ -780,6 +812,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _content_as_tool_output(cls, content: Any) -> Any:
+        # 将工具结果转换为协议允许的文本或输入部分。
         if content is None:
             return ""
         if isinstance(content, str):
@@ -790,6 +823,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _convert_tools(cls, tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        # 转换函数工具的名称、参数、描述和严格模式。
         converted: list[dict[str, Any]] = []
         for tool in tools or []:
             if not isinstance(tool, dict) or tool.get("type") != "function":
@@ -826,6 +860,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         top_p: Any,
         reasoning_effort: Any,
     ) -> dict[str, Any]:
+        # 组装 Responses 输入、采样、输出上限、思考和工具选择参数。
         payload: dict[str, Any] = {
             "model": model_id,
             "input": cls.to_provider(messages, model_id=model_id, channel_id=channel_id),
@@ -863,6 +898,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         *,
         reasoning_done_items: list[tuple[Any, dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
+        # 按输出索引合并最终输出和思考完成条目，构造消息元数据。
         reasoning_items_by_index: dict[int, dict[str, Any]] = {}
         fallback_items: list[dict[str, Any]] = []
         if isinstance(output, list):
@@ -881,6 +917,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _tool_call_provider_metadata(cls, item: dict[str, Any]) -> dict[str, Any] | None:
+        # 复制工具条目中供后续回传的附加字段。
         metadata = {key: deepcopy(value) for key, value in item.items() if key not in {"call_id", "name", "arguments"}}
         if not metadata:
             return None
@@ -888,6 +925,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _responses_provider_metadata(cls, response: dict[str, Any]) -> dict[str, Any]:
+        # 复制统一字段以外的响应附加信息。
         metadata = {key: deepcopy(value) for key, value in response.items() if key not in {"output", "model", "usage", "status", "incomplete_details", "error"}}
         return {"protocol": cls._PROTOCOL, "response": metadata}
 
@@ -899,6 +937,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
         has_tool_calls: bool = False,
         has_refusal: bool = False,
     ) -> tuple[str | None, dict[str, Any] | None]:
+        # 结合响应状态、工具调用和拒绝内容确定结束原因并保留细节。
         status = response.get("status")
         incomplete_details = response.get("incomplete_details")
         if status == "completed":
@@ -927,6 +966,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _normalize_responses_usage(cls, usage: Any) -> dict[str, Any]:
+        # 转换输入、输出和缓存 Token 到统一计数，并按可用值补充总量。
         normalized = deepcopy(usage) if isinstance(usage, dict) else {}
         input_details = normalized.get("input_tokens_details")
         prompt_tokens = cls._nonnegative_token_count(normalized.get("input_tokens"))
@@ -947,12 +987,14 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @staticmethod
     def _nonnegative_token_count(value: Any) -> int | None:
+        # 提取非布尔的非负整数计数。
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             return value
         return None
 
     @classmethod
     def _parse_arguments(cls, raw_arguments: Any) -> dict[str, Any]:
+        # 解析工具参数 JSON 对象，无有效对象时返回空字典。
         if isinstance(raw_arguments, dict):
             return raw_arguments
         if isinstance(raw_arguments, str) and raw_arguments.strip():
@@ -965,15 +1007,18 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _raise_response_error_if_needed(cls, response: dict[str, Any]) -> None:
+        # 在响应失败或含错误时转交协议错误处理。
         if response.get("status") == "failed" or response.get("error") is not None:
             cls._raise_provider_error(response, status=None)
 
     @classmethod
     def _raise_http_error(cls, provider_error: Any, *, status: int | None) -> None:
+        # 将 HTTP 错误交给协议错误转换。
         cls._raise_provider_error(provider_error, status=status)
 
     @classmethod
     def _raise_provider_error(cls, provider_error: Any, *, status: int | None) -> None:
+        # 优先识别公共拒绝及上下文超限，否则抛出普通模型异常。
         rejection = build_upstream_rejection(status=status, detail=provider_error)
         if rejection is not None:
             raise rejection
@@ -994,6 +1039,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @classmethod
     def _extract_provider_error(cls, provider_error: Any) -> dict[str, Any]:
+        # 从响应嵌套结构或 JSON 文本提取错误对象。
         payload = provider_error
         if isinstance(payload, str):
             try:
@@ -1012,6 +1058,7 @@ class DeepSeekResponsesTransformer(BaseTransformer):
 
     @staticmethod
     def _stringify(value: Any) -> str:
+        # 将值转换为紧凑 JSON 文本，序列化失败时使用字符串表示。
         if isinstance(value, str):
             return value
         try:

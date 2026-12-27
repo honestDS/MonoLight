@@ -1,3 +1,10 @@
+"""负责 SQLite 启动恢复的协调流程。
+
+本模块负责启动恢复的互斥协调、原数据库及 WAL/SHM 文件保全，
+调用候选库重建并执行校验，将通过校验的候选库写回原数据库，同时保存恢复报告。
+候选库的具体重建由 sqlite_rebuild 模块承担。
+"""
+
 import hashlib
 import json
 import os
@@ -27,11 +34,13 @@ class _RecoveryBusyError(RuntimeError):
 
 
 def _sqlite_code(error: BaseException) -> int | None:
+    # 提取 SQLite 基础错误码。
     code = getattr(error, "sqlite_errorcode", None)
     return code & 0xFF if isinstance(code, int) else None
 
 
 def _acquire_exclusive(connection: sqlite3.Connection) -> None:
+    # 尝试获得恢复所需独占访问并区分数据库占用。
     try:
         connection.execute("PRAGMA locking_mode = EXCLUSIVE")
         connection.execute("BEGIN EXCLUSIVE")
@@ -43,10 +52,12 @@ def _acquire_exclusive(connection: sqlite3.Connection) -> None:
 
 
 def _integrity_check(connection: sqlite3.Connection) -> list[str]:
+    # 返回有数量上限的完整性检查结果。
     return [row[0] for row in connection.execute(f"PRAGMA integrity_check({SQLITE_INTEGRITY_MAX_ERRORS})").fetchall()]
 
 
 def _copy_file(source: Path, target: Path) -> dict[str, Any]:
+    # 独占创建目标并分块备份文件，刷盘后返回名称、大小和摘要。
     digest = hashlib.sha256()
     size = 0
     with source.open("rb") as source_stream:
@@ -62,6 +73,7 @@ def _copy_file(source: Path, target: Path) -> dict[str, Any]:
 
 
 def _write_report(path: Path, report: dict[str, Any]) -> None:
+    # 写入 JSON 恢复报告并刷盘。
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2)
@@ -71,6 +83,7 @@ def _write_report(path: Path, report: dict[str, Any]) -> None:
 
 
 def _sync_directory(path: Path) -> None:
+    # 在支持的平台同步目录元数据。
     if os.name == "nt":
         return
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
@@ -81,15 +94,18 @@ def _sync_directory(path: Path) -> None:
 
 
 def _backup_progress(status: int, _remaining: int, _total: int) -> None:
+    # 在 SQLite 备份遇到占用或锁定时中止。
     if (status & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
         raise OSError(f"SQLite backup stopped on lock status {status}")
 
 
 def _failure(error: Exception, backup: Path) -> RuntimeError:
+    # 构建携带备份位置和原始错误详情的恢复失败异常。
     return RuntimeError(t(ERR_SQLITE_RECOVERY_FAILED, backup=str(backup), details=str(error)))
 
 
 def _recover_locked(path: Path, recovery_root: Path) -> Path | None:
+    # 在锁保护下复查、备份、重建、验证、写回数据库并保存报告。
     try:
         original = sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=0, isolation_level=None)
     except Exception as error:
@@ -189,6 +205,7 @@ def _recover_locked(path: Path, recovery_root: Path) -> Path | None:
 
 
 def recover_sqlite_database(database_path: Path) -> Path | None:
+    # 校验路径并取得启动恢复锁，确保恢复结束后释放锁。
     path = database_path.resolve()
     if path.is_dir():
         raise IsADirectoryError(path)

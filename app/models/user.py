@@ -1,3 +1,8 @@
+"""定义用户持久化、用户文件清理记录及账号创建、更新和响应数据结构。
+
+本模块负责输入校验边界；账号写入和用户文件清理由对应服务负责。
+"""
+
 from datetime import datetime
 
 from pydantic import (
@@ -71,6 +76,7 @@ class UserCreate(SQLModel):
     @field_validator("username")
     @classmethod
     def validate_username_field(cls, value: str) -> str:
+        # 使用公共规则校验创建账号用户名
         from app.core.validation import validate_username
 
         return validate_username(value)
@@ -78,6 +84,7 @@ class UserCreate(SQLModel):
     @field_validator("password")
     @classmethod
     def validate_password_field(cls, value: str) -> str:
+        # 使用公共规则校验创建账号密码长度与字节限制
         from app.core.validation import validate_password
 
         return validate_password(value, require_non_empty=True)
@@ -105,6 +112,7 @@ class UserUpdate(SQLModel):
     @field_validator("username")
     @classmethod
     def validate_username_field(cls, value: str | None) -> str | None:
+        # 保留未提供值并校验提供的用户名
         if value is None:
             return None
 
@@ -115,6 +123,7 @@ class UserUpdate(SQLModel):
     @field_validator("password")
     @classmethod
     def validate_password_field(cls, value: str | None) -> str | None:
+        # 保留未提供值并校验提供的密码
         if value is None:
             return None
 

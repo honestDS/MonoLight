@@ -1,3 +1,8 @@
+"""知识库向量集合所有权持久化及 SQLite/MySQL 触发器生成与安装。
+
+触发器负责校验集合归属、登记集合记录并维护待清理状态；实际向量清理由作业层处理。
+"""
+
 from datetime import datetime
 
 from sqlalchemy import DDL, Integer, Text, event
@@ -47,22 +52,27 @@ _COLLECTION_OWNER_TRIGGER_ERROR = "knowledge_base.collection_owner"
 
 
 def _collection_owner_quote(connection, identifier: str) -> str:
+    # 按当前数据库方言引用标识符。
     return connection.dialect.identifier_preparer.quote(identifier)
 
 
 def _collection_owner_qualified(connection, alias: str, column: str) -> str:
+    # 组装已引用的表别名与列名。
     return f"{_collection_owner_quote(connection, alias)}.{_collection_owner_quote(connection, column)}"
 
 
 def _collection_owner_new_expression(connection, prefix: str, column: str) -> str:
+    # 组装触发器行前缀与列引用。
     return f"{prefix}.{_collection_owner_quote(connection, column)}"
 
 
 def _collection_owner_nonempty(expression: str) -> str:
+    # 构造集合名非空判定 SQL。
     return f"{expression} IS NOT NULL AND TRIM({expression}) <> ''"
 
 
 def _collection_owner_columns_sql(connection) -> str:
+    # 构造集合归属记录的插入列清单。
     return ", ".join(
         _collection_owner_quote(connection, column)
         for column in (
@@ -78,6 +88,7 @@ def _collection_owner_columns_sql(connection) -> str:
 
 
 def _collection_owner_conflict_condition(connection, *, updating: bool) -> str:
+    # 构造插入或更新时的集合归属冲突检查条件。
     owner = _collection_owner_quote(connection, KnowledgeBaseCollectionOwner.__table__.name)
     owner_alias = _collection_owner_quote(connection, "owner_row")
     checks = []
@@ -91,6 +102,7 @@ def _collection_owner_conflict_condition(connection, *, updating: bool) -> str:
 
 
 def _collection_owner_cleanup_statement(connection) -> str:
+    # 生成不再引用集合的解除归属、清理版本推进与状态重置 SQL，不在此执行。
     owner = _collection_owner_quote(connection, KnowledgeBaseCollectionOwner.__table__.name)
     keep_conditions = []
     for field in _COLLECTION_OWNER_FIELDS:
@@ -109,6 +121,7 @@ def _collection_owner_cleanup_statement(connection) -> str:
 
 
 def _sqlite_collection_owner_registration_statements(connection, prefix: str) -> list[str]:
+    # 生成 SQLite 的集合归属登记语句。
     owner = _collection_owner_quote(connection, KnowledgeBaseCollectionOwner.__table__.name)
     columns = _collection_owner_columns_sql(connection)
     statements = []
@@ -119,6 +132,7 @@ def _sqlite_collection_owner_registration_statements(connection, prefix: str) ->
 
 
 def _mysql_collection_owner_registration_statements(connection, prefix: str) -> list[str]:
+    # 生成 MySQL 的登记语句及登记后的归属复核。
     owner = _collection_owner_quote(connection, KnowledgeBaseCollectionOwner.__table__.name)
     owner_alias = _collection_owner_quote(connection, "owner_row")
     owner_collection = _collection_owner_qualified(connection, "owner_row", "collection_name")
@@ -140,6 +154,7 @@ def _mysql_collection_owner_registration_statements(connection, prefix: str) -> 
 
 
 def _collection_owner_trigger_statements(connection) -> list[str]:
+    # 按数据库方言生成知识库插入和更新所需的四条触发器。
     knowledge_base = _collection_owner_quote(connection, KnowledgeBase.__table__.name)
     before_insert_condition = _collection_owner_conflict_condition(connection, updating=False)
     before_update_condition = _collection_owner_conflict_condition(connection, updating=True)
@@ -165,10 +180,12 @@ def _collection_owner_trigger_statements(connection) -> list[str]:
 
 @event.listens_for(KnowledgeBaseCollectionOwner.__table__, "after_create")
 def _install_collection_owner_triggers(target, connection, **kwargs) -> None:
+    # 在所有权表创建完成后安装触发器。
     install_knowledge_base_collection_owner_triggers(connection)
 
 
 def install_knowledge_base_collection_owner_triggers(connection) -> None:
+    # 在 SQLite/MySQL 连接上删除同名旧触发器并安装当前定义。
     if connection.dialect.name not in {"sqlite", "mysql"}:
         return
 

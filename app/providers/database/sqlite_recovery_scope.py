@@ -1,3 +1,8 @@
+"""
+在临时数据库副本中核实损坏范围是否仅涉及待移除的检查点快照，解析物理诊断、
+验证溢出链归属并校验临时重接结果，同时保持源数据库原样。
+"""
+
 import json
 import re
 import sqlite3
@@ -51,6 +56,7 @@ class _RowTail:
 
 
 def _read_diagnostics(source: sqlite3.Connection, removed_ids: tuple[int, ...]) -> _Diagnostics:
+    # 校验允许移除的记录标识并解析限定类型的溢出链与未使用页诊断。
     if any(not isinstance(value, int) or isinstance(value, bool) for value in removed_ids):
         raise ValueError("removed checkpoint IDs must be integers")
     if not removed_ids or len(set(removed_ids)) != len(removed_ids):
@@ -109,6 +115,7 @@ def _read_diagnostics(source: sqlite3.Connection, removed_ids: tuple[int, ...]) 
 
 
 def _read_exact(stream: BinaryIO, offset: int, size: int) -> bytes:
+    # 按偏移读取指定长度字节并校验读取完整。
     stream.seek(offset)
     value = stream.read(size)
     if len(value) != size:
@@ -117,6 +124,7 @@ def _read_exact(stream: BinaryIO, offset: int, size: int) -> bytes:
 
 
 def _database_layout(stream: BinaryIO) -> _DatabaseLayout:
+    # 校验SQLite文件头及页边界并返回页面布局。
     header = _read_exact(stream, 0, 100)
     if header[:16] != _DATABASE_HEADER:
         raise ValueError("temporary backup has an invalid SQLite header")
@@ -138,12 +146,14 @@ def _database_layout(stream: BinaryIO) -> _DatabaseLayout:
 
 
 def _read_page(stream: BinaryIO, layout: _DatabaseLayout, page_number: int) -> bytes:
+    # 校验页号范围并读取完整数据库页。
     if page_number < 1 or page_number > layout.page_count:
         raise ValueError(f"SQLite page {page_number} is outside the backup")
     return _read_exact(stream, (page_number - 1) * layout.page_size, layout.page_size)
 
 
 def _read_varint(page: bytes, offset: int, limit: int) -> tuple[int, int]:
+    # 在页边界内解码SQLite变长整数并返回新偏移。
     value = 0
     for index in range(8):
         if offset + index >= limit:
@@ -166,6 +176,7 @@ def _cell_tail(
     seen_overflow_pages: set[int],
     unused_pages: set[int],
 ) -> _RowTail:
+    # 核实损坏单元对应允许移除的记录及其溢出链，返回链尾和缺页数。
     page = _read_page(stream, layout, damage.page)
     header_start = 100 if damage.page == 1 else 0
     if header_start + 8 > layout.usable_size or page[header_start] != 0x0D:
@@ -220,6 +231,7 @@ def _zero_page_mode(
     layout: _DatabaseLayout,
     unused_pages: tuple[int, ...],
 ) -> bool:
+    # 检查诊断中的未使用页是否全部为零。
     for page_number in unused_pages:
         if any(_read_page(stream, layout, page_number)):
             return False
@@ -232,6 +244,7 @@ def _nonzero_chains(
     unused_pages: tuple[int, ...],
     tails: tuple[_RowTail, ...],
 ) -> dict[int, tuple[int, ...]]:
+    # 校验非零未使用页组成的独立链并按长度与损坏记录唯一匹配。
     unused_set = set(unused_pages)
     next_page: dict[int, int] = {}
     indegree = dict.fromkeys(unused_pages, 0)
@@ -282,6 +295,7 @@ def _reconnect_tails(
     tails: tuple[_RowTail, ...],
     diagnostics: _Diagnostics,
 ) -> bool:
+    # 在证明用临时副本中接回溢出链，返回是否使用全零页模式。
     zero_mode = _zero_page_mode(stream, layout, diagnostics.unused_pages)
     chains_by_length: dict[int, tuple[int, ...]] = {}
     if not zero_mode:
@@ -311,10 +325,12 @@ def _reconnect_tails(
 
 
 def _reject_json_constant(value: str) -> None:
+    # 拒绝JSON非标准数值常量。
     raise ValueError(f"invalid JSON constant {value}")
 
 
 def _validate_payload_hashes(proof: sqlite3.Connection, tails: tuple[_RowTail, ...]) -> None:
+    # 校验重接后检查点正文可读取且与保存摘要一致。
     table = SQLITE_RECOVERY_CHECKPOINT_TABLE.replace('"', '""')
     for tail in tails:
         row = proof.execute(f'SELECT payload, content_hash FROM "{table}" WHERE id = ?', (tail.checkpoint_id,)).fetchone()
@@ -337,6 +353,7 @@ def _verify_proof(
     zero_mode: bool,
     removed_ids: tuple[int, ...],
 ) -> None:
+    # 验证临时副本完整性、按模式校验正文摘要并核对修复标识集合。
     with closing(sqlite3.connect(f"{proof_path.resolve().as_uri()}?mode=rw", uri=True)) as proof:
         proof.execute("PRAGMA query_only = ON")
         results = proof.execute(f"PRAGMA integrity_check({SQLITE_INTEGRITY_MAX_ERRORS})").fetchall()
@@ -355,6 +372,7 @@ def _prove_temporary_copy(
     temporary_parent: Path,
     removed_ids: tuple[int, ...],
 ) -> None:
+    # 建立隔离副本、移除副本视图以取得完整诊断并验证重接后的损坏范围。
     with tempfile.TemporaryDirectory(prefix="scope-", dir=temporary_parent) as directory:
         proof_path = Path(directory) / "proof.db"
         with closing(sqlite3.connect(proof_path)) as proof:
@@ -398,4 +416,5 @@ def validate_source_damage(
     temporary_parent: Path,
     removed_checkpoint_ids: tuple[int, ...],
 ) -> None:
+    # 验证源库损坏仅限于允许移除的检查点记录，验证过程只操作临时副本。
     _prove_temporary_copy(source, temporary_parent, removed_checkpoint_ids)

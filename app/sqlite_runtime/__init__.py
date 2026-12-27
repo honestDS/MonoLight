@@ -1,3 +1,8 @@
+"""提供平台 SQLite 组件校验、运行库加载、必需功能检查和子进程环境构建。
+
+数据库连接配置与业务建表由数据库封装负责。
+"""
+
 import ctypes
 import json
 import os
@@ -24,6 +29,7 @@ from app.sqlite_runtime.platforms import detect_sqlite_component
 
 
 def verify_sqlite_component(component: str) -> Path:
+    # 按清单校验随包组件标识、版本、文件大小和 SHA-256 摘要，返回组件路径。
     try:
         if component not in ("windows-x86_64", "linux-x86_64-glibc", "linux-aarch64-glibc", "linux-x86_64-musl", "linux-aarch64-musl"):
             raise ValueError("unknown SQLite component")
@@ -48,6 +54,7 @@ def verify_sqlite_component(component: str) -> Path:
 
 
 def validate_sqlite_version(version: str, source_id: str, *, component: str | None) -> None:
+    # 使用随包组件时校验实际 SQLite 版本与来源标识。
     if component is None:
         return
     if version != SQLITE_BUNDLED_VERSION or source_id != SQLITE_BUNDLED_SOURCE_ID:
@@ -57,10 +64,12 @@ def validate_sqlite_version(version: str, source_id: str, *, component: str | No
 
 
 def _raise_missing_features(details: str) -> None:
+    # 抛出带缺失能力详情的运行库异常。
     raise RuntimeError(t(ERR_SQLITE_FEATURES_MISSING, details=details))
 
 
 def _verify_sqlite_capabilities(sqlite_module, connection) -> None:
+    # 在测试连接上验证线程、外键、JSON、RETURNING 和 FTS5 能力。
     if getattr(sqlite_module, "threadsafety", 0) == 0:
         _raise_missing_features("threadsafety")
 
@@ -84,6 +93,7 @@ def _verify_sqlite_capabilities(sqlite_module, connection) -> None:
 
 
 def initialize_sqlite_runtime() -> None:
+    # 按平台选择系统或随包 SQLite，核对环境标识并加载、校验随包运行库。
     component = detect_sqlite_component()
     expected_component = component or "system"
     environment_component = os.environ.get(SQLITE_COMPONENT_ENV)
@@ -125,6 +135,7 @@ def initialize_sqlite_runtime() -> None:
 
 
 def log_sqlite_runtime() -> None:
+    # 记录实际使用系统或随包组件及 SQLite 版本。
     from app.core.log import get_logger
 
     sqlite_module = import_module("sqlite3")
@@ -142,6 +153,7 @@ def log_sqlite_runtime() -> None:
 
 
 def build_sqlite_environment(environment: Mapping[str, str]) -> dict[str, str]:
+    # 复制环境并设置 SQLite 组件标识，供子进程沿用选择。
     result = dict(environment)
     component = detect_sqlite_component()
     result[SQLITE_COMPONENT_ENV] = component or "system"

@@ -24,6 +24,7 @@ logger = get_logger(__name__)
 
 
 def _raise_crypto_error(message: str, **kwargs) -> None:
+    # 记录密钥处理错误并抛出统一密钥异常。
     logger.bind(error_key=message, **kwargs).error(message)
     raise ApiKeyException(message=message, **kwargs)
 

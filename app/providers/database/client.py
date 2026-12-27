@@ -1,3 +1,8 @@
+"""
+配置异步数据库引擎和会话工厂，封装取消时的数据库操作收尾。
+提供 SQLite 外层事务支持与请求会话依赖，建表及业务数据访问由其他对应模块负责。
+"""
+
 import asyncio
 import os
 import sys
@@ -20,6 +25,7 @@ load_dotenv()
 
 
 async def _await_cancellation_safe[ResultT](awaitable: Awaitable[ResultT]) -> ResultT:
+    # 调用方取消时等待底层操作结束，再向上层传回取消。
     operation = asyncio.ensure_future(awaitable)
     try:
         return await asyncio.shield(operation)
@@ -36,18 +42,23 @@ async def _await_cancellation_safe[ResultT](awaitable: Awaitable[ResultT]) -> Re
 
 class CancellationSafeAsyncSession(AsyncSession):
     async def execute(self, statement: Any, params: Any = None, **kwargs: Any) -> Result[Any]:
+        # 执行 SQL，并在取消时等待底层操作完成，返回查询结果。
         return await _await_cancellation_safe(super().execute(statement, params, **kwargs))
 
     async def scalar(self, statement: Any, params: Any = None, **kwargs: Any) -> Any:
+        # 执行标量查询，并等待取消时的底层收尾。
         return await _await_cancellation_safe(super().scalar(statement, params, **kwargs))
 
     async def commit(self) -> None:
+        # 提交当前事务，并等待取消时的提交收尾。
         await _await_cancellation_safe(super().commit())
 
     async def rollback(self) -> None:
+        # 回滚事务，并等待取消时的回滚收尾。
         await _await_cancellation_safe(super().rollback())
 
     async def close(self) -> None:
+        # 关闭会话，并等待取消时的资源释放。
         await _await_cancellation_safe(super().close())
 
 
@@ -77,6 +88,7 @@ AsyncSessionLocal = async_sessionmaker(bind=engine, class_=CancellationSafeAsync
 
 
 async def ensure_sqlite_outer_transaction(db: AsyncSession, *, immediate: bool = False) -> None:
+    # 仅在 SQLite 尚未进入底层事务时显式开启外层事务，按需使用立即写事务。
     connection = await db.connection()
     if connection.dialect.name != "sqlite":
         return
@@ -91,5 +103,6 @@ async def ensure_sqlite_outer_transaction(db: AsyncSession, *, immediate: bool =
 
 
 async def get_db():
+    # 为请求提供异步会话，并在依赖结束时关闭。
     async with AsyncSessionLocal() as session:
         yield session

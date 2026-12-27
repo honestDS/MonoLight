@@ -1,3 +1,7 @@
+"""统一处理重排请求、协议选择、候选文档长度控制、用量记录和结果模型转换。
+具体远程协议由转换器处理。
+"""
+
 from functools import partial
 
 from app.core.constants import ERR_LLM_UNSUPPORTED_PROTOCOL
@@ -22,6 +26,7 @@ class RerankClient:
 
     @classmethod
     def get_transformer(cls, protocol: str) -> CohereRerankTransformer:
+        # 按协议选择重排转换器，未知协议报错
         transformer = cls._transformers.get(protocol.lower())
         if not transformer:
             raise LLMException(ERR_LLM_UNSUPPORTED_PROTOCOL, protocol=protocol)
@@ -41,6 +46,7 @@ class RerankClient:
         protocol: str,
         usage_source: ProviderUsageSource | None,
     ) -> None:
+        # 记录响应模型及重排检索用量，缺省来源以请求信息补齐
         await record_provider_usage(
             usage_type=ProviderUsageType.RERANK,
             source=usage_source if usage_source is not None else ProviderUsageSource(model_id=model_id, protocol=protocol),
@@ -63,6 +69,7 @@ class RerankClient:
         custom_headers: dict[str, str] | None = None,
         usage_source: ProviderUsageSource | None = None,
     ) -> list[RerankResult]:
+        # 按协议重排候选文档，记录请求用量并返回统一相关度结果。
         # 空文档短路，避免无意义的远程调用
         if not documents:
             return []

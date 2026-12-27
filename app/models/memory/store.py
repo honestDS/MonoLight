@@ -1,3 +1,8 @@
+"""
+定义用户长期记忆仓库及容量、索引和迁移状态，保存当前与目标嵌入配置、旧集合清理和自动整理设置。
+容量维护、配置切换与作业协调由记忆领域服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 

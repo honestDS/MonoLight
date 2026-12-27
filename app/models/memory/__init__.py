@@ -1,3 +1,8 @@
+"""
+统一导出长期记忆仓库、记忆记录、修订历史、嵌入迁移及变更作业模型和相关状态类型。
+具体模型保留在各子模块中，为调用方提供稳定的公开导入入口。
+"""
+
 from .embedding import (
     LongTermMemoryEmbeddingDelta,
     LongTermMemoryEmbeddingDeltaAction,

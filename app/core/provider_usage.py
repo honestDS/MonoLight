@@ -1,3 +1,8 @@
+"""
+统一采集模型、嵌入、图像和重排请求的用量与实际渠道来源快照，委托数据访问层写入并触发过期请求明细清理。
+真实用量来自上游响应，不由本地估算替代。
+"""
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +30,7 @@ class ProviderUsageSource:
 
     @classmethod
     def from_channel(cls, channel: Any, *, model_id: str, protocol: str) -> "ProviderUsageSource":
+        # 复制渠道身份、模型和协议，构造用量来源快照。
         return cls(
             channel_id=channel.id,
             channel_key=channel.usage_key,
@@ -35,18 +41,21 @@ class ProviderUsageSource:
 
 
 def _non_negative_int(value: object) -> int | None:
+    # 提取非布尔的非负整数用量。
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
 
 
 def _response_image_count(response: InternalResponse) -> int | None:
+    # 从内部响应的生成图像列表提取数量，没有图像时返回 None。
     if not response.message.generated_images:
         return None
     return len(response.message.generated_images)
 
 
 def _response_token_usage(response: InternalResponse) -> tuple[int | None, int | None, int | None]:
+    # 提取有效输入、缓存、输出 Token，在输入量已知时限制缓存量。
     usage = response.usage if isinstance(response.usage, Mapping) else {}
     input_tokens = _non_negative_int(usage.get("prompt_tokens"))
     cached_tokens = _non_negative_int(usage.get("cached_tokens"))
@@ -65,6 +74,7 @@ async def record_provider_response_usage(
     uid: str | None = None,
     session_id: str | None = None,
 ) -> None:
+    # 从内部响应提取用量并记录实际模型及来源。
     input_tokens, cached_tokens, output_tokens = _response_token_usage(response)
     await record_provider_usage(
         usage_type=usage_type,
@@ -92,6 +102,7 @@ async def record_provider_usage(
     image_count: int | None = None,
     rerank_search_units: int | None = None,
 ) -> None:
+    # 写入独立请求用量并提交，新增记录后触发明细清理，记录异常仅记日志。
     try:
         async with AsyncSessionLocal() as db:
             detail = ProviderUsageDetail(
@@ -121,6 +132,7 @@ async def record_provider_usage(
 
 
 async def cleanup_provider_usage_details(db: AsyncSession) -> None:
+    # 按到期策略清理请求明细并提交，失败时回滚并记录日志。
     try:
         await provider_usage_crud.cleanup_if_due(db, now=datetime.now(UTC).replace(tzinfo=None))
         await db.commit()
@@ -133,6 +145,7 @@ async def cleanup_provider_usage_details(db: AsyncSession) -> None:
 
 
 def build_reply_usage_snapshot(channel: Any, response: InternalResponse) -> dict[str, Any]:
+    # 构造回复所需渠道身份、实际模型、观测标记和 Token、图像用量快照。
     input_tokens, cached_tokens, output_tokens = _response_token_usage(response)
     return {
         "_provider_channel_key": channel.usage_key,

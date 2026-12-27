@@ -1,3 +1,8 @@
+"""提供模型列表、JSON 请求和 SSE 事件流共用的 HTTP 传输能力。
+
+统一处理请求准备、代理、超时和异常转换，事件业务含义由协议回调处理。
+"""
+
 import asyncio
 import codecs
 import json
@@ -20,10 +25,12 @@ from app.core.utils.llm_request_policy import prepare_llm_json_request
 
 
 def _is_timeout_exception(exc: Exception) -> bool:
+    # 识别公共网络及异步超时异常。
     return isinstance(exc, (asyncio.TimeoutError, TimeoutError, socket.timeout, aiohttp.ServerTimeoutError))
 
 
 async def _wait_for_stream_operation(awaitable, *, deadline: float, timeout: float):
+    # 依据统一截止时间等待流操作并将超时转换为模型流超时异常。
     try:
         return await asyncio.wait_for(
             awaitable,
@@ -41,6 +48,7 @@ async def list_models(
     http_proxy: str | None = None,
     raise_error: Callable[..., None],
 ) -> list[dict[str, Any]]:
+    # 请求模型列表并校验 data 列表，提取有标识的模型条目。
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -93,6 +101,7 @@ async def post_json(
     http_proxy: str | None,
     raise_error: Callable[..., None],
 ) -> dict[str, Any]:
+    # 经公共请求准备发送 JSON 请求，校验对象响应并转换网络或接口异常。
     try:
         serialized_payload = await prepare_llm_json_request(payload)
         proxy_kwargs = build_aiohttp_proxy_kwargs(http_proxy)
@@ -131,6 +140,7 @@ async def stream_sse_json(
     raise_error: Callable[..., None],
     is_terminal: Callable[[Any], bool] | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
+    # 分帧解码 SSE，调用协议回调，按有效输出续期超时并逐项返回结果。
     loop = asyncio.get_running_loop()
     try:
         serialized_payload = await prepare_llm_json_request(payload)
@@ -162,6 +172,7 @@ async def stream_sse_json(
                 chunk_iter = response.content.iter_any().__aiter__()
 
                 def consume_line(raw_line: str) -> list[str] | None:
+                    # 归并 SSE 数据行并在空行返回完整事件帧。
                     nonlocal data_lines
                     line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
                     if not line:
@@ -181,6 +192,7 @@ async def stream_sse_json(
                     return None
 
                 def normalize_frame(frame: list[str]) -> tuple[bool, dict[str, Any] | None]:
+                    # 解析并规范化事件，识别结束标记并在有效输出时更新截止时间。
                     nonlocal deadline
                     raw_event = "\n".join(frame)
                     if raw_event.strip() == "[DONE]":

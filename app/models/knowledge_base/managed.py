@@ -1,3 +1,8 @@
+"""
+定义托管知识主记录、来源与操作者类型及修订历史，保存正文、版本、索引关联和变更快照。
+知识维护、版本发布与召回判断由知识领域服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

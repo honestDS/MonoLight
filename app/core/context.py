@@ -1,3 +1,8 @@
+"""
+本模块负责读取会话历史、对齐工具调用与回执，并准备模型请求前的消息内容。
+历史压缩由总结模块负责；本模块复用公共容量规则校验配置关系。
+"""
+
 import json
 
 from dotenv import load_dotenv
@@ -30,6 +35,7 @@ CONTEXT_HISTORY_PAGE_SIZE = 200
 
 
 def _is_background_tool_result_message(msg: InternalMessage) -> bool:
+    # 识别正文为后台工具结果 JSON 的消息。
     if not isinstance(msg.content, str):
         return False
     try:
@@ -51,6 +57,7 @@ class ContextManager:
         after_id: int | None,
         page_size: int = CONTEXT_HISTORY_PAGE_SIZE,
     ) -> list[Message]:
+        # 按编号反向分批加载边界内历史，并补齐边界后晚到的取消工具回执。
         raw_history: list[Message] = []
         page_before_id = before_id
 
@@ -144,6 +151,7 @@ class ContextManager:
         max_tokens: int,
         safety_margin_tokens: int = CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
     ) -> None:
+        # 复用公共规则检查上下文窗口、输出上限和安全余量的配置关系。
         ensure_configured_request_capacity_available(
             context_window_k=context_window_k,
             max_tokens=max_tokens,
@@ -198,6 +206,7 @@ class ContextManager:
         emit_logs: bool = True,
         known_tool_call_ids: set[str] | None = None,
     ) -> list[InternalMessage]:
+        # 整理助手工具调用与回执顺序，移除孤立回执并为缺失结果补中断提示。
         audited_msgs = []
         consumed_msg_ids = set()
         effective_known_tool_call_ids = set(known_tool_call_ids or ())
