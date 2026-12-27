@@ -1,3 +1,4 @@
+import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -25,6 +26,17 @@ from app.models.user import User
 from app.providers.database.client import ensure_sqlite_outer_transaction
 
 logger = get_logger(__name__)
+_SQLITE_PRIMARY_ERROR_CODE_MASK = 0xFF
+
+
+def is_search_cache_busy_error(error: SQLAlchemyError) -> bool:
+    """判断 SQLAlchemy 错误是否为 SQLite BUSY 或其扩展冲突错误。"""
+    error_code = getattr(getattr(error, "orig", None), "sqlite_errorcode", None)
+    if not isinstance(error_code, int):
+        return False
+    # SQLite 扩展错误码的低 8 位保存主错误码。
+    primary_error_code = error_code & _SQLITE_PRIMARY_ERROR_CODE_MASK
+    return primary_error_code == sqlite3.SQLITE_BUSY
 
 
 async def run_search_cache_operation[ResultT](
@@ -33,7 +45,9 @@ async def run_search_cache_operation[ResultT](
     *,
     fallback: ResultT,
     strict: bool = False,
+    retry_on_busy: bool = False,
 ) -> ResultT:
+    """在保存点内执行搜索缓存操作，并按错误策略抛出错误或返回回退值。"""
     await db.flush()
     await ensure_sqlite_outer_transaction(db)
     savepoint = await db.begin_nested()
@@ -43,7 +57,7 @@ async def run_search_cache_operation[ResultT](
         await savepoint.commit()
     except SQLAlchemyError as exc:
         await savepoint.rollback()
-        if strict:
+        if strict or (retry_on_busy and is_search_cache_busy_error(exc)):
             raise
         logger.bind(exception_type=type(exc).__name__).warning("Search token cache database operation failed")
         return fallback

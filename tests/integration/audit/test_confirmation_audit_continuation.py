@@ -1,3 +1,4 @@
+import asyncio
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -54,12 +55,41 @@ from app.models.session_reply_work_item import (
     SessionReplyWorkStatus,
     SessionReplyWorkType,
 )
+from app.models.user import User
+from app.providers.database import ensure_sqlite_outer_transaction
 from app.providers.llm.client import LLMClient
 from tests.integration.audit.confirmation_workflow_support import _confirmation_workflow_session_factory as _confirmation_workflow_session_factory
 from tests.integration.audit.confirmation_workflow_support import (
     _profile_config,
     _seed_pending_confirmation,
 )
+
+
+@pytest.mark.asyncio
+async def test_confirmation_database_commits_while_another_session_holds_read_snapshot(
+    confirmation_workflow_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # 验证确认流程的读快照保持期间，独立写事务仍可提交。
+    async with confirmation_workflow_session_factory() as reader:
+        await ensure_sqlite_outer_transaction(reader)
+        reader_result = await reader.execute(select(User.username).where(User.uid == "owner"))
+        assert reader_result.scalar_one() == "owner"
+
+        async with confirmation_workflow_session_factory() as writer:
+            writer_result = await writer.execute(select(User).where(User.uid == "owner"))
+            user = writer_result.scalar_one()
+            user.username = "owner-updated"
+            await asyncio.wait_for(writer.commit(), timeout=10)
+
+        reader_result = await reader.execute(select(User.username).where(User.uid == "owner"))
+        assert reader_result.scalar_one() == "owner"
+        await reader.rollback()
+        reader_result = await reader.execute(select(User.username).where(User.uid == "owner"))
+        assert reader_result.scalar_one() == "owner-updated"
+
+    async with confirmation_workflow_session_factory() as verify:
+        verify_result = await verify.execute(select(User.username).where(User.uid == "owner"))
+        assert verify_result.scalar_one() == "owner-updated"
 
 
 @pytest.mark.asyncio

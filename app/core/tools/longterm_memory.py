@@ -21,7 +21,10 @@ from app.core.constants import (
     MEMORY_CONTENT_MAX_CHARS,
     MEMORY_KEY_MAX_CHARS,
     SESSION_REPLY_WORK_CLAIM_INFO_KEY,
+    SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_ATTEMPTS,
+    SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS,
 )
+from app.core.crud.retrieval import is_search_cache_busy_error
 from app.core.exceptions import BaseBusinessException
 from app.core.i18n import t
 from app.core.knowledge.errors import ManagedKnowledgeContentTooLongError
@@ -528,24 +531,37 @@ class LongTermMemoryExecutor(BaseExecutor):
         return work_id
 
     async def _recall(self, arguments: dict[str, Any], memory_config: Any) -> str:
+        """并行召回记忆、聊天历史和知识，并隔离聊天缓存事务。"""
         effective_top_k = arguments.get("top_k", memory_config.top_k)
         effective_candidate_k = max(memory_config.candidate_k, effective_top_k)
         chat_config = memory_config.chat_history
 
         async def _with_recall_db(callback: Any, *, cache_only: bool = False) -> Any:
+            """为召回创建独立会话，并在聊天缓存遇到 BUSY 时重建事务。"""
             if not isinstance(self.db, AsyncSession):
                 return await callback(self.db)
 
-            async with AsyncSessionLocal() as recall_db:
-                result = await callback(recall_db)
-                if not cache_only:
-                    return result
+            if not cache_only:
+                async with AsyncSessionLocal() as recall_db:
+                    return await callback(recall_db)
+
+            for retry_count in range(SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_ATTEMPTS + 1):
+                retry_on_busy = retry_count < SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_ATTEMPTS
                 try:
-                    await recall_db.commit()
-                except SQLAlchemyError:
-                    await recall_db.rollback()
-                    logger.warning("Chat history recall cache commit failed; returning calculated results")
-                return result
+                    async with AsyncSessionLocal() as recall_db:
+                        result = await callback(recall_db, retry_on_busy=retry_on_busy)
+                        try:
+                            await recall_db.commit()
+                        except SQLAlchemyError as exc:
+                            await recall_db.rollback()
+                            if retry_on_busy and is_search_cache_busy_error(exc):
+                                raise
+                            logger.warning("Chat history recall cache commit failed; returning calculated results")
+                        return result
+                except SQLAlchemyError as exc:
+                    if not retry_on_busy or not is_search_cache_busy_error(exc):
+                        raise
+                await asyncio.sleep(SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS)
 
         async def recall_memory() -> Any:
             try:
@@ -569,7 +585,8 @@ class LongTermMemoryExecutor(BaseExecutor):
         async def recall_chat_history() -> Any:
             try:
 
-                async def run(recall_db: Any) -> Any:
+                async def run(recall_db: Any, *, retry_on_busy: bool = False) -> Any:
+                    """执行聊天历史召回并传递缓存冲突策略。"""
                     return await _get_chat_history_recall_service().recall(
                         db=recall_db,
                         uid=self.uid,
@@ -578,6 +595,7 @@ class LongTermMemoryExecutor(BaseExecutor):
                         candidate_k=chat_config.candidate_k,
                         before_message_id=self._runtime_source_message_id(),
                         work_id=self._runtime_work_id(),
+                        retry_on_busy=retry_on_busy,
                     )
 
                 result = await _with_recall_db(run, cache_only=True)
