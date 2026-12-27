@@ -1,3 +1,7 @@
+"""按用户输入边界保存与复用召回调用及工具回执，校验消息归属。
+维护对话消息与通知事件，实际召回交由公共工具入口执行。
+"""
+
 import json
 from datetime import datetime
 from hashlib import sha256
@@ -35,6 +39,7 @@ from .types import (
 
 
 def build_dedupe_key(prefix: str, context: MemoryRecallContext) -> str:
+    # 按用户会话、配置与用户输入边界生成稳定去重键
     payload = "\x1f".join(
         (
             context.uid,
@@ -48,6 +53,7 @@ def build_dedupe_key(prefix: str, context: MemoryRecallContext) -> str:
 
 
 def _enum_value(value: Any) -> Any:
+    # 取枚举对象的值
     return getattr(value, "value", value)
 
 
@@ -57,6 +63,7 @@ def _row_matches(
     role: MessageRole,
     message_type: MessageType,
 ) -> bool:
+    # 核对消息归属、角色、消息类型与编号
     profile_id = get_profile_id(context)
     return bool(
         row is not None
@@ -72,6 +79,7 @@ def _row_matches(
 
 
 def _row_to_internal(row: Any) -> InternalMessage | None:
+    # 还原保存的内部消息并补充编号与时间
     content = getattr(row, "content", None)
     if not isinstance(content, str):
         return None
@@ -91,12 +99,14 @@ def _row_to_internal(row: Any) -> InternalMessage | None:
 
 
 def _has_content(value: Any) -> bool:
+    # 识别文本或对象内容的存在状态
     if isinstance(value, str):
         return bool(value.strip())
     return bool(value)
 
 
 def is_valid_recall_call(message: InternalMessage | None) -> bool:
+    # 校验助手消息符合单次记忆召回约定
     if message is None or message.role != MessageRole.ASSISTANT:
         return False
     if _has_content(message.content_without_tool_call_placeholder()) or _has_content(message.refusal):
@@ -112,10 +122,12 @@ def _tool_result_matches(
     message: InternalMessage | None,
     tool_call: InternalToolCall,
 ) -> bool:
+    # 核对工具回执角色、调用标识与文本结果
     return bool(message is not None and message.role == MessageRole.TOOL and message.tool_call_id == tool_call.id and isinstance(message.content, str))
 
 
 def append_once(messages: list[InternalMessage], message: InternalMessage) -> None:
+    # 按消息编号去重追加独立副本
     if isinstance(message.id, int) and any(item.id == message.id for item in messages):
         return
     messages.append(message.model_copy(deep=True))
@@ -124,6 +136,7 @@ def append_once(messages: list[InternalMessage], message: InternalMessage) -> No
 async def load_dedupe_messages(
     context: MemoryRecallContext,
 ) -> tuple[InternalMessage | None, InternalMessage | None, str, str]:
+    # 按去重键加载消息并校验成对助手调用与工具回执，返回消息和键
     assistant_key = build_dedupe_key("assistant", context)
     tool_key = build_dedupe_key("tool", context)
     assistant_row = await message_crud.get_by_dedupe_key(context.db, assistant_key)
@@ -160,6 +173,7 @@ async def _emit_recall_event(
     response_id: str,
     tool_result: InternalMessage | None = None,
 ) -> None:
+    # 依据工具显示开关发出轮次、开始与结束事件
     callback = context.stream_event_callback
     if callback is None or not context.show_tool_calls:
         return
@@ -201,6 +215,7 @@ async def save_and_execute_recall(
     response_id: str,
     assistant_already_saved: bool = False,
 ) -> None:
+    # 保存或复用助手调用，追加历史并提交，通过独立数据库工具入口执行召回、保存回执并通知
     tool_call = assistant_message.tool_calls[0]
     if not assistant_already_saved:
         await save_assistant_message(

@@ -1,3 +1,9 @@
+"""完整回复调度职责。
+
+负责将完整回复请求的消息、身份、历史范围、恢复检查点及事件回调交给公共交互流程，
+返回完整执行结果。
+"""
+
 import asyncio
 from collections.abc import Awaitable, Callable, MutableSet
 from typing import Any
@@ -52,6 +58,7 @@ class NonStreamDispatcherMixin:
         call_context: str | None = None,
         cache_key: str | None = None,
     ):
+        # 将完整回复请求及恢复、阶段通知和输入追加回调交给公共交互流程，返回执行结果。
         return await dispatch_interactive(
             db=db,
             message=message,

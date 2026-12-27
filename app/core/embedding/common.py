@@ -43,14 +43,17 @@ class EmbeddingRuntimeConfig:
     channel_usage_key: str | None = None
 
     def __post_init__(self) -> None:
+        # 复制并固定运行配置的自定义请求头。
         object.__setattr__(self, "custom_headers", MappingProxyType(dict(self.custom_headers)))
 
     @property
     def embedding_dimensions(self) -> int | None:
+        # 提供配置声明的嵌入维度。
         return self.declared_dimensions
 
 
 def build_embedding_signature(channel_id: int, model_id: str, dimensions: int) -> str:
+    # 由渠道、模型与维度生成嵌入配置比对标识。
     canonical = json.dumps(
         {
             "channel_id": channel_id,

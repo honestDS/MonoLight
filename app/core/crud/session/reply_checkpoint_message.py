@@ -1,3 +1,8 @@
+"""
+回复检查点消息正文按所属用户会话复用，维护分组引用，并在引用释放后清理正文。
+工作行写入权限和事务提交由调用方管理。
+"""
+
 from copy import deepcopy
 from typing import Any
 
@@ -30,6 +35,7 @@ class CRUDSessionReplyCheckpointMessage:
         kind: str,
         groups: list[list[dict[str, Any]]],
     ) -> list[list[int]]:
+        # 按所属用户会话复用内容相同的检查点消息，更新工作分组引用并返回各组编号。
         # 调用方须在同一事务内持有工作行写权限；本层只写入当前事务，不提交。
         work_result = await db.execute(select(SessionReplyWorkItem.uid, SessionReplyWorkItem.session_id).where(SessionReplyWorkItem.id == work_id))
         work_scope = work_result.one_or_none()
@@ -169,6 +175,7 @@ class CRUDSessionReplyCheckpointMessage:
         work_id: int,
         message_ids: list[int],
     ) -> list[dict[str, Any]]:
+        # 校验消息编号与工作归属后按输入顺序恢复独立副本。
         if not message_ids:
             return []
 
@@ -214,6 +221,7 @@ class CRUDSessionReplyCheckpointMessage:
         return loaded_messages
 
     async def delete_references(self, db: AsyncSession, work_id: int, kind: str) -> None:
+        # 按工作与分组类型删除引用，由调用方提交事务。
         await db.execute(
             delete(SessionReplyCheckpointMessageReference).where(
                 SessionReplyCheckpointMessageReference.work_id == work_id,
@@ -222,6 +230,7 @@ class CRUDSessionReplyCheckpointMessage:
         )
 
     async def cleanup_unreferenced(self, db: AsyncSession, *, limit: int) -> int:
+        # 按数量上限占用并清理已释放全部引用的检查点正文，返回数量交调用方提交。
         if limit <= 0:
             return 0
 

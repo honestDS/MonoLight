@@ -1,3 +1,7 @@
+"""交互工具调度模块负责整轮协议预检与并发范围管理，协调公共确认准备、审计执行关联保存、工具执行回执和检查点维护。
+单工具执行交由既有公共入口承接，并将流程结果转换为确认回复、外部等待结果或继续生成标记。
+"""
+
 import asyncio
 import json
 import socket
@@ -65,6 +69,7 @@ __all__ = [
 
 class AuditExecutionStatePersistenceError(ServerException):
     def __init__(self, cause: str) -> None:
+        # 封装审计执行状态保存过程的业务提示与原因。
         super().__init__(message=ERR_AUDIT_EXECUTION_CLAIM_FAILED, cause=cause)
 
 
@@ -74,6 +79,7 @@ async def _persist_and_emit_session_todo_update(
     ai_msg: InternalMessage,
     tool_results: list[InternalMessage],
 ) -> None:
+    # 根据工具结果保存待办快照并发送计划更新事件。
     snapshot = await persist_session_todo_snapshot_on_tool_results(
         state.db,
         uid=state.uid,
@@ -101,6 +107,7 @@ async def _emit_precheck_tool_end_events(
     tool_results: list[InternalMessage],
     response_id: str,
 ) -> None:
+    # 按展示配置发送整轮预检阶段的工具结束回执。
     if state.stream_event_callback is None or not state.show_tool_calls:
         return
     for stored_tool_result in tool_results:
@@ -123,6 +130,8 @@ async def handle_interactive_tool_round(
     saved_msg,
     response_id: str,
 ) -> dict[str, Any] | None:
+    # 校验当前占用及整轮协议，协调确认与新输入，完成审计关联保存、额度内工具执行、回执保存和检查点管理。
+    # 根据流程返回确认回复、外部等待结果或继续生成标记。
     await ensure_session_reply_work_claim(state.db, commit=True)
     if state.stream_event_callback is not None and state.show_tool_calls:
         for tool_call_index, tool_call in enumerate(ai_msg.tool_calls):

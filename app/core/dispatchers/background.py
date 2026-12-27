@@ -1,3 +1,8 @@
+"""
+负责基于历史或提交快照生成后台主动回复，协调工作流工具范围、公共确认与审计执行关联、
+结果消息、文件和最终回复，模型调用及单工具执行由公共能力承接。
+"""
+
 import asyncio
 import json
 import os
@@ -84,6 +89,7 @@ logger = get_logger(__name__)
 
 
 def _materialize_reply_request_messages(messages: list[InternalMessage], *, tools_available: bool) -> list[InternalMessage]:
+    # 合并当前用户指导、后台工具指导与最终回复指导，并转换为模型请求消息。
     guidance_prompts: list[str] = []
     for message in reversed(messages):
         if message.role != MessageRole.USER:
@@ -118,6 +124,7 @@ class BackgroundDispatcherMixin:
         uid: str,
         session_id: str,
     ) -> list[InternalMessage]:
+        # 构建符合最终回复要求的纠正请求，并按上下文容量准备消息。
         request_messages = _materialize_reply_request_messages(messages, tools_available=False)
         return ContextManager.prepare_messages_for_model_request(
             messages=request_messages,
@@ -161,6 +168,7 @@ class BackgroundDispatcherMixin:
         cleaned_guidance_prompt = guidance_prompt.strip() if isinstance(guidance_prompt, str) else ""
 
         async def _save_response_error(response: InternalResponse) -> None:
+            # 按保存开关记录模型响应及结束信息。
             if not persist_response:
                 return
             await save_unfinished_response(
@@ -187,6 +195,7 @@ class BackgroundDispatcherMixin:
             tools = profile_tools or None
 
         async def recover_context_length(chat_params, chat_channel_obj, model_entry, *, active_tools, target_messages=None):
+            # 按固定用户边界生成压缩摘要，更新指定上下文并返回生效标记。
             nonlocal messages
             if not (initial_trigger_mode == ContextSummaryTriggerMode.USER_MESSAGE and isinstance(initial_fixed_upper_message_id, int) and not isinstance(initial_fixed_upper_message_id, bool) and initial_fixed_upper_message_id > 0):
                 return False
@@ -221,6 +230,7 @@ class BackgroundDispatcherMixin:
             context_messages: list[InternalMessage],
             correction_call_context: str,
         ) -> InternalMessage:
+            # 基于工具反馈补充最终回复指导，并按次数要求重新生成最终回复。
             if not ai_msg.tool_calls:
                 return ai_msg
             correction_context_messages = [*context_messages]
@@ -285,6 +295,7 @@ class BackgroundDispatcherMixin:
             raise LLMModelCapabilityException(message=ERR_LLM_FINAL_REPLY_TOOL_CORRECTION_FAILED)
 
         async def build_initial_request(chat_params, chat_channel_obj, model_entry):
+            # 使用历史或提交快照组装系统信息、额外输入、平台约束、摘要和指导，按预算准备请求。
             nonlocal messages
             if submission_context is None:
                 messages = await prepare_messages(
@@ -394,6 +405,7 @@ class BackgroundDispatcherMixin:
                 correction_context_messages = [*messages, *correction_messages]
 
                 async def build_correction_request(retry_chat_params, _chat_channel_obj, _model_entry):
+                    # 以工具范围指导和虚拟反馈准备纠正请求。
                     return ContextManager.prepare_messages_for_model_request(
                         messages=_materialize_reply_request_messages(correction_context_messages, tools_available=bool(tools)),
                         context_window_k=retry_chat_params["context_window_k"],
@@ -437,6 +449,7 @@ class BackgroundDispatcherMixin:
                     text_only_context_messages = [*correction_context_messages, *text_only_messages]
 
                     async def build_text_only_request(retry_chat_params, _chat_channel_obj, _model_entry):
+                        # 以最终回复指导与预算准备完整回复请求。
                         return ContextManager.prepare_messages_for_model_request(
                             messages=_materialize_reply_request_messages(text_only_context_messages, tools_available=False),
                             context_window_k=retry_chat_params["context_window_k"],
@@ -766,6 +779,7 @@ class BackgroundDispatcherMixin:
             return confirmation_message, turn_messages, []
 
         async def build_final_request(final_chat_params, chat_channel_obj, model_entry):
+            # 结合当前历史和工具结果，按需应用摘要并准备最终回复请求。
             nonlocal messages
             if submission_context is None and initial_trigger_mode == ContextSummaryTriggerMode.USER_MESSAGE and isinstance(initial_fixed_upper_message_id, int) and not isinstance(initial_fixed_upper_message_id, bool) and initial_fixed_upper_message_id > 0:
                 messages = await apply_context_summary_checkpoint(
@@ -849,6 +863,7 @@ class BackgroundDispatcherMixin:
 
     @classmethod
     async def dispatch_proactive_reply(cls, task_id: int) -> dict[str, Any]:
+        # 按后台任务归属加载配置生成主动回复，返回用户会话、正文、文件与本次历史。
         async with AsyncSessionLocal() as db:
             task = await background_task_crud.get(db, task_id)
             if not task:

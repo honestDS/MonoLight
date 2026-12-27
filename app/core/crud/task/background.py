@@ -1,3 +1,9 @@
+"""
+后台工具任务数据访问职责：负责后台工具任务创建、查询与领取，任务与回复租约管理，
+终端观察订阅与结果关联，以及执行结果和审计协同状态的数据访问。
+任务执行和结果交付由业务层承接。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -35,6 +41,7 @@ def _notify_background_task(
     session_id: str | None = None,
     profile_id: int | None = None,
 ) -> None:
+    # 登记后台任务通知，事务提交后发送。
     notify_after_commit(
         db,
         NotificationTopic.BACKGROUND_TASK,
@@ -49,12 +56,14 @@ def _notify_background_task(
 class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, BackgroundTaskCreate]):
     @staticmethod
     def _has_origin_work(task: BackgroundTask) -> bool:
+        # 识别任务中的有效来源工作 ID。
         extra = task.extra if isinstance(task.extra, dict) else {}
         origin_work_id = extra.get("origin_work_id")
         return isinstance(origin_work_id, int) and not isinstance(origin_work_id, bool) and origin_work_id > 0
 
     @staticmethod
     def _not_unknown_audit_condition():
+        # 构造任务领取时的审计执行状态筛选条件。
         unknown_audit = select(AuditRecord.id).where(
             AuditRecord.id == BackgroundTask.audit_record_id,
             AuditRecord.status == AuditRecordStatus.EXECUTION_UNKNOWN,
@@ -77,6 +86,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         audit_execution_record_id: int | None = None,
         commit: bool = True,
     ) -> BackgroundTask:
+        # 创建后台工具任务及审计关联，按审计执行记录复用已有任务并按参数提交。
         task = BackgroundTask(
             uid=uid,
             session_id=session_id,
@@ -114,6 +124,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return task
 
     async def get_by_audit_execution_record_id(self, db: AsyncSession, audit_execution_record_id: int) -> BackgroundTask | None:
+        # 按审计执行记录查询关联后台任务。
         result = await db.execute(select(BackgroundTask).where(BackgroundTask.audit_execution_record_id == audit_execution_record_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -127,6 +138,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         automatic_only: bool = False,
         manual_only: bool = False,
     ) -> BackgroundTask | None:
+        # 按用户会话与终端标识读取活动观察任务，支持自动和手动方式筛选。
         if automatic_only and manual_only:
             return None
         active_statuses = [BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING]
@@ -171,6 +183,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         session_id: str,
         terminal_session_id: str,
     ) -> list[BackgroundTask]:
+        # 按用户会话和终端会话列出终端观察任务。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -191,6 +204,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         terminal_session_id: str,
         command_id: int,
     ) -> dict[str, Any] | None:
+        # 按终端会话与命令编号读取最近观察中保存的命令结果。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -221,6 +235,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         session_id: str,
         terminal_session_id: str,
     ) -> None:
+        # 按用户会话和终端会话结束终端观察任务及自动回复，登记通知。
         terminal_conditions = (
             BackgroundTask.uid == uid,
             BackgroundTask.session_id == session_id,
@@ -274,6 +289,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         profile_id: int,
         terminal_session_id: str,
     ) -> bool:
+        # 按用户会话配置锁定终端观察会话。
         result = await db.execute(
             update(TerminalSession)
             .where(
@@ -296,6 +312,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         profile_id: int,
         terminal_session_id: str,
     ) -> TerminalSession | None:
+        # 按用户会话配置查询终端观察会话。
         result = await db.execute(
             select(TerminalSession)
             .where(
@@ -317,6 +334,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         profile_id: int,
         tool_call_id: str,
     ) -> BackgroundTask | None:
+        # 按用户会话配置和调用编号查询终端观察任务。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -340,6 +358,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         profile_id: int,
         terminal_session_id: str,
     ) -> BackgroundTask | None:
+        # 按用户会话配置查询最新终端观察结束结果。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -368,6 +387,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         origin_work_id: int,
         origin_work_identity: str,
     ) -> list[BackgroundTask]:
+        # 按用户会话配置、来源工作 ID 与来源身份列出待回传终端观察结果。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -395,6 +415,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         profile_id: int,
         terminal_session_id: str,
     ) -> list[BackgroundTask]:
+        # 按用户会话配置和终端会话列出活动终端观察订阅。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -413,6 +434,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
 
     @staticmethod
     def _terminal_output_waiter_conditions(uid: str, session_id: str, profile_id: int):
+        # 构造输出等待观察的筛选条件。
         return [
             BackgroundTask.uid == uid,
             BackgroundTask.session_id == session_id,
@@ -438,6 +460,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         session_id: str,
         profile_id: int,
     ) -> list[BackgroundTask]:
+        # 按输出等待观察条件加锁并列出相关终端观察任务。
         result = await db.execute(select(BackgroundTask).where(*self._terminal_output_waiter_conditions(uid, session_id, profile_id)).order_by(BackgroundTask.id).with_for_update().execution_options(populate_existing=True))
         return list(result.scalars().all())
 
@@ -450,11 +473,13 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         session_id: str,
         profile_id: int,
     ) -> BackgroundTask | None:
+        # 按归属占用输出等待观察任务并执行写入锁定。
         # A write lock is needed on SQLite, where FOR UPDATE is ignored.
         result = await db.execute(update(BackgroundTask).where(*self._terminal_output_waiter_conditions(uid, session_id, profile_id), BackgroundTask.id == task_id).values(id=BackgroundTask.id).returning(BackgroundTask).execution_options(synchronize_session=False, populate_existing=True))
         return result.scalars().first()
 
     async def save_terminal_output_waiter_watch(self, db: AsyncSession, task: BackgroundTask) -> None:
+        # 保存输出等待观察任务并登记提交后通知。
         db.add(task)
         await db.flush()
         _notify_background_task(
@@ -472,6 +497,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         task_id: int,
         result: dict[str, Any],
     ) -> BackgroundTask | None:
+        # 保存订阅完成结果，释放任务占用并刷新返回记录。
         finished_at = await get_database_time(db)
         update_result = await db.execute(
             update(BackgroundTask)
@@ -502,16 +528,19 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return refreshed_result.scalars().first()
 
     async def list_by_audit_record(self, db: AsyncSession, audit_record_id: int) -> list[BackgroundTask]:
+        # 按审计记录列出关联后台任务。
         result = await db.execute(select(BackgroundTask).where(BackgroundTask.audit_record_id == audit_record_id).order_by(BackgroundTask.id).execution_options(populate_existing=True))
         return list(result.scalars().all())
 
     async def get_by_ids(self, db: AsyncSession, task_ids: set[int]) -> list[BackgroundTask]:
+        # 按任务编号集合查询后台任务。
         if not task_ids:
             return []
         result = await db.execute(select(BackgroundTask).where(BackgroundTask.id.in_(task_ids)).order_by(BackgroundTask.id))
         return list(result.scalars().all())
 
     async def list_pending(self, db: AsyncSession, *, profile_id: int | None = None, limit: int = 100, observer: bool | None = None) -> list[BackgroundTask]:
+        # 按配置和观察类型列出待执行后台任务。
         stmt = select(BackgroundTask).where(BackgroundTask.status == BackgroundTaskStatus.PENDING, self._not_unknown_audit_condition()).order_by(BackgroundTask.created_at.asc()).limit(limit)
         if profile_id is not None:
             stmt = stmt.where(BackgroundTask.profile_id == profile_id)
@@ -528,6 +557,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return list(result.scalars().all())
 
     async def list_user_tasks(self, db: AsyncSession, *, uid: str, is_admin: bool = False, session_id: str | None = None, skip: int = 0, limit: int = 100) -> list[BackgroundTask]:
+        # 按归属和会话范围列出用户任务，支持管理员视角。
         stmt = select(BackgroundTask).order_by(BackgroundTask.created_at.desc()).offset(skip).limit(limit)
         if not is_admin:
             stmt = stmt.where(BackgroundTask.uid == uid)
@@ -543,6 +573,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         uid: str,
         session_id: str,
     ) -> bool:
+        # 按用户会话查询任务与回复活动。
         result = await db.execute(
             select(BackgroundTask.id)
             .where(
@@ -567,6 +598,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         limit: int = 100,
         profile_ids: set[int] | None = None,
     ) -> list[BackgroundTask]:
+        # 按配置列出已结束待回传任务。
         if profile_ids is not None and not profile_ids:
             return []
         stmt = (
@@ -591,6 +623,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return list(result.scalars().all())
 
     async def try_claim_reply(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> BackgroundTask | None:
+        # 按执行者领取回复租约并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
@@ -614,6 +647,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return await self.get(db, task_id)
 
     async def renew_reply_lease(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> bool:
+        # 按执行者续期回复租约并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
@@ -631,6 +665,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return result.rowcount == 1
 
     async def release_reply_claim(self, db: AsyncSession, *, task_id: int, worker_id: str) -> bool:
+        # 按执行者释放回复租约，恢复待回传状态并提交。
         result = await db.execute(
             update(BackgroundTask)
             .where(
@@ -659,6 +694,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         status: BackgroundTaskReplyStatus,
         error: str | None = None,
     ) -> bool:
+        # 按执行者和数据库租约时间完成回复状态并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         values: dict[str, Any] = {
@@ -683,6 +719,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return result.rowcount == 1
 
     async def recover_expired_replies(self, db: AsyncSession) -> int:
+        # 将租约到期回复恢复待处理状态并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
@@ -799,6 +836,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         uid: str,
         commit: bool = True,
     ) -> list[int]:
+        # 按用户会话范围结束任务与自动回复，同步审计并按参数提交返回审计编号。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -875,6 +913,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         work_ids: list[int],
         commit: bool = True,
     ) -> list[int]:
+        # 按来源工作范围结束任务与自动回复，同步审计并按参数提交返回审计编号。
         if not work_ids:
             return []
 
@@ -958,6 +997,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         origin_work_id: int,
         origin_work_identity: str,
     ) -> list[BackgroundTask]:
+        # 按来源工作 ID 与来源身份列出结束任务记录。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -975,6 +1015,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return list(result.scalars().all())
 
     async def list_startup_audit_record_ids(self, db: AsyncSession, *, before: datetime | None = None) -> set[int]:
+        # 读取启动恢复涉及的审计编号。
         conditions = [
             BackgroundTask.audit_record_id.is_not(None),
             or_(
@@ -992,6 +1033,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return {audit_record_id for audit_record_id in result.scalars().all() if audit_record_id is not None}
 
     async def clear_all_for_startup(self, db: AsyncSession, *, before: datetime | None = None, commit: bool = True) -> int:
+        # 按创建时间范围结束任务与待交付回复，同步审计并按参数提交返回数量。
         conditions = [
             or_(
                 BackgroundTask.status.in_([BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING]),
@@ -1062,6 +1104,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return cleared_count
 
     async def list_active_user_tasks(self, db: AsyncSession, *, uid: str, session_id: str | None = None, skip: int = 0, limit: int = 100) -> list[BackgroundTask]:
+        # 按用户归属和会话范围列出活动任务。
         stmt = select(BackgroundTask).where(BackgroundTask.uid == uid).where(BackgroundTask.status.in_([BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING])).order_by(BackgroundTask.created_at.desc()).offset(skip).limit(limit)
         if session_id:
             stmt = stmt.where(BackgroundTask.session_id == session_id)
@@ -1069,16 +1112,19 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return list(result.scalars().all())
 
     async def list_running_by_session(self, db: AsyncSession, *, session_id: str) -> list[BackgroundTask]:
+        # 按会话列出执行中的任务。
         stmt = select(BackgroundTask).where(BackgroundTask.session_id == session_id).where(BackgroundTask.status == BackgroundTaskStatus.RUNNING).order_by(BackgroundTask.created_at.asc())
         result = await db.execute(stmt)
         return list(result.scalars().all())
 
     async def get_user_task(self, db: AsyncSession, *, task_id: int, uid: str) -> BackgroundTask | None:
+        # 按任务编号和用户归属查询任务。
         stmt = select(BackgroundTask).where(BackgroundTask.id == task_id).where(BackgroundTask.uid == uid)
         result = await db.execute(stmt)
         return result.scalars().first()
 
     async def try_claim(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> BackgroundTask | None:
+        # 按执行者领取任务租约并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         started_at = await get_database_time(db)
@@ -1102,6 +1148,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return await self.get(db, task_id)
 
     async def renew_lease(self, db: AsyncSession, *, task_id: int, worker_id: str, lease_seconds: int = 300) -> bool:
+        # 按执行者续期任务租约并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
@@ -1119,6 +1166,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return result.rowcount == 1
 
     async def mark_execution_started(self, db: AsyncSession, *, task_id: int, worker_id: str, extra: dict[str, Any]) -> bool:
+        # 按执行者和数据库租约时间保存执行开始数据并提交。
         now = await get_database_timestamp(db)
         result = await db.execute(
             update(BackgroundTask)
@@ -1135,6 +1183,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return result.rowcount == 1
 
     async def release_claim(self, db: AsyncSession, *, task_id: int, worker_id: str, expected_lock_until: int | None = None) -> bool:
+        # 按来源工作或审计关联保存执行情况结果，其余任务释放占用并恢复待执行状态后提交。
         task = await self.get(db, task_id)
         if task is None:
             return False
@@ -1188,6 +1237,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         auto_reply: bool,
         commit: bool = True,
     ) -> bool:
+        # 保存完成结果及回复状态，按参数提交。
         now = await get_database_timestamp(db)
         finished_at = await get_database_time(db)
         update_result = await db.execute(
@@ -1231,6 +1281,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         require_unexpired_lease: bool = True,
         expected_lock_until: int | None = None,
     ) -> bool:
+        # 按执行者和可选租约条件保存处理结果说明与扩展数据，释放占用并安排回复状态。
         now = await get_database_timestamp(db)
         finished_at = await get_database_time(db)
         values: dict[str, Any] = {
@@ -1263,6 +1314,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return update_result.rowcount == 1
 
     async def _mark_audit_unknown(self, db: AsyncSession, task: BackgroundTask, *, error_reason: str) -> bool:
+        # 使用执行凭证同步审计执行情况。
         if task.audit_record_id is None or task.audit_execution_record_id is None:
             return False
         execution = await audit_crud.get_execution_record(db, task.audit_execution_record_id)
@@ -1278,6 +1330,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         )
 
     async def _mark_audit_cancelled(self, db: AsyncSession, task: BackgroundTask, *, error_reason: str) -> bool:
+        # 按执行凭证结束执行尝试并汇总执行轮次。
         if task.audit_record_id is None or task.audit_execution_record_id is None:
             return False
         execution = await audit_crud.get_execution_record(db, task.audit_execution_record_id)
@@ -1313,6 +1366,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         require_unexpired_lease: bool = False,
         expected_lock_until: int | None = None,
     ) -> bool:
+        # 保存任务执行情况、结果说明及审计关联状态后提交。
         task = await self.get(db, task_id)
         if task is None:
             return False
@@ -1354,6 +1408,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return True
 
     async def _cancel_task_conditionally(self, db: AsyncSession, task: BackgroundTask, *, deleted_session: bool = False, require_unexpired_lease: bool = True) -> bool:
+        # 按快照状态、执行者和租约条件结束任务并释放占用，按会话清理需要调整任务归属并登记通知。
         conditions = [
             BackgroundTask.id == task.id,
             BackgroundTask.status == task.status,
@@ -1386,6 +1441,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return (result.rowcount or 0) == 1
 
     async def cancel_user_task(self, db: AsyncSession, *, task_id: int, uid: str) -> BackgroundTask | None:
+        # 结束归属任务并同步审计，提交后返回当前任务。
         task = await self.get_user_task(db, task_id=task_id, uid=uid)
         if not task or task.status in {BackgroundTaskStatus.SUCCEEDED, BackgroundTaskStatus.FAILED, BackgroundTaskStatus.CANCELLED}:
             return task
@@ -1404,6 +1460,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return task
 
     async def fail_tasks_for_terminal_audits(self, db: AsyncSession, *, error: str) -> int:
+        # 按已结束审计轮次结束关联活动任务并提交。
         terminal_audit_ids = select(AuditRecord.id).where(AuditRecord.status.in_(AUDIT_TERMINAL_STATUSES))
         result = await db.execute(
             select(BackgroundTask).where(
@@ -1450,6 +1507,7 @@ class CRUDBackgroundTask(CRUDBase[BackgroundTask, BackgroundTaskCreate, Backgrou
         return failed_count
 
     async def requeue_expired_running(self, db: AsyncSession, *, profile_id: int, max_attempts_error: str, max_attempts: int = 3) -> list[int]:
+        # 按配置读取租约到期任务，依据审计或来源关联和尝试次数安排再次执行或保存结束结果，返回待回传任务编号。
         now = await get_database_timestamp(db)
         finished_at = await get_database_time(db)
         result = await db.execute(

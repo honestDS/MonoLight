@@ -1,3 +1,8 @@
+"""
+职责：负责初始对话消息保存前的配置、渠道和多模态输入准备及请求容量校验。
+消息保存和模型调用由分发流程承接。
+"""
+
 import copy
 from importlib import import_module
 from typing import Any
@@ -27,6 +32,7 @@ class DispatcherValidationMixin:
         additional_system_prompt: str | None = None,
         tool_workflow: str | None = None,
     ) -> None:
+        # 职责说明：按主对话或子代理工作流选择配置渠道，准备附件与多模态输入，并校验上下文容量及输出预算。
         dispatcher_module = import_module("app.core.dispatchers.dispatcher")
         validate_profile = getattr(dispatcher_module, "validate_profile_and_cfg", validate_profile_and_cfg)
         select_chat_channel = getattr(dispatcher_module, "select_channel", select_channel)

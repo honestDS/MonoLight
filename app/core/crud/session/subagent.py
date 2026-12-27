@@ -1,3 +1,8 @@
+"""
+负责子代理身份、轮次、工具调用关联、看板阶段记录、交付查询与历史清理。
+任务执行与结果交付由业务层承接。
+"""
+
 import time
 from datetime import datetime
 from typing import Any
@@ -33,6 +38,7 @@ from app.models.subagent import Subagent, SubagentBoardPost, SubagentToolCall, S
 
 
 def _board_round_completed():
+    # 构建看板轮次结束条件。
     return or_(
         SubagentWork.result.is_not(None),
         SessionReplyWorkItem.status.in_((SessionReplyWorkStatus.FAILED, SessionReplyWorkStatus.CANCELLED)),
@@ -44,6 +50,7 @@ def _board_round_completed():
 
 
 def _protected_subagent_calls(*, dialect_name: str, child_work_id: Any | None = None) -> Select:
+    # 构建仍需保留的父工作调用关联查询。
     parent_work = aliased(SessionReplyWorkItem)
     statement = (
         select(1)
@@ -66,6 +73,7 @@ def _protected_subagent_calls(*, dialect_name: str, child_work_id: Any | None = 
 
 
 def _subagent_round_work_condition(work: Any, child_work_id: Any) -> Any:
+    # 匹配轮次初始工作及续接工作。
     return or_(
         work.id == child_work_id,
         work.execution_state["child_work_id"].as_integer() == child_work_id,
@@ -82,6 +90,7 @@ class CRUDSubagent:
         session_id: str,
         profile_id: int,
     ) -> None:
+        # 清理限定归属的工作消息、已释放外部引用的检查点正文与工作。
         work_ids = select(SessionReplyWorkItem.id).where(*work_conditions)
         await db.execute(
             delete(Message)
@@ -121,6 +130,7 @@ class CRUDSubagent:
         retention_limit: int = SUBAGENT_RETENTION_LIMIT,
         batch_size: int = SUBAGENT_CLEANUP_BATCH_SIZE,
     ) -> int:
+        # 按每用户保留数量批量清理符合条件的空闲子代理及工作数据，维护看板版本并提交。
         if batch_size <= 0:
             return 0
 
@@ -246,6 +256,7 @@ class CRUDSubagent:
         retention_limit: int = SUBAGENT_ROUND_RETENTION_LIMIT,
         batch_size: int = SUBAGENT_CLEANUP_BATCH_SIZE,
     ) -> int:
+        # 按每用户保留数量清理可释放的历史轮次及工作数据，保留当前与活跃轮次及恢复与交付引用，维护看板版本并提交。
         if batch_size <= 0:
             return 0
 
@@ -421,6 +432,7 @@ class CRUDSubagent:
         profile_id: int,
         name: str,
     ) -> Subagent:
+        # 创建子代理身份，刷新持久化记录。
         subagent = Subagent(
             uid=uid,
             session_id=session_id,
@@ -442,6 +454,7 @@ class CRUDSubagent:
         lock: bool = False,
         touch: bool = False,
     ) -> Subagent | None:
+        # 按用户、会话和配置重新加载子代理，按参数加锁或更新调用时间。
         conditions = (
             Subagent.id == subagent_id,
             Subagent.uid == uid,
@@ -466,6 +479,7 @@ class CRUDSubagent:
         session_id: str,
         profile_id: int,
     ) -> list[tuple[Subagent, SubagentWork]]:
+        # 按用户会话范围返回活跃轮次与身份。
         result = await db.execute(
             select(Subagent, SubagentWork)
             .join(
@@ -496,6 +510,7 @@ class CRUDSubagent:
         profile_id: int,
         subagent_id: str | None = None,
     ) -> Select:
+        # 关联最新轮次与当前工作并限定归属范围。
         statement = (
             statement.select_from(Subagent)
             .join(
@@ -529,6 +544,7 @@ class CRUDSubagent:
         offset: int = 0,
         subagent_id: str | None = None,
     ) -> list[RowMapping]:
+        # 根据结束状态分页读取看板摘要并提供最新阶段预览。
         latest_post_id = (
             select(SubagentBoardPost.id)
             .where(
@@ -595,6 +611,7 @@ class CRUDSubagent:
         session_id: str,
         profile_id: int,
     ) -> int:
+        # 统计进行中的看板数量。
         statement = self._board_scope(
             select(func.count()),
             uid=uid,
@@ -614,6 +631,7 @@ class CRUDSubagent:
         profile_id: int,
         identity: str,
     ) -> SessionReplyWorkItem | None:
+        # 按范围、身份与状态占用父工作以便交付。
         statement = (
             update(SessionReplyWorkItem)
             .where(
@@ -640,6 +658,7 @@ class CRUDSubagent:
         return result.scalars().first()
 
     async def get_round(self, db: AsyncSession, *, child_work_id: int, subagent_id: str) -> SubagentWork | None:
+        # 按子工作与子代理编号重新加载轮次。
         result = await db.execute(
             select(SubagentWork)
             .where(
@@ -658,6 +677,7 @@ class CRUDSubagent:
         limit: int,
         before_id: int | None = None,
     ) -> list[tuple[int, datetime]]:
+        # 按轮次编号倒序分页读取子代理历史轮次与创建时间。
         statement = select(SubagentWork.child_work_id, SubagentWork.created_at).where(SubagentWork.subagent_id == subagent_id)
         if before_id is not None:
             statement = statement.where(SubagentWork.child_work_id < before_id)
@@ -665,6 +685,7 @@ class CRUDSubagent:
         return list(result.all())
 
     async def get_round_for_work(self, db: AsyncSession, work: SessionReplyWorkItem) -> SubagentWork | None:
+        # 按当前工作及执行状态定位并重新加载所属轮次。
         execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
         child_work_id = execution_state.get("child_work_id", work.id)
         result = await db.execute(
@@ -688,6 +709,7 @@ class CRUDSubagent:
         session_id: str,
         profile_id: int,
     ) -> list[SessionReplyWorkItem]:
+        # 按用户、会话和配置读取轮次初始工作与续接工作，按编号升序返回。
         result = await db.execute(
             select(SessionReplyWorkItem)
             .where(
@@ -703,6 +725,7 @@ class CRUDSubagent:
         return list(result.scalars().all())
 
     async def list_pending_messages(self, db: AsyncSession, *, work: SessionReplyWorkItem) -> list[Message]:
+        # 返回工作内待处理的用户文本。
         result = await db.execute(
             select(Message)
             .where(
@@ -729,6 +752,7 @@ class CRUDSubagent:
         checkpoint: dict[str, Any] | None,
         message_id: int | None,
     ) -> bool:
+        # 在当前占用下恢复工作就绪状态，维护检查点与结果消息去重键，由调用方提交。
         updated = await session_reply_work_item_crud.update_claimed(
             db,
             work_id=work.id,
@@ -761,6 +785,7 @@ class CRUDSubagent:
         return updated
 
     async def cancel_work(self, db: AsyncSession, *, work: SessionReplyWorkItem, error: str) -> bool:
+        # 结束活动工作并释放占用，登记提交后的容量通知。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -800,6 +825,7 @@ class CRUDSubagent:
         work: SessionReplyWorkItem,
         message_ids: list[int],
     ) -> None:
+        # 标记匹配的用户文本为已处理。
         await db.execute(
             update(Message)
             .where(
@@ -816,6 +842,7 @@ class CRUDSubagent:
         )
 
     async def create_round(self, db: AsyncSession, *, subagent_id: str, child_work_id: int) -> SubagentWork:
+        # 保存子代理轮次关联并刷新记录。
         round_row = SubagentWork(
             subagent_id=subagent_id,
             child_work_id=child_work_id,
@@ -826,6 +853,7 @@ class CRUDSubagent:
         return round_row
 
     async def get_call(self, db: AsyncSession, *, parent_work_id: int, tool_call_id: str) -> SubagentToolCall | None:
+        # 按父工作与工具调用标识查询关联记录。
         result = await db.execute(
             select(SubagentToolCall)
             .where(
@@ -846,6 +874,7 @@ class CRUDSubagent:
         tool_call_id: str,
         arguments: dict[str, Any],
     ) -> SubagentToolCall:
+        # 保存工具调用关联并刷新记录。
         call = SubagentToolCall(
             subagent_id=subagent_id,
             child_work_id=child_work_id,
@@ -864,6 +893,7 @@ class CRUDSubagent:
         parent_work_id: int,
         undelivered_only: bool = True,
     ) -> list[SubagentToolCall]:
+        # 按父工作查询工具调用并按参数筛选待交付记录。
         conditions = [SubagentToolCall.parent_work_id == parent_work_id]
         if undelivered_only:
             conditions.append(SubagentToolCall.delivered.is_(False))
@@ -877,6 +907,7 @@ class CRUDSubagent:
         after_id: int = 0,
         limit: int = 100,
     ) -> list[SubagentWork]:
+        # 按编号分页读取等待结果的轮次。
         result = await db.execute(
             select(SubagentWork)
             .where(
@@ -889,6 +920,7 @@ class CRUDSubagent:
         return list(result.scalars().all())
 
     async def list_parent_ids_for_child(self, db: AsyncSession, *, child_work_id: int, undelivered_only: bool = True) -> list[int]:
+        # 获取子工作对应的父工作编号集合。
         conditions = [SubagentToolCall.child_work_id == child_work_id]
         if undelivered_only:
             conditions.append(SubagentToolCall.delivered.is_(False))
@@ -896,6 +928,7 @@ class CRUDSubagent:
         return list(result.scalars().all())
 
     async def list_pending_parent_ids(self, db: AsyncSession, *, after_id: int = 0, limit: int = 100) -> list[int]:
+        # 按游标获取已有轮次结果或看板进展且符合交付条件的父工作。
         result = await db.execute(
             select(SubagentToolCall.parent_work_id)
             .join(SubagentWork, SubagentWork.child_work_id == SubagentToolCall.child_work_id)
@@ -944,6 +977,7 @@ class CRUDSubagent:
         stage: str,
         content: str,
     ) -> SubagentBoardPost:
+        # 复核归属、轮次与工作后写入阶段记录，刷新并推进看板版本。
         subagent = await self.get_scoped(
             db,
             subagent_id=subagent_id,
@@ -985,6 +1019,7 @@ class CRUDSubagent:
         subagent_id: str,
         child_work_id: int | None = None,
     ) -> list[SubagentBoardPost]:
+        # 按归属与轮次查询看板阶段记录。
         conditions = [
             SubagentBoardPost.uid == uid,
             SubagentBoardPost.session_id == session_id,
@@ -1008,6 +1043,7 @@ class CRUDSubagent:
         before_id: int | None = None,
         limit: int,
     ) -> list[RowMapping]:
+        # 按归属与轮次分页查询看板阶段记录，正文受展示长度上限约束。
         conditions = [
             SubagentBoardPost.uid == uid,
             SubagentBoardPost.session_id == session_id,
@@ -1041,6 +1077,7 @@ class CRUDSubagent:
         subagent_id: str,
         child_work_id: int | None = None,
     ) -> SubagentBoardPost | None:
+        # 按归属与轮次查询最新看板阶段记录。
         conditions = [
             SubagentBoardPost.uid == uid,
             SubagentBoardPost.session_id == session_id,

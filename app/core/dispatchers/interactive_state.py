@@ -1,3 +1,9 @@
+"""
+交互式对话运行状态结构与恢复初始化。
+
+负责持有用户会话与执行身份、工作流、阶段通知、消息与文件、模型用量、召回与总结边界，供交互运行流程使用。
+"""
+
 import asyncio
 from collections.abc import Awaitable, Callable, MutableSet
 from dataclasses import dataclass, field
@@ -131,6 +137,7 @@ def build_interactive_dispatch_state(
     context_frozen: bool = False,
     call_context: str | None = None,
 ) -> InteractiveDispatchState:
+    # 解析执行范围与工具工作流，校验恢复阶段及召回边界，恢复消息、文件和累计用量并构建本轮检查点状态。
     resolved_execution_scope = resolve_end_session_scope(
         session_source=session_source,
         call_context=call_context,

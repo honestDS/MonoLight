@@ -1,3 +1,7 @@
+"""回复事件职责涵盖回复事件的顺序持久化、恢复边界查询与会话活动阶段读取。
+事件分发由上层承接，模块提供事件记录访问与活动阶段快照构建。
+"""
+
 from typing import Any
 
 from sqlalchemy import and_, case, exists, func, insert
@@ -16,6 +20,7 @@ from app.providers.database import ensure_sqlite_outer_transaction
 
 
 def _child_work_id(slot: Any) -> int | None:
+    # 读取有效的子工作编号
     if not isinstance(slot, dict):
         return None
     child_work_id = slot.get("child_work_id")
@@ -25,6 +30,7 @@ def _child_work_id(slot: Any) -> int | None:
 
 
 def context_summary_running_expression():
+    # 构建会话主回复当前序号上的上下文总结数据库表达式
     latest_summary_type = (
         select(SessionReplyStreamEvent.event["type"].as_string())
         .where(
@@ -64,6 +70,7 @@ class CRUDSessionReplyStreamEvent:
         events: list[dict[str, Any]],
         commit: bool = True,
     ) -> None:
+        # 校验递增事件序号，批量写入并按参数提交
         if not events:
             return
 
@@ -90,6 +97,7 @@ class CRUDSessionReplyStreamEvent:
         event: dict[str, Any],
         commit: bool = True,
     ) -> tuple[SessionReplyStreamEvent, bool]:
+        # 按工作及序号去重写入，返回记录与新增标记并按参数提交
         item = SessionReplyStreamEvent(work_id=work_id, sequence_no=sequence_no, event=event)
         await ensure_sqlite_outer_transaction(db)
         try:
@@ -117,6 +125,7 @@ class CRUDSessionReplyStreamEvent:
         return item, created
 
     async def get_latest_sequence(self, db: AsyncSession, *, work_id: int) -> int:
+        # 读取工作最大事件序号
         result = await db.execute(select(func.max(SessionReplyStreamEvent.sequence_no)).where(SessionReplyStreamEvent.work_id == work_id))
         return int(result.scalar() or 0)
 
@@ -128,6 +137,7 @@ class CRUDSessionReplyStreamEvent:
         session_ids: list[str],
         is_admin: bool = False,
     ) -> dict[str, dict[str, Any]]:
+        # 按用户或管理员范围选取各会话优先前台工作，结合当前序号事件与工具、子代理等待状态构建阶段快照
         if not session_ids:
             return {}
 
@@ -271,6 +281,7 @@ class CRUDSessionReplyStreamEvent:
         return activities
 
     async def get_latest_resume_boundary_sequence(self, db: AsyncSession, *, work_id: int, history_message_id: int) -> int:
+        # 读取历史消息范围内最近轮次结束序号
         result = await db.execute(
             select(func.max(SessionReplyStreamEvent.sequence_no)).where(
                 SessionReplyStreamEvent.work_id == work_id,
@@ -281,6 +292,7 @@ class CRUDSessionReplyStreamEvent:
         return int(result.scalar() or 0)
 
     async def has_unseen_persisted_turn(self, db: AsyncSession, *, work_id: int, history_message_id: int) -> bool:
+        # 读取指定历史消息位置之后的持久化轮次标记
         result = await db.execute(
             select(SessionReplyStreamEvent.id)
             .where(
@@ -293,6 +305,7 @@ class CRUDSessionReplyStreamEvent:
         return result.scalar() is not None
 
     async def has_events(self, db: AsyncSession, *, work_id: int) -> bool:
+        # 读取工作输出类事件的存在标记
         result = await db.execute(
             select(SessionReplyStreamEvent.id)
             .where(
@@ -311,6 +324,7 @@ class CRUDSessionReplyStreamEvent:
         after_sequence_no: int,
         limit: int = 100,
     ) -> list[SessionReplyStreamEvent]:
+        # 按递增序号分页读取工作后续事件
         result = await db.execute(
             select(SessionReplyStreamEvent)
             .where(

@@ -1,3 +1,11 @@
+"""
+记忆召回请求调度模块。
+
+负责前置记忆召回的文字、摘要、待办与近期对话组装，选择辅助渠道，
+准备模型请求并记录独立用量，承接辅助响应的正文片段与输出元数据。
+主对话生成由交互流程承接。
+"""
+
 import json
 import uuid
 from copy import deepcopy
@@ -48,6 +56,7 @@ MEMORY_RECALL_REQUEST_PURPOSE = "memory_recall"
 
 
 def _precheck_message_text(message: InternalMessage) -> str:
+    # 提取消息原始用户文字范围内的文本内容。
     content = message.content
     if isinstance(content, str):
         return content
@@ -62,6 +71,7 @@ def _precheck_message_text(message: InternalMessage) -> str:
 
 
 def get_precheck_user_input(messages: list[InternalMessage]) -> tuple[int, str] | None:
+    # 返回最近实际用户文字及其消息索引。
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.role != MessageRole.USER or is_context_summary_message(message):
@@ -78,6 +88,7 @@ def build_precheck_request_messages(
     *,
     todo_snapshot: dict[str, object] | None = None,
 ) -> list[InternalMessage]:
+    # 组装最新摘要、待办、受轮数限制的历史与当前用户输入。
     precheck_user_input = get_precheck_user_input(messages)
     if precheck_user_input is None:
         return []
@@ -130,6 +141,7 @@ def build_precheck_request_messages(
     )
 
     def build_history_message(message: InternalMessage) -> InternalMessage | None:
+        # 复制用于预检查的对话文本及助手元数据。
         text = _precheck_message_text(message)
         if message.role == MessageRole.ASSISTANT and isinstance(message.content, str):
             text = parse_assistant_files_content(text)
@@ -163,6 +175,7 @@ def build_precheck_request_messages(
 
 
 async def select_initial_channel(context: MemoryRecallContext) -> bool:
+    # 选择记忆召回使用的辅助渠道、模型与请求参数。
     auxiliary_channel = context.auxiliary_channel
     if auxiliary_channel is None:
         auxiliary_channel = context.cfg.channel.resolve_auxiliary_channel()
@@ -188,6 +201,7 @@ async def fallback_channel(
     context: MemoryRecallContext,
     excluded_priorities: set[int],
 ) -> bool:
+    # 按已使用优先级集合选择下一辅助渠道并更新辅助运行数据。
     auxiliary_channel = context.auxiliary_channel
     selection = await select_channel(
         context.db,
@@ -213,6 +227,7 @@ async def prepare_request_messages(
     *,
     is_main_context: bool,
 ) -> tuple[list[InternalMessage], dict[str, Any], str]:
+    # 结合最新待办与摘要准备预检查或纠正请求，设置辅助模型预算，发送用途独立元数据并返回请求、元数据与响应标识。
     todo_snapshot = None
     if is_main_context and isinstance(context.db, AsyncSession):
         todo_snapshot = await load_current_session_todo_snapshot(
@@ -299,6 +314,7 @@ async def generate(
     request_messages: list[InternalMessage],
     metadata: dict[str, Any],
 ) -> Any:
+    # 提交当前事务后按辅助渠道调用模型，并独立记录前置召回提供商用量。
     from app.core.provider_usage import ProviderUsageSource, record_provider_response_usage
     from app.models.provider_usage import ProviderUsageType
 
@@ -325,6 +341,7 @@ async def generate(
     if context.dispatcher_mode == "stream":
 
         async def discard_content(_content: str) -> None:
+            # 承接辅助模型的正文片段回调。
             return None
 
         response = await LLMClient.generate_with_stream_callback(
@@ -348,6 +365,7 @@ async def generate(
 
 
 async def update_output_metadata(context: MemoryRecallContext, response: Any) -> None:
+    # 把提供商用量写入本次辅助请求元数据，更新本轮输出累计并发送变更。
     provider_metrics = extract_provider_token_metrics(getattr(response, "usage", None))
     provider_metrics.pop("cache_hit_rate", None)
     if "output_tokens" in provider_metrics:
@@ -364,6 +382,7 @@ async def update_output_metadata(context: MemoryRecallContext, response: Any) ->
 
 
 def response_is_valid(response: Any) -> bool:
+    # 校验单次记忆召回工具调用及知识查询文字。
     message = getattr(response, "message", None)
     if not isinstance(message, InternalMessage) or message.role != MessageRole.ASSISTANT:
         return False
@@ -376,6 +395,7 @@ def response_is_valid(response: Any) -> bool:
 
 
 def _has_content(value: Any) -> bool:
+    # 判定正文内容的存在状态。
     if isinstance(value, str):
         return bool(value.strip())
     return bool(value)

@@ -1,3 +1,9 @@
+"""对话前置记忆召回的输入上下文与返回结构。
+
+MemoryRecallContext 组织当前会话消息、主对话配置与辅助请求运行数据，承载召回流程的输入信息。
+MemoryRecallPrecheckResult 向交互流程返回当前消息、召回状态、主对话渠道参数及 Token 用量，作为召回结果。
+"""
+
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -65,6 +71,7 @@ class MemoryRecallPrecheckResult:
 
 
 def get_profile_id(context: MemoryRecallContext) -> int | None:
+    # 读取有效的配置编号。
     profile_id = getattr(context.profile, "id", None)
     if isinstance(profile_id, int) and not isinstance(profile_id, bool) and profile_id > 0:
         return profile_id
@@ -76,6 +83,7 @@ def build_result(
     status: MemoryRecallStatus,
     error_type: str | None = None,
 ) -> MemoryRecallPrecheckResult:
+    # 将当前消息、主对话渠道与参数、用量及处理状态组装为召回结果。
     return MemoryRecallPrecheckResult(
         status=status,
         messages=context.messages,

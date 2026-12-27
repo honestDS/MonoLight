@@ -1,3 +1,8 @@
+"""
+登记指定时间范围内后台任务的执行结束状态与结果说明，释放任务及回复占用并安排回复状态。
+审计同步与事务提交由恢复业务流程承接。
+"""
+
 from datetime import datetime
 
 from sqlalchemy import update
@@ -15,6 +20,7 @@ __all__ = ["interrupt_background_tasks"]
 
 
 async def interrupt_background_tasks(db: AsyncSession, *, before: datetime) -> list[tuple[int, int | None, int | None]]:
+    # 按创建时间范围比对任务状态与占用，保存执行情况并返回任务及审计关联编号，由调用方提交。
     result = await db.execute(
         select(BackgroundTask)
         .where(

@@ -1,3 +1,8 @@
+"""
+负责消息平台配置、配置绑定、会话关联与运行状态的数据访问。
+登记消息平台变更通知并交由事务提交后的通知流程交付，向上层提供平台筛选与会话映射结果。
+"""
+
 from collections.abc import Sequence
 from typing import Any
 
@@ -21,6 +26,7 @@ WEIXIN_OPENCLAW_SESSION_PREFIX = "weixin-openclaw:"
 
 
 def _parse_weixin_openclaw_session_user_id(session_id: str) -> str:
+    # 解析微信 OpenClaw 会话标识中的用户 ID，供会话平台关联使用。
     if not session_id.startswith(WEIXIN_OPENCLAW_SESSION_PREFIX):
         return ""
     return session_id[len(WEIXIN_OPENCLAW_SESSION_PREFIX) :].strip()
@@ -28,6 +34,7 @@ def _parse_weixin_openclaw_session_user_id(session_id: str) -> str:
 
 class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, MessagePlatformUpdate]):
     def _notify_platform(self, db: AsyncSession, platform: MessagePlatform) -> None:
+        # 为消息平台记录登记变更通知，交由事务提交后的通知流程交付。
         notify_after_commit(
             db,
             NotificationTopic.MESSAGE_PLATFORM,
@@ -44,6 +51,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         update_dict: dict[str, Any] = None,
         commit: bool = True,
     ) -> MessagePlatform:
+        # 创建消息平台配置，按 commit 参数完成提交并登记事务提交后的变更通知。
         platform = await super().create(db, obj_in=obj_in, update_dict=update_dict, commit=False)
         self._notify_platform(db, platform)
         if commit:
@@ -58,6 +66,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         obj_in: MessagePlatformUpdate | dict[str, Any],
         commit: bool = True,
     ) -> MessagePlatform:
+        # 更新消息平台配置，按 commit 参数完成提交并登记事务提交后的变更通知。
         platform = await super().update(db, db_obj=db_obj, obj_in=obj_in, commit=False)
         self._notify_platform(db, platform)
         if commit:
@@ -65,6 +74,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return platform
 
     async def remove(self, db: AsyncSession, *, id: Any) -> MessagePlatform | None:
+        # 按主键读取并删除消息平台配置，提交删除事务并登记变更通知。
         platform = await self.get(db, id)
         if platform is None:
             return None
@@ -74,6 +84,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return platform
 
     async def delete_by_uid(self, db: AsyncSession, *, uid: str) -> int:
+        # 按用户标识删除消息平台配置，刷新删除结果并登记提交后的变更通知，由调用方完成事务提交。
         count = await super().delete_by_uid(db, uid=uid)
         if count > 0:
             notify_after_commit(db, NotificationTopic.MESSAGE_PLATFORM, uid=uid)
@@ -86,6 +97,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         uid: str,
         profile_id: int,
     ) -> list[MessagePlatform]:
+        # 按用户与配置标识读取关联的消息平台列表。
         result = await db.execute(select(MessagePlatform).where(MessagePlatform.uid == uid, MessagePlatform.profile_id == profile_id).order_by(MessagePlatform.id.asc()))
         return list(result.scalars().all())
 
@@ -97,6 +109,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         profile_id: int,
         commit: bool = False,
     ) -> int:
+        # 按用户与配置标识解除消息平台配置绑定，登记提交后通知并按 commit 参数提交或刷新事务。
         result = await db.execute(update(MessagePlatform).where(MessagePlatform.uid == uid, MessagePlatform.profile_id == profile_id).values(profile_id=None).execution_options(synchronize_session=False))
         count = result.rowcount or 0
         if count > 0:
@@ -114,6 +127,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         profile_ids: set[int],
         excluded_uid: str,
     ) -> int:
+        # 按配置标识集合处理指定用户范围外的消息平台绑定解除，登记提交后通知并刷新事务。
         if not profile_ids:
             return 0
         result = await db.execute(
@@ -132,6 +146,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return count
 
     async def get_by_name(self, db: AsyncSession, name: str, *, uid: str | None) -> MessagePlatform | None:
+        # 按名称和用户标识读取消息平台配置。
         result = await db.execute(select(MessagePlatform).where(MessagePlatform.name == name, MessagePlatform.uid == uid))
         return result.scalars().first()
 
@@ -142,6 +157,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         platform_id: int,
         uid: str | None = None,
     ) -> MessagePlatform | None:
+        # 占用指定消息平台记录并重新加载数据，按用户标识限定记录归属。
         conditions = [MessagePlatform.id == platform_id]
         if uid is not None:
             conditions.append(MessagePlatform.uid == uid)
@@ -151,6 +167,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return result.scalars().first()
 
     async def has_profile_assignment(self, db: AsyncSession, profile_id: int) -> bool:
+        # 查询配置标识是否存在消息平台绑定。
         result = await db.execute(select(MessagePlatform.id).where(MessagePlatform.profile_id == profile_id).limit(1))
         return result.scalar() is not None
 
@@ -162,6 +179,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         limit: int = 100,
         uid: str | None = None,
     ) -> list[MessagePlatform]:
+        # 按用户标识及分页参数读取消息平台配置列表。
         query = select(MessagePlatform)
         if uid is not None:
             query = query.where(MessagePlatform.uid == uid)
@@ -169,6 +187,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return result.scalars().all()
 
     async def count_platforms(self, db: AsyncSession, *, uid: str | None = None) -> int:
+        # 按用户标识统计消息平台配置数量。
         query = select(func.count()).select_from(MessagePlatform)
         if uid is not None:
             query = query.where(MessagePlatform.uid == uid)
@@ -176,6 +195,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return result.scalar() or 0
 
     async def list_enabled(self, db: AsyncSession, *, platform_ids: set[int] | None = None) -> list[MessagePlatform]:
+        # 按可选平台标识集合读取已启用的消息平台配置。
         if platform_ids is not None and not platform_ids:
             return []
         query = select(MessagePlatform).where(MessagePlatform.is_enabled.is_(True))
@@ -185,10 +205,12 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return result.scalars().all()
 
     async def list_enabled_by_type(self, db: AsyncSession, platform_type: MessagePlatformType) -> list[MessagePlatform]:
+        # 按平台类型读取已启用的消息平台配置。
         result = await db.execute(select(MessagePlatform).where(MessagePlatform.is_enabled.is_(True), MessagePlatform.platform_type == platform_type).order_by(MessagePlatform.id.asc()))
         return result.scalars().all()
 
     async def list_pollable(self, db: AsyncSession) -> list[MessagePlatform]:
+        # 读取可轮询的已启用微信 OpenClaw 连接平台配置。
         result = await db.execute(
             select(MessagePlatform)
             .where(
@@ -207,6 +229,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         sessions: Sequence[Any],
         require_available: bool = True,
     ) -> dict[str, MessagePlatform]:
+        # 依据微信会话的绑定、用户与上下文关联解析会话到平台的映射，按 require_available 筛选可用状态。
         candidates = [session for session in sessions if session.source == "weixin-openclaw" and (session.message_platform_id is not None or (session.message_platform_user_id or "").strip() or _parse_weixin_openclaw_session_user_id(session.session_id))]
         if not candidates:
             return {}
@@ -261,6 +284,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         return resolved
 
     async def get_platform_for_session(self, db: AsyncSession, *, uid: str, session_id: str, source: str) -> MessagePlatform | None:
+        # 读取指定归属会话并解析其可用消息平台。
         if source != "weixin-openclaw":
             return None
 
@@ -284,6 +308,7 @@ class CRUDMessagePlatform(CRUDBase[MessagePlatform, MessagePlatformCreate, Messa
         last_error: str | None = None,
         commit: bool = True,
     ) -> MessagePlatform:
+        # 合并传入的配置与运行状态数据，更新账号和平台状态，登记配置、账号及状态变化通知并按 commit 参数提交。
         configuration_changed = (status is not None and status != platform.status) or (config is not None) or (account_id is not None and account_id != platform.account_id)
         if status is not None:
             platform.status = status

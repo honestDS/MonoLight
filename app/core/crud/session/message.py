@@ -1,3 +1,8 @@
+"""
+本文件负责主会话与独立工作消息的存取、分范围历史读取和会话活动维护。
+同时维护正文更新后的检索分词缓存、子代理通知历史清理及会话消息相关查询；输入业务由上层承接，消息展示由上层负责。
+"""
+
 from dataclasses import dataclass
 from typing import (
     Any,
@@ -46,7 +51,9 @@ class SubagentNotificationCleanupResult:
 
 class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
     async def _invalidate_chat_search_token(self, db: AsyncSession, *, message_id: int) -> None:
+        # 负责清理指定消息对应的聊天检索分词缓存。
         async def _delete_chat_search_token() -> None:
+            # 负责删除指定消息的聊天检索分词缓存记录。
             await db.execute(delete(ChatHistorySearchToken).where(ChatHistorySearchToken.message_id == message_id))
 
         await run_search_cache_operation(db, _delete_chat_search_token, fallback=None)
@@ -59,6 +66,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         commit: bool = True,
         update_session_activity: bool = True,
     ) -> Message:
+        # 负责保存消息，并在启用活动更新且消息属于主会话时维护会话活动。
         db.add(message)
         await db.flush()
         if update_session_activity and message.work_id is None:
@@ -69,6 +77,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         return message
 
     async def _update_session_activity(self, db: AsyncSession, message: Message) -> None:
+        # 负责向前推进会话最新消息编号与最近活动时间。
         await db.execute(
             update(ChatSession)
             .where(
@@ -108,6 +117,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         work_id: int,
         commit: bool = True,
     ) -> bool:
+        # 负责将指定工作消息纳入主会话并更新会话活动。
         message = await db.get(Message, message_id)
         if message is None or message.work_id not in {work_id, None}:
             return False
@@ -133,6 +143,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         update_dict: dict[str, Any] = None,
         commit: bool = True,
     ) -> Message:
+        # 负责校验输入消息并完成消息保存。
         if isinstance(obj_in, dict):
             obj_in_data = obj_in
         else:
@@ -153,6 +164,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         uid: str,
         session_ids: list[str],
     ) -> int:
+        # 负责统计用户指定会话中的消息数量。
         if not session_ids:
             return 0
         result = await db.execute(select(func.count()).select_from(Message).where(Message.uid == uid, Message.session_id.in_(session_ids)))
@@ -168,6 +180,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         content: str,
         commit: bool = True,
     ) -> Message:
+        # 负责创建会话引导消息并持久化其配置关联信息。
         message = Message(
             session_id=session_id,
             uid=uid,
@@ -186,6 +199,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         session_id: str,
         uid: str,
     ) -> str | None:
+        # 负责标记会话引导消息已生效并返回最新引导内容。
         result = await db.execute(
             select(Message)
             .where(
@@ -207,11 +221,13 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         return messages[-1].content or None
 
     async def set_environment_prompt(self, db: AsyncSession, message_id: int, environment_prompt: str | None) -> bool:
+        # 负责更新消息的环境提示并提交变更。
         result = await db.execute(update(Message).where(Message.id == message_id).values(environment_prompt=environment_prompt))
         await db.commit()
         return bool(result.rowcount)
 
     async def get_by_dedupe_key(self, db: AsyncSession, dedupe_key: str) -> Message | None:
+        # 负责按去重键读取消息记录。
         result = await db.execute(select(Message).where(Message.dedupe_key == dedupe_key))
         return result.scalars().first()
 
@@ -223,6 +239,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         session_id: str,
         message_type: MessageType,
     ) -> Message | None:
+        # 负责按用户会话与消息类型读取最新消息。
         result = await db.execute(
             select(Message)
             .where(
@@ -243,6 +260,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         session_id: str,
         message_type: MessageType,
     ) -> list[Message]:
+        # 负责按用户会话与消息类型读取消息列表。
         result = await db.execute(
             select(Message)
             .where(
@@ -263,6 +281,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         content: str,
         commit: bool = True,
     ) -> bool:
+        # 负责更新消息正文并清理聊天检索分词缓存。
         result = await db.execute(update(Message).where(Message.id == message_id).values(content=content).execution_options(synchronize_session=False))
         if result.rowcount == 1:
             await self._invalidate_chat_search_token(db, message_id=message_id)
@@ -283,6 +302,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         only_if_unset: bool = False,
         commit: bool = True,
     ) -> bool:
+        # 负责按用户会话范围与字段设置条件更新模型上下文补充内容。
         suffix_changed = (
             Message.model_context_suffix.is_not(None)
             if model_context_suffix is None
@@ -316,6 +336,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         message_type: MessageType = MessageType.AUDIT_CONFIRMATION,
         commit: bool = True,
     ) -> bool:
+        # 负责按原文和消息类型更新正文，工具结果同步清除旧的上下文补充内容并清理检索分词缓存。
         values: dict[str, Any] = {"content": content}
         if message_type == MessageType.TOOL_RESULT:
             values["model_context_suffix"] = None
@@ -345,6 +366,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         dedupe_key: str,
         commit: bool = True,
     ) -> Message:
+        # 负责按去重键保存消息或返回已有记录，并按提交参数完成事务处理。
         obj_in_data = obj_in if isinstance(obj_in, dict) else obj_in.model_dump()
         db_obj = Message.model_validate({**obj_in_data, "dedupe_key": dedupe_key})
         if commit:
@@ -372,6 +394,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         return db_obj
 
     async def get_by_session(self, db: AsyncSession, session_id: str, limit: int = 100) -> list[Message]:
+        # 负责按会话读取主会话消息列表。
         result = await db.execute(select(Message).where(Message.session_id == session_id).where(Message.work_id.is_(None)).order_by(Message.created_at.asc()).limit(limit))
         return result.scalars().all()
 
@@ -407,6 +430,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         profile_id: int,
         audit_record_id: int,
     ) -> list[Message]:
+        # 负责按消息作用域与审计记录加锁读取工具回执。
         result = await db.execute(
             select(Message)
             .where(
@@ -475,6 +499,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         source_message_ids: list[int],
         after_id: int,
     ) -> list[Message]:
+        # 负责依据来源消息编号读取后补的工具结束回执。
         if not source_message_ids:
             return []
 
@@ -508,6 +533,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         before_message_id: int | None = None,
         limit: int = 500,
     ) -> list[Message]:
+        # 负责在用户全部主会话中倒序分页读取有正文的用户与助手文本。
         if not 1 <= limit <= 500:
             raise ValueError(t(ERR_VALUE_MUST_BE_BETWEEN, field="limit", minimum=1, maximum=500))
 
@@ -612,6 +638,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         session_id: str,
         message_ids: set[int],
     ) -> dict[int, MessageType]:
+        # 负责映射主会话助手消息编号对应的消息类型。
         if not message_ids:
             return {}
 
@@ -627,6 +654,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         return dict(result.tuples().all())
 
     async def get_user_sessions(self, db: AsyncSession, uid: str = None, is_admin: bool = False) -> list[Any]:
+        # 负责聚合用户或管理员可见的会话列表及活动、配置与模型请求数据。
         last_active = func.coalesce(ChatSession.last_message_at, ChatSession.created_at).label("last_active")
         active_reply_work = select(1).where(
             SessionReplyWorkItem.session_id == ChatSession.session_id,
@@ -672,6 +700,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         return result.all()
 
     async def get_latest_session_profile_id(self, db: AsyncSession, *, session_id: str, uid: str) -> int | None:
+        # 负责从最新主会话消息读取配置编号。
         stmt = (
             select(Message.profile_id)
             .where(Message.session_id == session_id)
@@ -693,6 +722,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         limit: int,
         after_id: int = 0,
     ) -> SubagentNotificationCleanupResult:
+        # 负责按游标批量清理关联已释放且已处理的子代理通知，以全库最大消息编号控制扫描边界，并返回清理量、扫描量与后续游标；事务提交由调用方负责。
         if limit <= 0:
             return SubagentNotificationCleanupResult()
 
@@ -806,6 +836,7 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         is_admin: bool = False,
         commit: bool = True,
     ) -> int:
+        # 按归属或管理员范围删除会话消息，消息删除生效时同步删除会话，并按参数提交。
         stmt = delete(Message).where(Message.session_id == session_id)
         if not is_admin:
             stmt = stmt.where(Message.uid == uid)
