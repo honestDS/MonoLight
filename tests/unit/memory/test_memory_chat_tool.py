@@ -413,6 +413,7 @@ async def test_executor_recall_passes_memory_limits_and_returns_compact_items_in
         "query": "private query",
         "top_k": 5,
         "candidate_k": 500,
+        "retry_on_busy": False,
         "before_message_id": context.source_message_id,
         "work_id": None,
     }

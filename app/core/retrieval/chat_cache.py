@@ -59,11 +59,14 @@ async def load_chat_token_corpus(
     uid: str,
     raw_messages: list[Message],
     chunks: list[RetrievalChunk],
+    retry_on_busy: bool = False,
 ) -> list[list[str]]:
+    """加载聊天 Token 语料，按策略将写冲突交给独立事务调用方。"""
     corpus = await run_search_cache_operation(
         db,
         partial(_load_chat_token_corpus, db, uid=uid, raw_messages=raw_messages, chunks=chunks),
         fallback=None,
+        retry_on_busy=retry_on_busy,
     )
     if corpus is None:
         corpus, _ = await asyncio.to_thread(build_token_payloads, chunks, {})
@@ -109,12 +112,15 @@ async def refresh_chat_history_cache(
     uid: str,
     extra_window: tuple[int | None, int] | None = None,
     strict: bool = False,
+    retry_on_busy: bool = False,
 ) -> bool:
+    """刷新聊天历史缓存，按策略将写冲突交给独立事务调用方。"""
     return await run_search_cache_operation(
         db,
         partial(_refresh_chat_history_cache, db, uid=uid, extra_window=extra_window),
         fallback=False,
         strict=strict,
+        retry_on_busy=retry_on_busy,
     )
 
 
@@ -180,7 +186,9 @@ async def register_chat_search_window(
     work_id: int | None,
     before_message_id: int | None,
     candidate_k: int,
+    retry_on_busy: bool = False,
 ) -> None:
+    """登记聊天检索窗口，按策略将写冲突交给独立事务调用方。"""
     if isinstance(work_id, int) and not isinstance(work_id, bool) and work_id > 0:
         await run_search_cache_operation(
             db,
@@ -193,6 +201,7 @@ async def register_chat_search_window(
                 candidate_k=candidate_k,
             ),
             fallback=None,
+            retry_on_busy=retry_on_busy,
         )
 
 
