@@ -89,6 +89,7 @@ async def memory_recall_session_factory(tmp_path, monkeypatch: pytest.MonkeyPatc
         try:
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA journal_mode=WAL")
         finally:
             cursor.close()
 

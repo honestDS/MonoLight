@@ -49,7 +49,10 @@ class ChatHistoryRecallService:
         candidate_k: int | None = None,
         before_message_id: int | None = None,
         work_id: int | None = None,
+        *,
+        retry_on_busy: bool = False,
     ) -> ChatHistoryRecallResult:
+        """校验召回参数并协调聊天历史数据与缓存操作，返回稀疏检索结果。"""
         normalized_uid = uid.strip() if isinstance(uid, str) else ""
         if not normalized_uid:
             raise ValueError(t(ERR_MEMORY_FIELD_REQUIRED, field="uid"))
@@ -85,12 +88,20 @@ class ChatHistoryRecallService:
             work_id=work_id,
             before_message_id=before_message_id,
             candidate_k=effective_candidate_k,
+            retry_on_busy=retry_on_busy,
         )
-        corpus = await load_chat_token_corpus(db, uid=normalized_uid, raw_messages=raw_messages, chunks=chunks)
+        corpus = await load_chat_token_corpus(
+            db,
+            uid=normalized_uid,
+            raw_messages=raw_messages,
+            chunks=chunks,
+            retry_on_busy=retry_on_busy,
+        )
         await refresh_chat_history_cache(
             db,
             uid=normalized_uid,
             extra_window=(before_message_id, effective_candidate_k),
+            retry_on_busy=retry_on_busy,
         )
         hits = await asyncio.to_thread(
             bm25_search,

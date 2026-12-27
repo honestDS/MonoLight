@@ -1,10 +1,12 @@
+import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncGenerator
 from hashlib import sha256
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -1481,6 +1483,291 @@ async def test_longterm_recall_returns_chat_history_when_cache_commit_fails(data
             assert committed_message.id is not None
             await db.refresh(committed_message)
             assert committed_message.content == "main business session remains writable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wal", [False, True], ids=["rollback-journal", "wal"])
+@pytest.mark.parametrize("conflict_location", ["token_fill", "window_cleanup"], ids=["token-fill", "window-cleanup"])
+async def test_longterm_recall_rebuilds_busy_chat_cache_transaction(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    wal: bool,
+    conflict_location: str,
+) -> None:
+    """Verify a busy chat-cache transaction retries with fresh data and preserves the caller transaction."""
+    uid = f"busy-cache-{int(wal)}-{conflict_location}"
+    username = f"busy_cache_{int(wal)}_{conflict_location}"
+    profile_id = 130
+    history_session_id = f"{uid}-history"
+    current_session_id = f"{uid}-current"
+    pending_uid = f"{uid}-pending"
+    history_content = "lockmarker original history"
+    updated_history_content = "lockmarker updated history"
+    boundary_content = "current boundary"
+
+    async with database_factory(
+        foreign_keys=True,
+        wal=wal,
+        name=f"{uid}.sqlite3",
+    ) as factory:
+        monkeypatch.setattr(longterm_memory_module, "AsyncSessionLocal", factory)
+        engine = factory.kw["bind"]
+        sqlite_errorcodes: list[int] = []
+
+        def _collect_sqlite_error(exception_context) -> None:
+            """Collect native SQLite error codes emitted by the engine."""
+            error_code = getattr(exception_context.original_exception, "sqlite_errorcode", None)
+            if isinstance(error_code, int):
+                sqlite_errorcodes.append(error_code)
+
+        event.listen(engine.sync_engine, "handle_error", _collect_sqlite_error)
+        gate_started = asyncio.Event()
+        gate_release = asyncio.Event()
+        recall_task = None
+
+        try:
+            async with factory() as db:
+                await _seed_account(
+                    db,
+                    uid=uid,
+                    username=username,
+                    profiles={profile_id: 2},
+                    sessions={history_session_id: profile_id, current_session_id: profile_id},
+                )
+                profile = await db.get(Profile, profile_id)
+                assert profile is not None
+                cfg = ProfileConfig.model_validate(profile.configs)
+                await db.commit()
+
+                historical_message = await _create_message(
+                    db,
+                    uid=uid,
+                    session_id=history_session_id,
+                    profile_id=profile_id,
+                    content=history_content,
+                )
+                boundary_message = await _create_message(
+                    db,
+                    uid=uid,
+                    session_id=current_session_id,
+                    profile_id=profile_id,
+                    content=boundary_content,
+                )
+                assert historical_message.id is not None and boundary_message.id is not None
+                historical_message_id = historical_message.id
+                boundary_message_id = boundary_message.id
+                assert historical_message_id < boundary_message_id
+                await db.commit()
+
+                if conflict_location == "token_fill":
+                    await db.execute(delete(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == uid))
+                    await db.commit()
+
+                pending_user = User(uid=pending_uid, username=f"{pending_uid}-name")
+                db.add(pending_user)
+                assert pending_user in db.new
+
+                executor = longterm_memory_module.LongTermMemoryExecutor(project_root=".", uid=uid)
+                executor.set_config(cfg)
+                executor.set_runtime_context(
+                    db=db,
+                    profile=profile,
+                    session_id=current_session_id,
+                    source_message_id=boundary_message_id,
+                )
+
+                if conflict_location == "token_fill":
+                    original_get_chat_tokens = search_token_crud.get_chat_tokens
+
+                    async def _get_chat_tokens_with_gate(db_session: AsyncSession, **kwargs):
+                        """Pause after the first token-cache read so another session can update history."""
+                        if gate_started.is_set():
+                            return await original_get_chat_tokens(db_session, **kwargs)
+                        tokens = await original_get_chat_tokens(db_session, **kwargs)
+                        gate_started.set()
+                        await gate_release.wait()
+                        return tokens
+
+                    monkeypatch.setattr(search_token_crud, "get_chat_tokens", _get_chat_tokens_with_gate)
+
+                if conflict_location == "window_cleanup":
+                    original_list_chat_profiles = search_token_crud.list_chat_profiles
+
+                    async def _list_chat_profiles_with_gate(db_session: AsyncSession, *, uid: str) -> list[dict]:
+                        """Pause after the first profile read before chat-cache window cleanup writes."""
+                        if gate_started.is_set():
+                            return await original_list_chat_profiles(db_session, uid=uid)
+                        profiles = await original_list_chat_profiles(db_session, uid=uid)
+                        gate_started.set()
+                        await gate_release.wait()
+                        return profiles
+
+                    monkeypatch.setattr(search_token_crud, "list_chat_profiles", _list_chat_profiles_with_gate)
+
+                recall_task = asyncio.create_task(executor.execute(operation="recall", query="lockmarker"))
+                await asyncio.wait_for(gate_started.wait(), timeout=10)
+
+                async with factory() as competing_db:
+                    result = await competing_db.execute(update(Message).where(Message.id == historical_message_id, Message.uid == uid).values(content=updated_history_content))
+                    assert result.rowcount == 1
+                    if wal:
+                        await competing_db.commit()
+                        gate_release.set()
+                    if not wal:
+                        gate_release.set()
+                        await competing_db.commit()
+
+                recall_payload = json.loads(await asyncio.wait_for(recall_task, timeout=15))
+                assert recall_payload["current_session_id"] == current_session_id
+                assert [(item["content"], item["session_id"]) for item in recall_payload["chat_history"]] == [(updated_history_content, history_session_id)]
+                assert boundary_content not in [item["content"] for item in recall_payload["chat_history"]]
+                assert history_content not in [item["content"] for item in recall_payload["chat_history"]]
+
+                busy_error_codes = [code for code in sqlite_errorcodes if code & 0xFF == sqlite3.SQLITE_BUSY]
+                assert busy_error_codes
+                if wal:
+                    assert sqlite3.SQLITE_BUSY_SNAPSHOT in busy_error_codes
+
+                assert pending_user in db.new
+                await db.rollback()
+
+            async with factory() as verify_db:
+                tokens = await _tokens_for_uid(verify_db, uid)
+                token_by_message_id = {token.message_id: token for token in tokens}
+                assert set(token_by_message_id) == {historical_message_id, boundary_message_id}
+                historical_token = token_by_message_id[historical_message_id]
+                assert (historical_token.content_hash, historical_token.tokens) == (
+                    sha256(updated_history_content.encode("utf-8")).hexdigest(),
+                    ["lockmarker", "updated", "history"],
+                )
+                messages = await _messages_for_uid(verify_db, uid)
+                assert [(message.id, message.session_id, message.content) for message in messages] == [
+                    (historical_message_id, history_session_id, updated_history_content),
+                    (boundary_message_id, current_session_id, boundary_content),
+                ]
+                assert await verify_db.get(User, pending_uid) is None
+        finally:
+            gate_release.set()
+            try:
+                if recall_task is not None and not recall_task.done():
+                    recall_task.cancel()
+                if recall_task is not None:
+                    await asyncio.wait_for(asyncio.gather(recall_task, return_exceptions=True), timeout=10)
+            finally:
+                event.remove(engine.sync_engine, "handle_error", _collect_sqlite_error)
+
+
+@pytest.mark.asyncio
+async def test_longterm_recall_preserves_calculated_history_when_busy_retries_exhausted(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 BUSY 重试耗尽后仍返回历史，并在后续召回中重建缓存。"""
+    uid = "busy-retry-exhausted-account"
+    username = "busy_retry_exhausted_account"
+    profile_id = 140
+    history_session_id = "busy-retry-exhausted-history"
+    current_session_id = "busy-retry-exhausted-current"
+    history_content = "retryexhausted historical result"
+    boundary_content = "retryexhausted current boundary"
+    query = "retryexhausted"
+    get_chat_tokens_sessions: list[AsyncSession] = []
+
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        monkeypatch.setattr(longterm_memory_module, "AsyncSessionLocal", factory)
+
+        async with factory() as preparation_db:
+            await _seed_account(
+                preparation_db,
+                uid=uid,
+                username=username,
+                profiles={profile_id: 2},
+                sessions={history_session_id: profile_id, current_session_id: profile_id},
+            )
+            historical_message = await _create_message(
+                preparation_db,
+                uid=uid,
+                session_id=history_session_id,
+                profile_id=profile_id,
+                content=history_content,
+            )
+            boundary_message = await _create_message(
+                preparation_db,
+                uid=uid,
+                session_id=current_session_id,
+                profile_id=profile_id,
+                content=boundary_content,
+            )
+            assert historical_message.id is not None and boundary_message.id is not None
+            historical_message_id = historical_message.id
+            boundary_message_id = boundary_message.id
+            assert historical_message_id < boundary_message_id
+            await preparation_db.execute(delete(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == uid))
+            await preparation_db.commit()
+            profile = await preparation_db.get(Profile, profile_id)
+            assert profile is not None
+            cfg = ProfileConfig.model_validate(profile.configs)
+
+        async with factory() as caller_db:
+            executor = longterm_memory_module.LongTermMemoryExecutor(project_root=".", uid=uid)
+            executor.set_config(cfg)
+            executor.set_runtime_context(
+                db=caller_db,
+                profile=profile,
+                session_id=current_session_id,
+                source_message_id=boundary_message_id,
+            )
+            original_get_chat_tokens = search_token_crud.get_chat_tokens
+
+            async def _get_chat_tokens_with_expired_snapshot(db_session: AsyncSession, **kwargs):
+                """在每次缓存读取后用真实并发写入使当前快照失效。"""
+                tokens = await original_get_chat_tokens(db_session, **kwargs)
+                if kwargs.get("uid") != uid:
+                    return tokens
+                if any(db_session is session for session in get_chat_tokens_sessions):
+                    return tokens
+                get_chat_tokens_sessions.append(db_session)
+                attempt = len(get_chat_tokens_sessions)
+                async with factory() as competing_db:
+                    result = await competing_db.execute(update(User).where(User.uid == uid).values(username=f"{username}-{attempt}"))
+                    assert result.rowcount == 1
+                    await competing_db.commit()
+                return tokens
+
+            with monkeypatch.context() as conflict_patch:
+                conflict_patch.setattr(longterm_memory_module, "SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS", 0)
+                conflict_patch.setattr(search_token_crud, "get_chat_tokens", _get_chat_tokens_with_expired_snapshot)
+                exhausted_payload = json.loads(await asyncio.wait_for(executor.execute(operation="recall", query=query), timeout=15))
+
+            expected_attempts = longterm_memory_module.SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_ATTEMPTS + 1
+            assert len(get_chat_tokens_sessions) == expected_attempts
+            assert len({id(session) for session in get_chat_tokens_sessions}) == expected_attempts
+            assert exhausted_payload["current_session_id"] == current_session_id
+            assert [(item["role"], item["content"], item["session_id"]) for item in exhausted_payload["chat_history"]] == [(MessageRole.USER.value, history_content, history_session_id)]
+            assert boundary_content not in [item["content"] for item in exhausted_payload["chat_history"]]
+
+            async with factory() as verify_db:
+                assert await _tokens_for_uid(verify_db, uid) == []
+                assert [(message.id, message.session_id, message.content) for message in await _messages_for_uid(verify_db, uid)] == [
+                    (historical_message_id, history_session_id, history_content),
+                    (boundary_message_id, current_session_id, boundary_content),
+                ]
+
+            normal_payload = json.loads(await asyncio.wait_for(executor.execute(operation="recall", query=query), timeout=15))
+            assert normal_payload == exhausted_payload
+
+            async with factory() as verify_db:
+                tokens = await _tokens_for_uid(verify_db, uid)
+                token_by_message_id = {token.message_id: token for token in tokens}
+                assert set(token_by_message_id) == {historical_message_id, boundary_message_id}
+                assert token_by_message_id[historical_message_id].content_hash == sha256(history_content.encode("utf-8")).hexdigest()
+                assert token_by_message_id[historical_message_id].tokens == ["retryexhausted", "historical", "result"]
+                assert token_by_message_id[boundary_message_id].content_hash == sha256(boundary_content.encode("utf-8")).hexdigest()
+                assert token_by_message_id[boundary_message_id].tokens == ["retryexhausted", "current", "boundary"]
+                assert [(message.id, message.session_id, message.content) for message in await _messages_for_uid(verify_db, uid)] == [
+                    (historical_message_id, history_session_id, history_content),
+                    (boundary_message_id, current_session_id, boundary_content),
+                ]
 
 
 @pytest.mark.asyncio

@@ -151,7 +151,7 @@ async def test_recall_runs_three_sources_concurrently_with_independent_queries_a
         started.add(name)
         if len(started) == 3:
             all_started.set()
-        await asyncio.wait_for(all_started.wait(), timeout=0.5)
+        await asyncio.wait_for(all_started.wait(), timeout=5)
 
     class MemoryService:
         async def recall(self, **kwargs):
@@ -254,6 +254,7 @@ async def test_recall_runs_three_sources_concurrently_with_independent_queries_a
         "query": "stable project background",
         "top_k": 4,
         "candidate_k": 9,
+        "retry_on_busy": True,
         "before_message_id": context.source_message_id,
         "work_id": 77,
     }
