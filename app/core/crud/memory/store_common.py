@@ -1,3 +1,7 @@
+"""
+提供记忆主记录查询、整理与容量回收的公共筛选条件，统一输入字段转换、排序及事务保存方式。
+"""
+
 from typing import Any
 
 from sqlalchemy import or_
@@ -19,6 +23,7 @@ _MEMORY_RECORD_SORT_COLUMNS = {
 
 
 def _organization_record_conditions(uid_condition: Any) -> list[Any]:
+    # 构建当前已发布且可参与整理的记忆条件
     return [
         uid_condition,
         LongTermMemoryRecord.is_active.is_(True),
@@ -32,6 +37,7 @@ def _organization_record_conditions(uid_condition: Any) -> list[Any]:
 
 
 def _recallable_conditions(uid: str) -> list[Any]:
+    # 按用户复用当前可召回记忆的筛选条件
     return _organization_record_conditions(LongTermMemoryRecord.uid == uid)
 
 
@@ -43,6 +49,7 @@ def _eviction_candidate_conditions(
     vector_item_id: str | None = None,
     pending_job_id: int | None = None,
 ) -> list[Any]:
+    # 构建容量回收候选的发布、版本和作业匹配条件
     conditions: list[Any] = [
         LongTermMemoryRecord.uid == uid,
         LongTermMemoryRecord.is_active.is_(True),
@@ -65,6 +72,7 @@ def _eviction_candidate_conditions(
 
 
 def _input_data(obj_in: Any) -> dict[str, Any]:
+    # 将输入模型或字典转换为字段更新数据
     if obj_in is None:
         return {}
     if isinstance(obj_in, dict):
@@ -78,6 +86,7 @@ def _memory_record_conditions(
     keyword: str | None = None,
     memory_type: LongTermMemoryType | str | None = None,
 ) -> list[Any]:
+    # 按用户、关键字和记忆类别组合查询条件。
     conditions: list[Any] = []
     if uid is not None:
         conditions.append(LongTermMemoryRecord.uid == uid)
@@ -95,6 +104,7 @@ def _memory_record_conditions(
 
 
 def _memory_record_order_by(*, sort_by: str | None, sort_order: str):
+    # 选择排序字段与方向，并以编号保持排序稳定
     if sort_by is None:
         column = LongTermMemoryRecord.id
     else:
@@ -104,6 +114,7 @@ def _memory_record_order_by(*, sort_by: str | None, sort_order: str):
 
 
 async def _finish(db: AsyncSession, *, commit: bool) -> None:
+    # 按参数提交事务或暂存当前变更
     if commit:
         await db.commit()
     else:

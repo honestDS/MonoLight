@@ -1,3 +1,7 @@
+"""
+集中提供记忆仓库、主记录、修订历史、嵌入选择及渠道引用的数据访问实例，保持领域服务的统一导入入口。
+"""
+
 from .store_history import (
     CRUDLongTermMemoryEmbeddingDelta,
     CRUDLongTermMemoryEmbeddingRevision,

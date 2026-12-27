@@ -1,3 +1,7 @@
+"""
+管理审计准备记录、工具明细及来源关联，校验并保存轮次结论、上下文文件路径和确认有效期。
+"""
+
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -47,6 +51,7 @@ __all__ = [
 
 class CRUDAuditPreparation:
     async def get_record(self, db: AsyncSession, audit_record_id: int) -> AuditRecord | None:
+        # 按编号读取最新审计记录。
         result = await db.execute(select(AuditRecord).where(AuditRecord.id == audit_record_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -58,6 +63,7 @@ class CRUDAuditPreparation:
         session_id: str,
         decision_message_id: int,
     ) -> AuditRecord | None:
+        # 按用户会话和决定消息读取获准记录。
         result = await db.execute(
             select(AuditRecord)
             .where(
@@ -71,10 +77,12 @@ class CRUDAuditPreparation:
         return result.scalar_one_or_none()
 
     async def list_tool_details(self, db: AsyncSession, audit_record_id: int) -> list[AuditToolDetail]:
+        # 按轮次工具顺序读取明细。
         result = await db.execute(select(AuditToolDetail).where(AuditToolDetail.audit_record_id == audit_record_id).order_by(AuditToolDetail.turn_index, AuditToolDetail.id))
         return list(result.scalars().all())
 
     async def requires_high_risk_override(self, db: AsyncSession, audit_record_id: int) -> bool:
+        # 判断评分是否达到高风险确认标准。
         result = await db.execute(
             select(AuditToolDetail.id)
             .where(
@@ -86,10 +94,12 @@ class CRUDAuditPreparation:
         return result.scalar_one_or_none() is not None
 
     async def list_records_by_status(self, db: AsyncSession, status: AuditRecordStatus) -> list[AuditRecord]:
+        # 按状态和编号读取记录。
         result = await db.execute(select(AuditRecord).where(AuditRecord.status == status).order_by(AuditRecord.id).execution_options(populate_existing=True))
         return list(result.scalars().all())
 
     async def list_expired_pending_confirmations(self, db: AsyncSession) -> list[AuditRecord]:
+        # 按编号读取到达确认截止时间的待处理请求。
         result = await db.execute(
             select(AuditRecord)
             .where(
@@ -103,10 +113,12 @@ class CRUDAuditPreparation:
         return list(result.scalars().all())
 
     async def get_execution_record(self, db: AsyncSession, execution_record_id: int) -> AuditExecutionRecord | None:
+        # 按执行编号读取当前记录。
         result = await db.execute(select(AuditExecutionRecord).where(AuditExecutionRecord.id == execution_record_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
     async def get_execution_binding_for_tool_call(self, db: AsyncSession, *, new_tool_call_id: str) -> tuple[AuditRecord, AuditExecutionRecord] | None:
+        # 按执行阶段工具调用编号读取轮次与执行关联。
         result = await db.execute(
             select(AuditRecord, AuditExecutionRecord)
             .join(AuditExecutionRecord, AuditExecutionRecord.audit_record_id == AuditRecord.id)
@@ -120,6 +132,7 @@ class CRUDAuditPreparation:
         return binding
 
     async def get_running_execution_binding(self, db: AsyncSession, *, new_tool_call_id: str) -> tuple[AuditRecord, AuditExecutionRecord] | None:
+        # 核对轮次状态和执行凭证，返回活动执行关联。
         binding = await self.get_execution_binding_for_tool_call(db, new_tool_call_id=new_tool_call_id)
         if binding is None:
             return None
@@ -144,6 +157,7 @@ class CRUDAuditPreparation:
         tool_count: int,
         source_work_id: int | None = None,
     ) -> AuditRecord:
+        # 绑定来源工作、工具轮次与工作目录，创建并提交准备记录。
         await ensure_session_reply_work_claim(db)
         record = AuditRecord(
             uid=uid,
@@ -164,6 +178,7 @@ class CRUDAuditPreparation:
         return record
 
     async def associate_context_path(self, db: AsyncSession, *, audit_record_id: int, context_file_path: str, commit: bool = False) -> bool:
+        # 为准备记录登记上下文文件路径并按参数保存。
         path = Path(context_file_path)
         if not path.is_absolute():
             raise ValueError(t(ERR_AUDIT_FILE_PATH_NOT_ABSOLUTE))
@@ -196,6 +211,7 @@ class CRUDAuditPreparation:
         expires_at: datetime | None = None,
         create_confirmation_claim: bool = True,
     ) -> bool:
+        # 校验轮次与明细，保存准备结果、上下文路径和有效期并按需建立确认占用。
         if status not in _PREPARATION_STATUSES:
             raise ValueError(t(ERR_AUDIT_PREPARATION_STATUS_INVALID))
         if status == AuditRecordStatus.AUDIT_FAILED and failure_type is None:

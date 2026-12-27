@@ -1,3 +1,7 @@
+"""
+提供记忆主记录创建、版本条件更新和作业占用，支持整理组及容量候选向清理作业的交接。
+"""
+
 from collections.abc import Iterable
 from typing import Any
 
@@ -33,6 +37,7 @@ class CRUDLongTermMemoryRecordMutation:
         commit: bool = True,
         **values: Any,
     ) -> LongTermMemoryRecord:
+        # 校验输入创建用户记忆主记录并按参数保存
         data = _input_data(obj_in)
         data.pop("uid", None)
         data.update(values)
@@ -50,6 +55,7 @@ class CRUDLongTermMemoryRecordMutation:
         job_id: int,
         commit: bool = True,
     ) -> LongTermMemoryRecord:
+        # 为新记忆作业创建待发布占位记录，以数据库时间初始化
         now = await get_database_time(db)
         values = {
             "uid": uid,
@@ -82,6 +88,7 @@ class CRUDLongTermMemoryRecordMutation:
         commit: bool = True,
         **values: Any,
     ) -> LongTermMemoryRecord | None:
+        # 依据预期版本更新并推进版本，保持主键用户及创建时间稳定
         data = _input_data(obj_in)
         data.update(values)
         for key in ("id", "uid", "version", "created_at"):
@@ -105,6 +112,7 @@ class CRUDLongTermMemoryRecordMutation:
         return refreshed.scalars().first()
 
     async def update_expected_version(self, db: AsyncSession, **kwargs: Any) -> LongTermMemoryRecord | None:
+        # 通过版本条件更新入口保存主记录
         return await self.update_if_version(db, **kwargs)
 
     async def reserve_pending_mutation(
@@ -117,6 +125,7 @@ class CRUDLongTermMemoryRecordMutation:
         expected_version: int | None = None,
         commit: bool = True,
     ) -> bool:
+        # 为记忆申请待发布作业占用并按需核对版本
         conditions = [
             LongTermMemoryRecord.uid == uid,
             LongTermMemoryRecord.id == memory_id,
@@ -145,6 +154,7 @@ class CRUDLongTermMemoryRecordMutation:
         job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 按来源编号和版本为当前已发布整理组申请占用，返回整组匹配结果
         expected_by_id: dict[int, int] = {}
         for memory_id, expected_version in source_versions:
             if memory_id not in expected_by_id:
@@ -194,6 +204,7 @@ class CRUDLongTermMemoryRecordMutation:
         job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 核对容量候选版本及向量引用，为变更作业申请占用
         result = await db.execute(
             update(LongTermMemoryRecord)
             .where(
@@ -225,6 +236,7 @@ class CRUDLongTermMemoryRecordMutation:
         cleanup_job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 匹配替换作业和候选版本，将旧记忆交给清理作业并登记回收时间
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryRecord)

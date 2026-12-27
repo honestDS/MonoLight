@@ -1,3 +1,7 @@
+"""
+协调确认有效期、请求结束及交互停止，联动回复工作、后台任务、工具回执和终端收尾。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
@@ -39,6 +43,7 @@ async def sync_expired_confirmation_messages(
     audit_record_id: int,
     locale: str | None,
 ) -> None:
+    # 将确认有效期处理结果保存到工具回执，并同步确认消息。
     await _update_confirmation_tool_results(
         db,
         audit_record_id=audit_record_id,
@@ -59,6 +64,7 @@ async def stop_interactive_reply(
     session_id: str,
     locale: str | None = None,
 ) -> int:
+    # 停止会话回复及关联任务，补齐回执、刷新检索缓存并收尾终端，保存后同步状态，返回处理的回复工作数。
     cancellation_reason = t(MSG_AUDIT_STATUS_CANCELLED, locale=locale)
     terminal_sessions = []
     status_updates = []
@@ -143,6 +149,7 @@ async def stop_interactive_reply(
 
 
 async def expire_confirmation_by_session(db: AsyncSession, *, uid: str, session_id: str) -> int:
+    # 按会话处理确认有效期并同步结果消息，返回处理数量。
     record = await audit_crud.get_confirmation_claim(db, uid=uid, session_id=session_id)
     expired_count = await audit_crud.expire_confirmation_by_session(db, uid=uid, session_id=session_id)
     if expired_count and record is not None and record.id is not None:
@@ -155,6 +162,7 @@ async def expire_confirmation_by_session(db: AsyncSession, *, uid: str, session_
 
 
 async def cancel_confirmation_by_session(db: AsyncSession, *, uid: str, session_id: str, locale: str | None = None) -> int:
+    # 按会话结束当前待确认请求并返回处理数量。
     record = await audit_crud.get_confirmation_claim(db, uid=uid, session_id=session_id)
     if record is None or record.id is None:
         return 0

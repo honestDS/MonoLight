@@ -1,3 +1,7 @@
+"""
+维护确认工具结果的校验、版本与用户决定，协调确认请求结束时的消息同步。
+"""
+
 import json
 from typing import Literal
 
@@ -45,6 +49,7 @@ async def get_pending_tool_results(
     tool_call_ids: list[str],
     audit_record_id: int | None = None,
 ) -> dict[str, Message] | None:
+    # 校验调用集合与待确认或获准执行的工具回执并返回对应消息。
     if (audit_record_id is None and before_message_id is None) or not tool_call_ids or len(set(tool_call_ids)) != len(tool_call_ids):
         return None
 
@@ -103,6 +108,7 @@ async def replace_pending_tool_result(
     tool_execution_status: Literal["succeeded", "failed", "execution_unknown"] | None = None,
     audit_record_id: int | None = None,
 ) -> str | None:
+    # 保留确认原文替换结果，按审计关联追加版本或更新消息，事务由调用方提交。
     replacement_content = content
     confirmation_decision = None
     try:
@@ -180,6 +186,7 @@ async def _update_confirmation_tool_results(
     expected_statuses: tuple[AuditRecordStatus, ...] = (AuditRecordStatus.PENDING,),
     selected_tool_call_ids: set[str] | None = None,
 ) -> int:
+    # 按预期状态和选定调用更新结果及版本，并返回更新数量。
     expected_status_values = {expected_status.value for expected_status in expected_statuses}
     record = await audit_crud.get_record(db, audit_record_id)
     if record is None or record.source_assistant_message_id is None:
@@ -281,6 +288,7 @@ async def _get_cancelled_structured_tool_results(
     *,
     record,
 ) -> list[InternalMessage]:
+    # 按确认结束状态校验并还原关联工具回执。
     if record.id is None:
         raise LookupError(record.id)
     stored_messages = await _get_structured_tool_result_messages(
@@ -392,6 +400,7 @@ async def supersede_persisted_pending_confirmation_bundle(
     uid: str,
     session_id: str,
 ) -> list[InternalMessage]:
+    # 新用户输入到达时结束原确认请求，并返回对应工具结果。
     record = await audit_crud.get_record(db, audit_record_id)
     if record is None or record.uid != uid or record.session_id != session_id:
         raise LookupError(audit_record_id)
@@ -414,6 +423,7 @@ async def update_confirmation_tool_results_for_decision(
     decision: ConfirmationDecision,
     raw_message: str,
 ) -> int:
+    # 将用户决定和原文同步到工具结果。
     status = AuditRecordStatus.EXECUTING if decision in {ConfirmationDecision.APPROVE, ConfirmationDecision.IGNORE} else AuditRecordStatus.REJECTED
     return await _update_confirmation_tool_results(
         db,

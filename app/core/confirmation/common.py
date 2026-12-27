@@ -1,3 +1,7 @@
+"""
+定义确认决定、输入关键词、状态文案映射，以及消息同步和请求结束结果的数据结构，供确认流程共享。
+"""
+
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any

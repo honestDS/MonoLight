@@ -1,3 +1,7 @@
+"""
+提供知识库嵌入迁移的来源边界、分页快照与增量记录存取，支持切换时批量同步文档和托管知识的向量引用，事务由调用方提交。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,6 +28,7 @@ class KnowledgeMigrationSnapshotBoundary:
 
     @property
     def logical_boundary(self) -> int:
+        # 计算两类来源共用的逻辑游标上界。
         return self.document_max_id + self.managed_max_id
 
 
@@ -43,6 +48,7 @@ class CRUDKnowledgeBaseMigration:
         uid: str,
         knowledge_base_id: int,
     ) -> KnowledgeMigrationSnapshotBoundary:
+        # 读取迁移来源总数及文档和托管知识的编号上界。
         document_max_id = int(
             (
                 await db.scalar(
@@ -79,6 +85,7 @@ class CRUDKnowledgeBaseMigration:
         cursor: int,
         limit: int,
     ) -> list[KnowledgeMigrationSnapshotRecord]:
+        # 在指定上界内依次翻页读取两类来源并返回统一游标记录。
         if limit <= 0:
             return []
         records: list[KnowledgeMigrationSnapshotRecord] = []
@@ -155,6 +162,7 @@ class CRUDKnowledgeBaseMigration:
         uid: str,
         knowledge_base_id: int,
     ) -> list[KnowledgeMigrationSnapshotRecord]:
+        # 读取当前文档及可召回托管知识组成迁移来源。
         documents = list((await db.execute(select(KnowledgeBaseDocument).where(KnowledgeBaseDocument.knowledge_base_id == knowledge_base_id).order_by(KnowledgeBaseDocument.id.asc()))).scalars().all())
         managed_items = list(
             (
@@ -204,6 +212,7 @@ class CRUDKnowledgeBaseMigration:
         source_type: KnowledgeBaseMigrationSourceType,
         source_id: int,
     ) -> KnowledgeBaseDocument | ManagedKnowledgeItem | None:
+        # 按来源类别编号读取当前迁移主数据。
         if source_type == KnowledgeBaseMigrationSourceType.USER_DOCUMENT:
             return await db.scalar(
                 select(KnowledgeBaseDocument).where(
@@ -227,6 +236,7 @@ class CRUDKnowledgeBaseMigration:
         *,
         delta: KnowledgeBaseEmbeddingDelta,
     ) -> KnowledgeBaseEmbeddingDelta:
+        # 暂存迁移增量并回读生成字段。
         db.add(delta)
         await db.flush()
         await db.refresh(delta)
@@ -242,6 +252,7 @@ class CRUDKnowledgeBaseMigration:
         sequence_end: int,
         limit: int,
     ) -> list[KnowledgeBaseEmbeddingDelta]:
+        # 按迁移作业和序号范围顺序读取增量。
         result = await db.execute(
             select(KnowledgeBaseEmbeddingDelta)
             .where(
@@ -264,6 +275,7 @@ class CRUDKnowledgeBaseMigration:
         sequence: int,
         applied_at: datetime,
     ) -> bool:
+        # 登记指定增量应用时间与完成状态并返回更新结果。
         result = await db.execute(
             update(KnowledgeBaseEmbeddingDelta)
             .where(
@@ -294,6 +306,7 @@ class CRUDKnowledgeBaseMigration:
         knowledge_base_id: int,
         updates: list[tuple[int, list[str]]],
     ) -> bool:
+        # 批量更新文档分块向量编号及数量，返回整批匹配结果。
         if not updates:
             return True
         statement = (
@@ -330,6 +343,7 @@ class CRUDKnowledgeBaseMigration:
         knowledge_base_id: int,
         updates: list[tuple[int, int, list[str]]],
     ) -> bool:
+        # 按主数据版本及整理占用条件批量更新托管知识向量和索引版本。
         if not updates:
             return True
         statement = (

@@ -1,3 +1,7 @@
+"""
+保存审计工具结果的历史版本，同步对应消息内容并推进会话上下文内容版本。
+"""
+
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -21,6 +25,7 @@ class CRUDAuditToolResultVersion(CRUDBase[AuditToolResultVersion, AuditToolResul
         content: str,
         commit: bool = True,
     ) -> AuditToolResultVersion:
+        # 为原工具调用追加结果版本，同步对应消息和会话上下文版本，按参数保存。
         latest_version_result = await db.execute(
             select(func.max(AuditToolResultVersion.version_no)).where(
                 AuditToolResultVersion.audit_record_id == audit_record_id,

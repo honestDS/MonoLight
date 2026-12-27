@@ -1,3 +1,7 @@
+"""
+统一提供确认决定解析、待确认消息保存、工具结果更新、状态通知及确认请求生命周期协调能力。
+"""
+
 from .common import CONFIRMATION_DECISION_FIELD as CONFIRMATION_DECISION_FIELD
 from .common import REJECTION_SOURCE_FIELD as REJECTION_SOURCE_FIELD
 from .common import ConfirmationDecision as ConfirmationDecision

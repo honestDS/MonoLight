@@ -1,3 +1,7 @@
+"""
+按审计记录同步确认消息内容，区分事务内保存与提交后的状态广播。
+"""
+
 import json
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +33,7 @@ async def _sync_confirmation_message_status_projection(
     audit_record_id: int,
     commit: bool,
 ) -> ConfirmationMessageProjection | None:
+    # 按当前审计状态有条件更新确认消息并返回待通知变化；
     for _ in range(3):
         record = await audit_crud.get_record(db, audit_record_id)
         if record is None or record.id is None:
@@ -84,6 +89,7 @@ async def update_confirmation_message_status(
     audit_record_id: int,
     commit: bool = True,
 ) -> bool:
+    # 同步确认消息状态，独立提交时广播变化。
     projection = await _sync_confirmation_message_status_projection(
         db,
         audit_record_id=audit_record_id,

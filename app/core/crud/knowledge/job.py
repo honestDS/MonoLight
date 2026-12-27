@@ -1,3 +1,7 @@
+"""
+维护知识作业的创建、领取、执行占用续期、完成登记和恢复调度，并在事务提交后安排作业通知。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -60,6 +64,7 @@ def _notify_knowledge_job(
     job_id: int,
     changed: bool = True,
 ) -> None:
+    # 为状态变化安排事务提交后通知。
     if not changed:
         return
     notify_after_commit(
@@ -72,6 +77,7 @@ def _notify_knowledge_job(
 
 
 def is_system_cleanup_operation(operation: KnowledgeJobOperation | str) -> bool:
+    # 识别系统持续维护的清理类型。
     try:
         return KnowledgeJobOperation(operation) in _SYSTEM_CLEANUP_OPERATIONS
     except (TypeError, ValueError):
@@ -79,6 +85,7 @@ def is_system_cleanup_operation(operation: KnowledgeJobOperation | str) -> bool:
 
 
 def is_organization_operation(operation: KnowledgeJobOperation | str) -> bool:
+    # 识别自动或手动整理作业。
     try:
         return KnowledgeJobOperation(operation) in _ORGANIZATION_OPERATIONS
     except (TypeError, ValueError):
@@ -86,6 +93,7 @@ def is_organization_operation(operation: KnowledgeJobOperation | str) -> bool:
 
 
 def is_organization_mutation_operation(operation: KnowledgeJobOperation | str) -> bool:
+    # 识别整理产生的主数据变更。
     try:
         return KnowledgeJobOperation(operation) == KnowledgeJobOperation.ORGANIZE_MUTATION
     except (TypeError, ValueError):
@@ -93,6 +101,7 @@ def is_organization_mutation_operation(operation: KnowledgeJobOperation | str) -
 
 
 def _claim_dependency_condition():
+    # 构建作业领取的父子依赖条件。
     parent_job = aliased(KnowledgeJob)
     cleanup_parent_terminal = and_(
         KnowledgeJob.operation == KnowledgeJobOperation.MANAGED_VECTOR_CLEANUP,
@@ -167,6 +176,7 @@ class KnowledgeJobCancelResult:
 
 
 def _resolve_owner(owner: str | None, worker_id: str | None = None) -> str:
+    # 统一并校验领取者标识。
     if owner and worker_id and owner != worker_id:
         raise ValueError(t(ERR_KNOWLEDGE_JOB_OWNER_MISMATCH))
     resolved = owner or worker_id
@@ -177,16 +187,19 @@ def _resolve_owner(owner: str | None, worker_id: str | None = None) -> str:
 
 class CRUDKnowledgeJob:
     async def get_by_id(self, db: AsyncSession, *, uid: str, job_id: int) -> KnowledgeJob | None:
+        # 按用户和编号读取最新作业。
         result = await db.execute(select(KnowledgeJob).where(KnowledgeJob.uid == uid, KnowledgeJob.id == job_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
     async def lock_by_id(self, db: AsyncSession, *, uid: str, job_id: int) -> KnowledgeJob | None:
+        # 为指定作业取得变更锁并刷新读取。
         await db.execute(update(KnowledgeJob).where(KnowledgeJob.uid == uid, KnowledgeJob.id == job_id).values(updated_at=KnowledgeJob.updated_at).execution_options(synchronize_session=False))
         await db.flush()
         result = await db.execute(select(KnowledgeJob).where(KnowledgeJob.uid == uid, KnowledgeJob.id == job_id).with_for_update().execution_options(populate_existing=True))
         return result.scalars().first()
 
     async def get_by_ids(self, db: AsyncSession, *, uid: str, job_ids: Iterable[int]) -> list[KnowledgeJob]:
+        # 批量读取用户指定作业。
         normalized_ids = sorted({job_id for job_id in job_ids if isinstance(job_id, int) and not isinstance(job_id, bool) and job_id > 0})
         if not normalized_ids:
             return []
@@ -208,6 +221,7 @@ class CRUDKnowledgeJob:
         parent_job_id: int,
         statuses: Iterable[KnowledgeJobStatus | str] | None = None,
     ) -> list[KnowledgeJob]:
+        # 按父作业和状态读取子作业。
         if not isinstance(parent_job_id, int) or isinstance(parent_job_id, bool) or parent_job_id <= 0:
             return []
 
@@ -229,6 +243,7 @@ class CRUDKnowledgeJob:
         knowledge_base_id: int,
         excluded_job_id: int,
     ) -> bool:
+        # 在指定作业以外查找知识库活动作业。
         result = await db.execute(
             select(KnowledgeJob.id)
             .where(
@@ -259,6 +274,7 @@ class CRUDKnowledgeJob:
         operations: Iterable[KnowledgeJobOperation | str] | None = None,
         statuses: Iterable[KnowledgeJobStatus | str] | None = None,
     ) -> tuple[list[KnowledgeJob], int]:
+        # 按操作与状态分页读取知识库作业及总数。
         if not isinstance(knowledge_base_id, int) or isinstance(knowledge_base_id, bool) or knowledge_base_id <= 0:
             return [], 0
 
@@ -300,6 +316,7 @@ class CRUDKnowledgeJob:
         knowledge_base_id: int,
         targets: Iterable[tuple[int, int]],
     ) -> dict[tuple[int, int], KnowledgeJob]:
+        # 按目标知识及版本读取最新发布作业。
         normalized_targets = sorted({(knowledge_id, expected_version) for knowledge_id, expected_version in targets if isinstance(knowledge_id, int) and not isinstance(knowledge_id, bool) and knowledge_id > 0 and isinstance(expected_version, int) and not isinstance(expected_version, bool) and expected_version > 0})
         if not normalized_targets:
             return {}
@@ -329,6 +346,7 @@ class CRUDKnowledgeJob:
         return latest
 
     async def get_by_dedupe_key(self, db: AsyncSession, *, uid: str, dedupe_key: str) -> KnowledgeJob | None:
+        # 按用户与重复识别标识读取作业。
         result = await db.execute(select(KnowledgeJob).where(KnowledgeJob.uid == uid, KnowledgeJob.dedupe_key == dedupe_key).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -339,6 +357,7 @@ class CRUDKnowledgeJob:
         uid: str,
         active_change_key: str,
     ) -> KnowledgeJob | None:
+        # 按用户与活动变更标识读取作业。
         result = await db.execute(
             select(KnowledgeJob)
             .where(
@@ -357,6 +376,7 @@ class CRUDKnowledgeJob:
         commit: bool = True,
         **values: Any,
     ) -> tuple[KnowledgeJob, bool]:
+        # 依据重复识别标识创建或复用作业，新增时安排提交通知并返回新增标记。
         job = KnowledgeJob.model_validate({"uid": uid, **values})
         try:
             async with db.begin_nested():
@@ -384,6 +404,7 @@ class CRUDKnowledgeJob:
         commit: bool = True,
         **values: Any,
     ) -> KnowledgeJob:
+        # 创建已分配执行占用的运行作业并登记领取者有效期与首次尝试。
         resolved_owner = _resolve_owner(owner, worker_id)
         if lease_seconds < 1:
             raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="lease_seconds"))
@@ -417,6 +438,7 @@ class CRUDKnowledgeJob:
         job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 回收排队准备阶段指定作业并返回结果。
         result = await db.execute(
             delete(KnowledgeJob).where(
                 KnowledgeJob.uid == uid,
@@ -441,6 +463,7 @@ class CRUDKnowledgeJob:
         expected_version: int,
         commit: bool = True,
     ) -> KnowledgeJob | None:
+        # 为排队准备作业绑定目标知识及预期版本。
         result = await db.execute(
             update(KnowledgeJob)
             .where(
@@ -473,6 +496,7 @@ class CRUDKnowledgeJob:
         payload: dict[str, Any],
         commit: bool = True,
     ) -> KnowledgeJob | None:
+        # 依据当前领取者与有效执行占用保存载荷。
         now = await get_database_time(db)
         result = await db.execute(
             update(KnowledgeJob)
@@ -502,6 +526,7 @@ class CRUDKnowledgeJob:
         operation: KnowledgeJobOperation,
         limit: int = 100,
     ) -> list[KnowledgeJob]:
+        # 按结束时间读取指定类型已完成处理的作业。
         if limit <= 0:
             return []
         result = await db.execute(
@@ -522,6 +547,7 @@ class CRUDKnowledgeJob:
         enabled_operations: Iterable[KnowledgeJobOperation | str],
         parent_job_ids: Iterable[int] | None = None,
     ) -> float | None:
+        # 依据数据库时间与依赖计算下批可领取作业等待时长。
         operations = [KnowledgeJobOperation(operation) for operation in enabled_operations]
         if not operations:
             return None
@@ -554,6 +580,7 @@ class CRUDKnowledgeJob:
         parent_job_ids: Iterable[int] | None = None,
         limit: int = 20,
     ) -> list[KnowledgeJob]:
+        # 按操作依赖与可用时间读取待领取作业。
         operations = [KnowledgeJobOperation(operation) for operation in enabled_operations]
         limit = min(max(limit, 0), 100)
         if not operations or limit == 0:
@@ -588,6 +615,7 @@ class CRUDKnowledgeJob:
         enabled_operations: Iterable[KnowledgeJobOperation | str] | None = None,
         commit: bool = True,
     ) -> KnowledgeJob | None:
+        # 以条件更新领取可用时间已到达的作业并登记执行占用和尝试数。
         resolved_owner = _resolve_owner(owner, worker_id)
         if lease_seconds < 1:
             raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="lease_seconds"))
@@ -639,6 +667,7 @@ class CRUDKnowledgeJob:
         owner: str | None = None,
         worker_id: str | None = None,
     ) -> KnowledgeJob | None:
+        # 核对领取者与有效期读取当前运行作业。
         resolved_owner = _resolve_owner(owner, worker_id)
         now = await get_database_time(db)
         result = await db.execute(
@@ -665,6 +694,7 @@ class CRUDKnowledgeJob:
         lease_seconds: int = 300,
         commit: bool = True,
     ) -> bool:
+        # 为有效领取者延长执行占用期限。
         resolved_owner = _resolve_owner(owner, worker_id)
         if lease_seconds < 1:
             raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="lease_seconds"))
@@ -697,6 +727,7 @@ class CRUDKnowledgeJob:
         job_id: int,
         updated_at,
     ) -> None:
+        # 清理作业在托管知识上的待发布引用。
         await db.execute(
             update(ManagedKnowledgeItem)
             .where(
@@ -719,6 +750,7 @@ class CRUDKnowledgeJob:
         error: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 核对执行占用及整理子作业进度，保存结论回收活动占用并安排提交通知。
         now = await get_database_time(db)
         conditions: list[Any] = [
             KnowledgeJob.uid == uid,
@@ -781,6 +813,7 @@ class CRUDKnowledgeJob:
         result: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> bool:
+        # 保存已完成结果及结束信息。
         return await self._mark_terminal(
             db,
             uid=uid,
@@ -802,6 +835,7 @@ class CRUDKnowledgeJob:
         result: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> bool:
+        # 保存处理诊断及结束信息并完成待发布引用收尾。
         return await self._mark_terminal(
             db,
             uid=uid,
@@ -823,6 +857,7 @@ class CRUDKnowledgeJob:
         error: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 响应作业结束请求并完成引用收尾。
         return await self._mark_terminal(
             db,
             uid=uid,
@@ -844,6 +879,7 @@ class CRUDKnowledgeJob:
         delay_seconds: int,
         commit: bool = True,
     ) -> bool:
+        # 登记后续重试时间与诊断并释放执行占用安排通知。
         now = await get_database_time(db)
         result = await db.execute(
             update(KnowledgeJob)
@@ -882,6 +918,7 @@ class CRUDKnowledgeJob:
         max_attempts_error: str | None = None,
         commit: bool = True,
     ) -> KnowledgeJobRecoveryResult:
+        # 按执行占用截止时间和作业类型恢复调度，汇总重试与结束记录。
         now = await get_database_time(db)
         result = await db.execute(
             select(KnowledgeJob).where(
@@ -973,6 +1010,7 @@ class CRUDKnowledgeJob:
         job_id: int,
         commit: bool = True,
     ) -> KnowledgeJobCancelResult:
+        # 根据进度受理停止请求，直接结束排队作业或向运行作业登记停止意向。
         job = await self.lock_by_id(db, uid=uid, job_id=job_id)
         if job is None:
             return KnowledgeJobCancelResult(job=None, accepted=False, changed=False)
@@ -1063,6 +1101,7 @@ class CRUDKnowledgeJob:
         max_attempts_error: str,
         commit: bool = True,
     ) -> bool:
+        # 进程收尾时按作业类型及进度交还执行占用并登记后续调度或结束结果。
         job = await self.get_by_id(db, uid=uid, job_id=job_id)
         if job is None or job.status != KnowledgeJobStatus.RUNNING or job.locked_by != owner:
             return False

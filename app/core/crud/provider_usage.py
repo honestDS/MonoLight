@@ -1,3 +1,7 @@
+"""
+请求用量明细去重、每日汇总累加和到期明细清理，由调用方提交事务。
+"""
+
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
@@ -33,16 +37,19 @@ _DETAIL_COMPARE_FIELDS = tuple(column.name for column in ProviderUsageDetail.__t
 
 
 def _unsupported_database(dialect_name: str) -> RuntimeError:
+    # 准备数据库类型检查所需的运行时反馈。
     return RuntimeError(t(ERR_DATABASE_TYPE_UNSUPPORTED, database_type=dialect_name))
 
 
 def _utc_naive(value: datetime) -> datetime:
+    # 统一UTC比较时间
     if value.tzinfo is not None:
         return value.astimezone(UTC).replace(tzinfo=None)
     return value
 
 
 def _bucket_key(detail: ProviderUsageDetail, usage_date) -> str:
+    # 按日期渠道模型等维度生成汇总标识
     dimensions = [
         usage_date.isoformat(),
         detail.type,
@@ -58,10 +65,12 @@ def _bucket_key(detail: ProviderUsageDetail, usage_date) -> str:
 
 
 def _details_match(existing: ProviderUsageDetail, detail: ProviderUsageDetail) -> bool:
+    # 比较重复请求用量内容一致性
     return all(getattr(existing, field) == getattr(detail, field) for field in _DETAIL_COMPARE_FIELDS)
 
 
 def _daily_values(detail: ProviderUsageDetail, usage_date, bucket_key: str) -> dict[str, object]:
+    # 构建单次请求对每日汇总的计数贡献与指标上报数。
     values: dict[str, object] = {
         "bucket_key": bucket_key,
         "usage_date": usage_date,
@@ -82,6 +91,7 @@ def _daily_values(detail: ProviderUsageDetail, usage_date, bucket_key: str) -> d
 
 
 def _daily_upsert(dialect_name: str, values: dict[str, object]):
+    # 按SQLite/MySQL生成汇总累加语句
     if dialect_name == "sqlite":
         statement = sqlite_insert(ProviderUsageDaily).values(**values)
         return statement.on_conflict_do_update(
@@ -97,10 +107,12 @@ def _daily_upsert(dialect_name: str, values: dict[str, object]):
 
 
 def _counter_updates(incoming) -> dict[str, object]:
+    # 生成各累计计数的增量更新
     return {field: getattr(ProviderUsageDaily, field) + getattr(incoming, field) for field in _COUNTER_FIELDS}
 
 
 def _cleanup_marker_insert(dialect_name: str):
+    # 初始化清理时间标记并保留已有值
     values = {"key": _CLEANUP_SETTING_KEY, "value": ""}
     if dialect_name == "sqlite":
         return sqlite_insert(SystemSetting).values(**values).on_conflict_do_nothing(index_elements=[SystemSetting.key])
@@ -111,6 +123,7 @@ def _cleanup_marker_insert(dialect_name: str):
 
 class CRUDProviderUsage:
     async def create_once(self, db: AsyncSession, detail: ProviderUsageDetail) -> bool:
+        # 保存新请求明细并累加每日汇总，按请求编号与内容确认保存结果。
         dialect_name = db.get_bind().dialect.name
         if dialect_name not in {"sqlite", "mysql"}:
             raise _unsupported_database(dialect_name)
@@ -135,6 +148,7 @@ class CRUDProviderUsage:
         return True
 
     async def cleanup_if_due(self, db: AsyncSession, *, now: datetime) -> int:
+        # 取得到期清理资格后删除24小时前明细并返回数量
         dialect_name = db.get_bind().dialect.name
         if dialect_name not in {"sqlite", "mysql"}:
             raise _unsupported_database(dialect_name)

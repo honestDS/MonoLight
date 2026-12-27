@@ -1,3 +1,7 @@
+"""
+组合记忆变更作业的查询、领取、完成登记和运行控制能力，统一导出作业数据访问实例与停止请求结果。
+"""
+
 from .job_claim import CRUDLongTermMemoryMutationJobClaim
 from .job_common import (
     MemoryJobCancelResult as MemoryJobCancelResult,

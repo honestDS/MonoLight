@@ -1,3 +1,7 @@
+"""
+维护记忆在整理、待发布、召回暂停和回收期间的状态衔接，依据版本及作业归属发布内容或完成记录收尾。
+"""
+
 from collections.abc import Iterable
 from typing import Any
 
@@ -31,6 +35,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 核对来源组版本固定标记和向量引用，为整理作业释放记忆键及内容摘要占用
         raw_states = list(source_states)
         normalized_states: dict[int, tuple[int, bool, str]] = {}
         for memory_id, version, pinned, vector_item_id in raw_states:
@@ -88,6 +93,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         cleanup_job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 核对合并作业及来源状态，将来源记忆交给清理作业并登记回收时间
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryRecord)
@@ -129,6 +135,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         expected_version: int,
         commit: bool = True,
     ) -> bool:
+        # 按待发布作业及版本登记召回暂停标记和来源作业
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryRecord)
@@ -160,6 +167,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         expected_version: int,
         commit: bool = True,
     ) -> bool:
+        # 将匹配版本与清理作业的记忆转入回收范围并记录时间
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryRecord)
@@ -192,6 +200,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         vector_item_id: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 为版本匹配的回收中记忆登记后续清理作业，并按需核对向量
         conditions = [
             LongTermMemoryRecord.uid == uid,
             LongTermMemoryRecord.id == memory_id,
@@ -224,6 +233,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         suppressed_by_job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 核对当前版本及来源作业后恢复召回并回收暂停标记
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryRecord)
@@ -258,6 +268,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         values: dict[str, Any],
         commit: bool = True,
     ) -> LongTermMemoryRecord | None:
+        # 核对待发布作业和原版本，发布下一版本及索引引用并回收作业占用
         allowed = {
             "memory_key",
             "memory_type",
@@ -328,6 +339,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         expected_version: int,
         commit: bool = True,
     ) -> bool:
+        # 依据清理作业和版本回收内容键及向量引用，保留主记录历史身份
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryRecord)
@@ -366,6 +378,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         expected_version: int,
         commit: bool = True,
     ) -> bool:
+        # 核对清理作业和版本后回收主记录并返回结果
         result = await db.execute(
             delete(LongTermMemoryRecord).where(
                 LongTermMemoryRecord.uid == uid,
@@ -380,6 +393,7 @@ class CRUDLongTermMemoryRecordLifecycle:
         return (result.rowcount or 0) == 1
 
     async def delete(self, db: AsyncSession, *, uid: str, memory_id: int, commit: bool = True) -> LongTermMemoryRecord | None:
+        # 按用户及编号回收主记录并返回原记录
         record = await self.get_by_id(db, uid=uid, memory_id=memory_id)
         if record is None:
             return None

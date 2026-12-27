@@ -1,3 +1,7 @@
+"""
+维护记忆作业的重试调度、停止请求和进程收尾，按领取状态回收执行占用及主记录关联，并保存运行状态变化。
+"""
+
 from datetime import timedelta
 from typing import Any
 
@@ -44,6 +48,7 @@ class CRUDLongTermMemoryMutationJobControl:
         delay_seconds: int = 0,
         commit: bool = True,
     ) -> bool:
+        # 核对领取者有效期，登记后续重试时间并交还执行占用
         owner = _resolve_owner(owner, worker_id)
         delay_seconds = _validate_duration(delay_seconds, field="delay_seconds")
         now = await get_database_time(db)
@@ -83,6 +88,7 @@ class CRUDLongTermMemoryMutationJobControl:
         max_attempts_error: str | None = None,
         commit: bool = True,
     ) -> MemoryJobRecoveryResult:
+        # 按占用截止时间、停止意向及尝试次数恢复作业，汇总重新调度与结束记录
         delay_seconds = _validate_duration(delay_seconds, field="delay_seconds")
         now = await get_database_time(db)
         result = await db.execute(
@@ -190,7 +196,9 @@ class CRUDLongTermMemoryMutationJobControl:
         job_id: int,
         commit: bool = True,
     ) -> MemoryJobCancelResult:
+        # 根据进度受理停止请求，直接结束排队作业或为运行作业登记停止意向
         async def read_current() -> LongTermMemoryMutationJob | None:
+            # 回读当前用户作业以核对停止请求前后状态
             job_result = await db.execute(select(LongTermMemoryMutationJob).where(LongTermMemoryMutationJob.uid == uid, LongTermMemoryMutationJob.id == job_id).execution_options(populate_existing=True))
             return job_result.scalars().first()
 
@@ -300,6 +308,7 @@ class CRUDLongTermMemoryMutationJobControl:
         owner: str | None = None,
         worker_id: str | None = None,
     ) -> LongTermMemoryMutationJob | None:
+        # 核对领取者与有效期读取运行作业
         owner = _resolve_owner(owner, worker_id)
         now = await get_database_time(db)
         result = await db.execute(
@@ -324,6 +333,7 @@ class CRUDLongTermMemoryMutationJobControl:
         owner: str | None = None,
         worker_id: str | None = None,
     ) -> bool:
+        # 读取有效运行作业的停止请求标记
         job = await self.get_active_claim(
             db,
             uid=uid,
@@ -345,6 +355,7 @@ class CRUDLongTermMemoryMutationJobControl:
         max_attempts_error: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 进程收尾时依据停止意向及尝试次数交还占用，登记重试或结束状态
         owner = _resolve_owner(owner, worker_id)
         delay_seconds = _validate_duration(delay_seconds, field="delay_seconds")
         now = await get_database_time(db)
@@ -439,6 +450,7 @@ class CRUDLongTermMemoryMutationJobControl:
         clear_active_mutation_key: bool = False,
         **values: Any,
     ) -> LongTermMemoryMutationJob | None:
+        # 按允许字段更新状态，按参数回收活动变更及主记录引用，并安排提交后通知
         status = LongTermMemoryMutationStatus(status)
         if clear_active_mutation_key and status not in {
             LongTermMemoryMutationStatus.SUCCEEDED,

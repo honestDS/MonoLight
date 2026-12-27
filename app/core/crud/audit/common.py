@@ -1,3 +1,7 @@
+"""
+提供审计文件快照校验、状态范围定义及带前置条件的状态更新语句，供确认与执行数据访问共用。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -36,6 +40,7 @@ _FINAL_EXECUTION_STATUSES = {
 
 
 def _validate_file_snapshots(file_snapshots: Any) -> list[dict[str, Any]]:
+    # 规范并复制审计文件快照列表。
     if not isinstance(file_snapshots, list):
         raise ValueError(t(ERR_AUDIT_FILE_SNAPSHOTS_INVALID))
     validated: list[dict[str, Any]] = []
@@ -47,6 +52,7 @@ def _validate_file_snapshots(file_snapshots: Any) -> list[dict[str, Any]]:
 
 
 def build_audit_status_update(audit_record_id: int, expected_status: AuditRecordStatus, **values: Any):
+    # 构建按记录编号及预期状态更新审计记录的语句。
     return (
         update(AuditRecord)
         .where(
@@ -69,6 +75,7 @@ def build_pending_execution_claim_update(
     decision_raw_message: str,
     decided_by: str,
 ):
+    # 构建有效确认占用下领取执行权限并登记用户决定的语句。
     claim_exists = select(AuditConfirmationClaim.id).where(
         AuditConfirmationClaim.audit_record_id == audit_record_id,
         AuditConfirmationClaim.uid == uid,
@@ -101,6 +108,7 @@ def build_pending_execution_claim_update(
 
 
 def build_passed_execution_claim_update(*, audit_record_id: int, now: datetime, claim_token: str):
+    # 构建已通过审计轮次的执行领取语句。
     return build_audit_status_update(
         audit_record_id,
         AuditRecordStatus.PASSED,

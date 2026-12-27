@@ -1,3 +1,7 @@
+"""
+依据消息结构、附件信息和确认规则识别用户决定。
+"""
+
 from .common import (
     _APPROVE_WORDS,
     _CONFIRMATION_CANDIDATE_WORDS,
@@ -19,6 +23,7 @@ def _normalize_confirmation_message(
     attachments: list[str] | None = None,
     has_quote: bool = False,
 ) -> str | None:
+    # 提取可直接参与确认的有效文本并统一比较形式。
     if not isinstance(message, str) or attachments or has_quote:
         return None
     normalized = message.strip()
@@ -33,6 +38,7 @@ def is_confirmation_candidate(
     attachments: list[str] | None = None,
     has_quote: bool = False,
 ) -> bool:
+    # 判断消息是否为确认关键词。
     lowered = _normalize_confirmation_message(
         message,
         attachments=attachments,
@@ -48,6 +54,7 @@ def parse_confirmation_decision(
     has_quote: bool = False,
     requires_high_risk_override: bool = False,
 ) -> ConfirmationDecision | None:
+    # 按普通确认或高风险确认规则解析用户决定。
     lowered = _normalize_confirmation_message(
         message,
         attachments=attachments,
@@ -66,6 +73,7 @@ def parse_confirmation_decision(
 
 
 def message_has_quote(raw_message: object) -> bool:
+    # 从顶层字段和消息条目识别引用。
     if not isinstance(raw_message, dict):
         return False
     quote_keys = {

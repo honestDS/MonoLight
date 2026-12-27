@@ -1,3 +1,7 @@
+"""
+保存用户记忆仓库配置与运行状态，维护嵌入初始启用、迁移进度及嵌入选择凭证的数据访问。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -31,6 +35,7 @@ __all__ = [
 
 class CRUDLongTermMemoryStore:
     async def count_repair_required(self, db: AsyncSession, *, uid: str | None) -> int:
+        # 统计用户范围内待修复索引的记忆仓库数量
         statement = select(func.count()).select_from(LongTermMemoryStore).where(LongTermMemoryStore.index_status == LongTermMemoryIndexStatus.FAILED)
         if uid is not None:
             statement = statement.where(LongTermMemoryStore.uid == uid)
@@ -38,10 +43,12 @@ class CRUDLongTermMemoryStore:
         return result.scalar_one()
 
     async def get_by_uid(self, db: AsyncSession, *, uid: str) -> LongTermMemoryStore | None:
+        # 按用户读取仓库当前记录
         result = await db.execute(select(LongTermMemoryStore).where(LongTermMemoryStore.uid == uid).execution_options(populate_existing=True))
         return result.scalars().first()
 
     async def delete_by_uid(self, db: AsyncSession, *, uid: str) -> int:
+        # 按用户回收仓库及关联数据库记录，返回仓库数量
         await db.execute(delete(LongTermMemoryMutationJob).where(LongTermMemoryMutationJob.uid == uid))
         await db.execute(delete(LongTermMemoryEmbeddingDelta).where(LongTermMemoryEmbeddingDelta.uid == uid))
         await db.execute(delete(LongTermMemoryRevision).where(LongTermMemoryRevision.uid == uid))
@@ -53,6 +60,7 @@ class CRUDLongTermMemoryStore:
         return result.rowcount or 0
 
     async def get_snapshot_by_uid(self, db: AsyncSession, *, uid: str) -> LongTermMemoryStore | None:
+        # 读取用户仓库当前状态供变更核对
         result = await db.execute(select(LongTermMemoryStore).where(LongTermMemoryStore.uid == uid).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -63,6 +71,7 @@ class CRUDLongTermMemoryStore:
         uid: str,
         lock_for_update: bool = False,
     ) -> list[LongTermMemoryStore]:
+        # 按编号读取用户仓库记录并支持更新锁
         statement = select(LongTermMemoryStore).where(LongTermMemoryStore.uid == uid).order_by(LongTermMemoryStore.id.asc())
         if lock_for_update:
             statement = statement.with_for_update().execution_options(populate_existing=True)
@@ -76,6 +85,7 @@ class CRUDLongTermMemoryStore:
         uid: str,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 通过条件写入取得仓库变更锁并按参数保存后回读
         result = await db.execute(update(LongTermMemoryStore).where(LongTermMemoryStore.uid == uid).values(updated_at=LongTermMemoryStore.updated_at).execution_options(synchronize_session=False))
         if (result.rowcount or 0) != 1:
             return None
@@ -84,6 +94,7 @@ class CRUDLongTermMemoryStore:
         return refreshed.scalars().first()
 
     async def get_multi_by_uids(self, db: AsyncSession, *, uids: set[str]) -> dict[str, LongTermMemoryStore]:
+        # 批量读取用户仓库并按用户标识组织结果
         if not uids:
             return {}
         result = await db.execute(select(LongTermMemoryStore).where(LongTermMemoryStore.uid.in_(uids)).execution_options(populate_existing=True))
@@ -98,6 +109,7 @@ class CRUDLongTermMemoryStore:
         commit: bool = True,
         **values: Any,
     ) -> LongTermMemoryStore:
+        # 校验输入创建用户仓库并按参数保存
         data = _input_data(obj_in)
         data.pop("uid", None)
         data.update(values)
@@ -116,6 +128,7 @@ class CRUDLongTermMemoryStore:
         commit: bool = True,
         **values: Any,
     ) -> LongTermMemoryStore | None:
+        # 按允许字段更新仓库配置与运行状态并回读
         data = _input_data(obj_in)
         data.update(values)
         allowed = {
@@ -180,6 +193,7 @@ class CRUDLongTermMemoryStore:
         commit: bool = True,
         **values: Any,
     ) -> bool:
+        # 匹配预期渠道模型后更新自动整理配置并返回处理结果
         data = _input_data(obj_in)
         data.update(values)
         allowed = {
@@ -211,6 +225,7 @@ class CRUDLongTermMemoryStore:
         commit: bool = True,
         **values: Any,
     ) -> tuple[LongTermMemoryStore, bool]:
+        # 读取或创建用户仓库并返回新增标记
         existing = await self.get_by_uid(db, uid=uid)
         if existing is not None:
             return existing, False
@@ -245,6 +260,7 @@ class CRUDLongTermMemoryStore:
         active_collection_name: str,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 按当前嵌入修订启用初始配置和集合并推进修订初始化索引状态
         result = await db.execute(
             update(LongTermMemoryStore)
             .where(
@@ -291,6 +307,7 @@ class CRUDLongTermMemoryStore:
         migration_started_at: datetime,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 核对修订及迁移清理进度后登记目标配置作业与起始进度
         terminal_statuses = [
             LongTermMemoryMigrationStatus.SUCCEEDED.value,
             LongTermMemoryMigrationStatus.FAILED.value,
@@ -353,6 +370,7 @@ class CRUDLongTermMemoryStore:
         expected_high_watermark: int,
         commit: bool = True,
     ) -> int | None:
+        # 按作业及预期序号申请下一条增量序号
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryStore)
@@ -390,6 +408,7 @@ class CRUDLongTermMemoryEmbeddingSelectionToken:
         profile_id: int,
         token_digest: str,
     ) -> LongTermMemoryEmbeddingSelectionToken | None:
+        # 按用户配置和凭证摘要读取选择记录
         result = await db.execute(
             select(LongTermMemoryEmbeddingSelectionToken)
             .where(
@@ -417,6 +436,7 @@ class CRUDLongTermMemoryEmbeddingSelectionToken:
         expires_at: datetime,
         commit: bool = True,
     ) -> LongTermMemoryEmbeddingSelectionToken:
+        # 保存目标嵌入配置、来源修订及确认有效期
         token = LongTermMemoryEmbeddingSelectionToken(
             uid=uid,
             profile_id=profile_id,
@@ -444,6 +464,7 @@ class CRUDLongTermMemoryEmbeddingSelectionToken:
         consumed_at: datetime,
         commit: bool = True,
     ) -> LongTermMemoryEmbeddingSelectionToken | None:
+        # 为指定用户配置的选择凭证单次登记消费时间并返回记录
         result = await db.execute(
             update(LongTermMemoryEmbeddingSelectionToken)
             .where(
