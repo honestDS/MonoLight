@@ -1,3 +1,7 @@
+"""
+依据通知和定时检查领取终端会话，维护 Worker 租约与会话运行任务，并协调待恢复资源和空闲会话清理。
+"""
+
 import asyncio
 import uuid
 from datetime import timedelta
@@ -49,6 +53,7 @@ __all__ = [
 
 class TerminalWorkerCoordinator:
     def __init__(self) -> None:
+        """初始化 Worker 身份、通知收件箱与会话运行跟踪状态。"""
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._worker_id = uuid.uuid4().hex
@@ -63,9 +68,11 @@ class TerminalWorkerCoordinator:
 
     @property
     def worker_id(self) -> str:
+        """返回当前协调器的 Worker 身份。"""
         return self._worker_id
 
     def start(self, *, inbox: NotificationInbox | None = None) -> None:
+        """接入通知收件箱并启动会话协调循环。"""
         if self._task is not None and not self._task.done():
             return
         self._stop_event.clear()
@@ -74,6 +81,7 @@ class TerminalWorkerCoordinator:
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
+        """发出停止请求并等待协调循环与托管会话收尾。"""
         self._stop_event.set()
         self._inbox.wake()
         task = self._task
@@ -86,6 +94,7 @@ class TerminalWorkerCoordinator:
             self._task = None
 
     async def _run(self) -> None:
+        """协调通知分发、会话领取、租约续期及周期清理。"""
         loop = asyncio.get_running_loop()
         self._last_lease_renewal_at = loop.time()
         next_reconcile_at = 0.0
@@ -132,6 +141,7 @@ class TerminalWorkerCoordinator:
             await self._shutdown_runtimes()
 
     def _dispatch_notification_batch(self, batch: NotificationBatch) -> tuple[bool, bool]:
+        """按终端通知唤醒对应运行任务并判断领取与全量检查需求。"""
         full_scan = False
         should_claim = False
         for notification in batch.notifications:
@@ -154,10 +164,12 @@ class TerminalWorkerCoordinator:
         return full_scan, should_claim
 
     def _wake_managed_runtimes(self) -> None:
+        """唤醒当前托管的全部终端运行任务。"""
         for runtime in tuple(self._runtimes.values()):
             runtime.wake()
 
     async def _claim_next_session(self) -> bool:
+        """优先领取待恢复会话，再为新会话创建运行任务。"""
         if self._stop_event.is_set():
             return False
 
@@ -190,6 +202,7 @@ class TerminalWorkerCoordinator:
         return True
 
     async def _renew_leases_if_due(self, now: float) -> None:
+        """按续期间隔维护已领取会话的租约及运行归属。"""
         if now - self._last_lease_renewal_at < TERMINAL_SESSION_LEASE_RENEW_INTERVAL_SECONDS:
             return
 
@@ -227,6 +240,7 @@ class TerminalWorkerCoordinator:
         runtime: _TerminalSessionRuntime | None,
         terminal_session_id: str,
     ) -> None:
+        """在租约交接后停止原运行任务并关闭驱动。"""
         if runtime is None:
             return
         runtime.request_stop(t(ERR_TERMINAL_SESSION_LEASE_LOST), lease_lost=True)
@@ -241,6 +255,7 @@ class TerminalWorkerCoordinator:
             )
 
     async def _run_periodic_maintenance(self, now: float) -> None:
+        """清理已结束会话的过期领取记录并调度空闲会话清理。"""
         idle_cleanup_task = self._idle_cleanup_task
         if idle_cleanup_task is not None and idle_cleanup_task.done():
             self._idle_cleanup_task = None
@@ -260,6 +275,7 @@ class TerminalWorkerCoordinator:
         self._last_idle_cleanup_at = now
 
     def _next_wait_seconds(self, next_reconcile_at: float) -> float:
+        """根据领取检查、续期及清理时刻计算通知等待时长。"""
         loop = asyncio.get_running_loop()
         deadlines = [
             next_reconcile_at,
@@ -272,6 +288,7 @@ class TerminalWorkerCoordinator:
         return max(0.0, min(deadlines) - loop.time())
 
     async def _cleanup_inactive_sessions(self) -> None:
+        """复核聊天会话的最近活动并清理持续空闲的终端。"""
         before = get_local_time() - timedelta(seconds=TERMINAL_SESSION_IDLE_TIMEOUT_SECONDS)
         async with AsyncSessionLocal() as db:
             inactive_sessions = await terminal_session_crud.list_inactive_chat_sessions(db, before=before)
@@ -313,6 +330,7 @@ class TerminalWorkerCoordinator:
                 )
 
     async def _run_session(self, runtime: _TerminalSessionRuntime) -> None:
+        """托管单会话运行并在结束后移除进程内跟踪。"""
         try:
             await runtime.run()
         except asyncio.CancelledError:
@@ -331,6 +349,7 @@ class TerminalWorkerCoordinator:
             self._runtime_tasks.pop(terminal_session_id, None)
 
     async def _recover_session(self, terminal_session: TerminalSession) -> None:
+        """清理待恢复进程，保存会话结束、命令与观察结果并释放租约。"""
         from app.core.background_tasks.terminal_watch_coordinator import persist_terminal_loss
 
         cleanup_result = await cleanup_terminal_process_identity(terminal_session.process_identity)
@@ -402,6 +421,7 @@ class TerminalWorkerCoordinator:
                     )
 
     async def _shutdown_runtimes(self) -> None:
+        """停止全部托管终端、等待运行任务并释放本 Worker 的领取记录。"""
         owned_session_ids = tuple(self._owned_session_ids)
         runtimes = tuple(self._runtimes.values())
         shutdown_cancelled: asyncio.CancelledError | None = None

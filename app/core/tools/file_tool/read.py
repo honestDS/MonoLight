@@ -1,3 +1,7 @@
+"""
+流式读取 UTF-8 文本，按行数、单行预览和整体响应大小分页，并交付后续读取位置及正文省略信息。
+"""
+
 import json
 import re
 import sys
@@ -17,6 +21,7 @@ _LINE_SEPARATOR_PATTERN = re.compile(r"[\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _iter_line_parts(chunk: str):
+    """将文本块拆为行内片段与行分隔标记。"""
     position = 0
     for match in _LINE_SEPARATOR_PATTERN.finditer(chunk):
         fragment = chunk[position : match.start()]
@@ -40,6 +45,7 @@ def _make_success_response(
     content: str,
     omitted_lines: list[int],
 ) -> dict:
+    """组装行范围、分页位置与省略提示对应的读取结果。"""
     response = {
         "status": "success",
         "operation": "read",
@@ -58,10 +64,12 @@ def _make_success_response(
 
 
 def _json_size_bytes(value: dict) -> int:
+    """计算结果按 UTF-8 序列化后的字节大小。"""
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
 def read_file(target: Path, *, start_line: int | None, end_line: int | None) -> dict:
+    """校验读取行范围，按预览和响应预算收集正文并返回分页结果。"""
     start = 1 if start_line is None else start_line
     requested_end = start + FILE_TOOL_READ_MAX_LINES - 1 if end_line is None else end_line
     if isinstance(start, bool) or not isinstance(start, int) or start < 1 or isinstance(requested_end, bool) or not isinstance(requested_end, int) or requested_end < start:
@@ -82,6 +90,7 @@ def read_file(target: Path, *, start_line: int | None, end_line: int | None) -> 
     awaiting_next_line = False
 
     def _include_current_line() -> bool:
+        """在响应预算允许时收录当前行预览并更新分页范围。"""
         nonlocal actual_end, omitted_lines, selected_content_payload_bytes
 
         display_line = f"{line_number}: {''.join(current_preview)}"

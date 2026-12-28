@@ -1,3 +1,7 @@
+"""
+构建包含当前 Python 环境的终端子进程环境，并按操作系统生成交互命令的启动参数。
+"""
+
 import os
 import sys
 import sysconfig

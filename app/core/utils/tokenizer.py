@@ -1,3 +1,7 @@
+"""
+依据模型标识选择文本分词编码，提供 Token 估算与保留原文前缀的预算裁剪，并在需要时采用字符系数估算。
+"""
+
 import os
 import re
 
@@ -11,6 +15,7 @@ _VERSIONED_GPT_ALIAS_PATTERN = re.compile(r"^(gpt-\d+)\.(\d+)(.*)$", re.IGNORECA
 
 
 def _estimate_tokens_by_chars(text: str) -> int:
+    """按配置的中文与其他字符系数估算 Token 数。"""
     chinese_count = sum(1 for character in text if "\u4e00" <= character <= "\u9fff")
     other_count = len(text) - chinese_count
     chinese_token_coefficient = float(os.getenv("TOKEN_COEFF_CHINESE", 1.5))
@@ -23,6 +28,7 @@ def resolve_token_encoding_name(
     *,
     protocol: str | None = None,
 ) -> str:
+    """按模型标识及其可识别别名选择分词编码，并使用默认编码承接其余模型。"""
     # 协议只描述请求格式，不能用于推断真实模型厂商（例如 NewAPI/OpenRouter）。
     del protocol
     normalized_model = model_id.strip() if isinstance(model_id, str) else ""

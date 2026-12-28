@@ -1,3 +1,7 @@
+"""
+在读取开始时的文件长度范围内分块解码 UTF-8 文本，处理字节顺序标记和跨块换行，供分页读取与检索快照使用。
+"""
+
 import codecs
 import os
 import stat
@@ -13,6 +17,7 @@ from app.core.i18n import t
 
 
 def _normalize_chunk(text: str, pending_cr: bool, *, final: bool = False) -> tuple[str, bool]:
+    """结合上个文本块保留的回车字符统一当前块的换行形式。"""
     if pending_cr:
         text = "\r" + text
     pending_cr = not final and text.endswith("\r")
@@ -22,6 +27,7 @@ def _normalize_chunk(text: str, pending_cr: bool, *, final: bool = False) -> tup
 
 
 def iter_normalized_chunks(target: Path) -> Iterator[str]:
+    """校验常规文件并按初始字节长度分块交付已统一换行的 UTF-8 文本。"""
     if not target.exists():
         raise FileNotFoundError(t(ERR_FILE_NOT_FOUND))
     if not target.is_file():

@@ -11,10 +11,12 @@ _UNRESERVED_CREDENTIAL_CHARACTERS = frozenset(string.ascii_letters + string.digi
 
 
 def _invalid_http_proxy() -> ValueError:
+    """构建渠道 HTTP 代理配置的校验提示。"""
     return ValueError(t(ERR_CHANNEL_HTTP_PROXY_INVALID))
 
 
 def _normalize_credential(value: str) -> str:
+    """校验代理认证字段并统一为 UTF-8 百分号编码。"""
     index = 0
     while index < len(value):
         character = value[index]

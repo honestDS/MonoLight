@@ -1,3 +1,7 @@
+"""
+为文件检索选择可等价表达的 ripgrep 模式或 Python 正则执行，流式解析匹配位置，并以 UTF-8 字节范围交付结果。
+"""
+
 import errno
 import importlib.metadata
 import json
@@ -26,10 +30,12 @@ _JSON_SCALAR_DELIMITER = re.compile(rb"[ \t\r\n{}\[\]:,]")
 
 
 def _search_failed(error: object) -> RuntimeError:
+    """构建文件检索的业务处理提示。"""
     return RuntimeError(t(ERR_FILE_TOOL_SEARCH_FAILED, error=str(error)))
 
 
 def _find_rg_executable() -> Path:
+    """定位项目依赖提供的 ripgrep 可执行文件。"""
     try:
         package = importlib.metadata.distribution("ripgrep-bin")
     except importlib.metadata.PackageNotFoundError:
@@ -47,12 +53,14 @@ def _find_rg_executable() -> Path:
 
 
 def _escape_codepoint(codepoint: int) -> str | None:
+    """将有效 Unicode 码点转为正则转义表达。"""
     if codepoint < 0 or codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
         return None
     return f"\\x{{{codepoint:X}}}"
 
 
 def _render_class_item(opcode: object, argument: object, index: int) -> str | None:
+    """转换字符类中的字面值、范围与取反标记。"""
     constants = re._constants
     if opcode == constants.NEGATE:
         return "" if index == 0 else None
@@ -72,6 +80,7 @@ def _render_class_item(opcode: object, argument: object, index: int) -> str | No
 
 
 def _render_character_class(items: list[tuple[object, object]]) -> str | None:
+    """组装可转换的正则字符类。"""
     constants = re._constants
     negated = bool(items and items[0][0] == constants.NEGATE)
     rendered: list[str] = []
@@ -89,6 +98,7 @@ def _render_character_class(items: list[tuple[object, object]]) -> str | None:
 
 
 def _render_repeat(opcode: object, argument: tuple[object, object, object], flags: int) -> str | None:
+    """将重复节点转换为保留次数及匹配偏好的表达。"""
     minimum, maximum, subpattern = argument
     rendered = _render_subpattern(subpattern, flags)
     if rendered is None:
@@ -110,6 +120,7 @@ def _render_repeat(opcode: object, argument: tuple[object, object, object], flag
 
 
 def _render_anchor(anchor: object, flags: int) -> str | None:
+    """依据多行标记转换行或文本边界。"""
     constants = re._constants
     multiline = bool(flags & re.MULTILINE)
     if anchor == constants.AT_BEGINNING:
@@ -128,6 +139,7 @@ def _render_anchor(anchor: object, flags: int) -> str | None:
 
 
 def _render_subpattern_node(argument: object, flags: int) -> str | None:
+    """转换标记保持一致的子模式分组。"""
     _, add_flags, del_flags, subpattern = argument
     if add_flags or del_flags:
         return None
@@ -138,6 +150,7 @@ def _render_subpattern_node(argument: object, flags: int) -> str | None:
 
 
 def _render_branch_node(argument: object, flags: int) -> str | None:
+    """逐项转换并组合正则候选分支。"""
     _, branches = argument
     rendered_branches: list[str] = []
     for branch in branches:
@@ -149,6 +162,7 @@ def _render_branch_node(argument: object, flags: int) -> str | None:
 
 
 def _render_assertion_node(opcode: object, argument: object, flags: int) -> str | None:
+    """转换具有固定宽度的前后位置断言。"""
     direction, subpattern = argument
     minimum, maximum = subpattern.getwidth()
     if minimum != maximum:
@@ -164,6 +178,7 @@ def _render_assertion_node(opcode: object, argument: object, flags: int) -> str 
 
 
 def _render_not_literal(argument: int) -> str | None:
+    """将排除指定码点的节点转换为字符类。"""
     escaped = _escape_codepoint(argument)
     if escaped is None:
         return None
@@ -171,6 +186,7 @@ def _render_not_literal(argument: int) -> str | None:
 
 
 def _render_node(opcode: object, argument: object, flags: int) -> str | None:
+    """按节点类别分派正则转换并返回对应表达。"""
     constants = re._constants
     if opcode == constants.LITERAL:
         return _escape_codepoint(argument)
@@ -194,6 +210,7 @@ def _render_node(opcode: object, argument: object, flags: int) -> str | None:
 
 
 def _render_subpattern(subpattern: object, flags: int) -> str | None:
+    """顺序转换子模式节点并拼接表达。"""
     rendered: list[str] = []
     for opcode, argument in subpattern:
         part = _render_node(opcode, argument, flags)
@@ -204,6 +221,7 @@ def _render_subpattern(subpattern: object, flags: int) -> str | None:
 
 
 def _render_rg_pattern(regex: re.Pattern[str]) -> str | None:
+    """检查正则标记与最小宽度后生成可用于 ripgrep 的模式。"""
     allowed_flags = re.UNICODE | re.MULTILINE
     if regex.flags & ~allowed_flags:
         return None
@@ -223,6 +241,7 @@ def _render_rg_pattern(regex: re.Pattern[str]) -> str | None:
 
 
 def _decode_json_string(raw: bytearray, truncated: bool) -> str | None:
+    """解码完整保留的 JSON 字符串。"""
     if truncated:
         return None
     try:
@@ -235,6 +254,7 @@ def _decode_json_string(raw: bytearray, truncated: bool) -> str | None:
 
 
 def _parse_json_scalar(raw: bytearray, truncated: bool) -> tuple[str, int | None]:
+    """解析保留的 JSON 标量并提取整数值。"""
     if truncated:
         return "scalar", None
     try:
@@ -251,6 +271,7 @@ def _parse_json_scalar(raw: bytearray, truncated: bool) -> tuple[str, int | None
 
 
 def _iter_read_chunks(stream) -> Iterator[bytes]:
+    """按固定字节数分块读取子进程输出。"""
     while True:
         chunk = stream.read(FILE_TOOL_READ_CHUNK_BYTES)
         if not chunk:
@@ -259,12 +280,14 @@ def _iter_read_chunks(stream) -> Iterator[bytes]:
 
 
 def _retain_json_prefix(raw: bytearray, chunk: bytes, start: int, end: int, truncated: bool) -> bool:
+    """按字段预算保留 JSON 字节前缀并返回裁剪情况。"""
     retained_end = min(end, start + max(0, _JSON_STRING_MAX_BYTES - len(raw)))
     raw.extend(chunk[start:retained_end])
     return truncated or retained_end < end
 
 
 def _next_json_chunk(chunks: Iterator[bytes]) -> bytes:
+    """取得解析当前 JSON 字段所需的下一块字节。"""
     chunk = next(chunks, None)
     if chunk is None:
         raise _search_failed("unterminated JSON string")
@@ -272,6 +295,7 @@ def _next_json_chunk(chunks: Iterator[bytes]) -> bytes:
 
 
 def _read_json_string(chunks: Iterator[bytes], chunk: bytes, index: int) -> tuple[str | None, bytes, int]:
+    """跨块读取 JSON 字符串并按字段预算保留内容。"""
     raw = bytearray()
     truncated = False
     escaped = False
@@ -304,6 +328,7 @@ def _read_json_string(chunks: Iterator[bytes], chunk: bytes, index: int) -> tupl
 
 
 def _read_json_scalar(chunks: Iterator[bytes], chunk: bytes, index: int) -> tuple[str, int | None, bytes, int]:
+    """跨块读取 JSON 标量并返回解析值与后续位置。"""
     raw = bytearray()
     truncated = False
 
@@ -324,6 +349,7 @@ def _read_json_scalar(chunks: Iterator[bytes], chunk: bytes, index: int) -> tupl
 
 
 def _iter_json_tokens(stream) -> Iterator[tuple[str, object]]:
+    """将子进程输出流分解为 JSON 结构与字段标记。"""
     chunks = iter(_iter_read_chunks(stream))
     chunk = next(chunks, b"")
     punctuation = {
@@ -358,6 +384,7 @@ def _iter_json_tokens(stream) -> Iterator[tuple[str, object]]:
 
 
 def _take_value_path(frames: list[dict]) -> tuple[object, ...]:
+    """更新容器解析进度并取得当前值的结构路径。"""
     if not frames:
         return ()
     frame = frames[-1]
@@ -370,6 +397,7 @@ def _take_value_path(frames: list[dict]) -> tuple[object, ...]:
 
 
 def _reset_match_event(event: dict[str, object]) -> None:
+    """重置当前匹配事件的路径、偏移和子匹配范围。"""
     event.update({"type": None, "file_index": None, "offset": None, "start": None, "end": None})
 
 
@@ -379,6 +407,7 @@ def _start_json_container(
     frames: list[dict],
     event: dict[str, object],
 ) -> None:
+    """接入新的 JSON 容器并初始化对应匹配事件字段。"""
     if not frames:
         _reset_match_event(event)
     if token_kind == "object_start" and path == _SUBMATCH_ITEM_PATH:
@@ -390,6 +419,7 @@ def _start_json_container(
 
 
 def _finish_json_container(frames: list[dict], event: dict[str, object]) -> None:
+    """结束当前 JSON 容器并在事件完成后清理匹配状态。"""
     if not frames:
         raise _search_failed("unexpected JSON container end")
     frames.pop()
@@ -398,6 +428,7 @@ def _finish_json_container(frames: list[dict], event: dict[str, object]) -> None
 
 
 def _set_frame_state(frames: list[dict], token_kind: str) -> None:
+    """根据字段分隔标记推进当前容器解析位置。"""
     if not frames:
         return
     frame = frames[-1]
@@ -408,6 +439,7 @@ def _set_frame_state(frames: list[dict], token_kind: str) -> None:
 
 
 def _iter_rg_match_spans(stream, snapshot_indices: dict[str, int]) -> Iterator[tuple[int, int, int]]:
+    """从 ripgrep JSON 输出中提取文件序号与匹配字节范围。"""
     frames: list[dict] = []
     event: dict[str, object] = {}
     _reset_match_event(event)
@@ -465,6 +497,7 @@ def _iter_rg_match_spans(stream, snapshot_indices: dict[str, int]) -> Iterator[t
 
 
 def _advance_utf8_bytes(text: str, start: int, end: int, byte_offset: int) -> int:
+    """将给定字符区间换算为累计 UTF-8 字节位置。"""
     position = start
     while position < end:
         next_position = min(position + FILE_TOOL_READ_CHUNK_BYTES, end)
@@ -474,6 +507,7 @@ def _advance_utf8_bytes(text: str, start: int, end: int, byte_offset: int) -> in
 
 
 def _iter_python_match_spans(snapshot: Path, regex: re.Pattern[str]) -> Iterator[tuple[int, int]]:
+    """使用 Python 正则匹配快照并将字符位置转换为字节范围。"""
     with snapshot.open("r", encoding="utf-8", newline="") as source:
         text = source.read()
 
@@ -496,6 +530,7 @@ def _iter_python_batch_match_spans(
     *,
     skip: int = 0,
 ) -> Iterator[tuple[int, int, int]]:
+    """按快照顺序交付 Python 正则匹配范围并支持跳过已交付数量。"""
     for snapshot_index, snapshot in enumerate(snapshots):
         for start, end in _iter_python_match_spans(snapshot, regex):
             if skip:
@@ -505,6 +540,7 @@ def _iter_python_batch_match_spans(
 
 
 def _stop_process(process: subprocess.Popen) -> None:
+    """结束搜索子进程、等待回收并关闭输出管道。"""
     if process.poll() is None:
         try:
             process.terminate()
@@ -526,11 +562,13 @@ def _stop_process(process: subprocess.Popen) -> None:
 
 
 def _drain_stdout(stream) -> None:
+    """持续读取并消费子进程剩余输出。"""
     while stream.read(FILE_TOOL_READ_CHUNK_BYTES):
         pass
 
 
 def _is_argument_list_too_long(error: OSError) -> bool:
+    """判断进程启动反馈是否表示参数列表超出系统限制。"""
     return error.errno == errno.E2BIG or getattr(error, "winerror", None) == 206
 
 
@@ -539,6 +577,7 @@ def _iter_ripgrep_match_spans(
     cwd: Path,
     snapshot_indices: dict[str, int],
 ) -> Generator[tuple[int, int, int], None, tuple[int, int] | None]:
+    """启动 ripgrep 并流式交付匹配位置，返回退出信息及已交付数量。"""
     try:
         process = subprocess.Popen(
             command,
@@ -575,6 +614,7 @@ def _iter_ripgrep_match_spans(
 
 
 def iter_match_spans(snapshots: list[Path], regex: re.Pattern[str]) -> Iterator[tuple[int, int, int]]:
+    """选择适用的正则执行方式并在需要时由 Python 衔接剩余匹配。"""
     if not snapshots:
         return
 

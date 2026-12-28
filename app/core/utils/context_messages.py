@@ -1,3 +1,7 @@
+"""
+为上下文组装提供消息内容合并、摘要识别与可序列化转换，并生成 Token 估算使用的文本。
+"""
+
 import json
 
 from app.models.message import (
@@ -9,6 +13,7 @@ from app.models.message import (
 
 
 def to_jsonable(value):
+    """递归将消息模型及容器转换为可序列化的数据。"""
     if hasattr(value, "model_dump"):
         return value.model_dump(mode="json")
     if isinstance(value, list):
@@ -19,12 +24,14 @@ def to_jsonable(value):
 
 
 def is_context_summary_message(message: InternalMessage) -> bool:
+    """判断消息是否携带会话摘要。"""
     return message.conversation_summary is not None
 
 
 def merge_user_message_contents(
     contents: list[str | list[MessagePart] | None],
 ) -> str | list[MessagePart]:
+    """按顺序合并用户文本或多模态消息片段。"""
     if not any(isinstance(content, list) for content in contents):
         return "\n".join(content or "" for content in contents)
 
@@ -41,6 +48,7 @@ def merge_user_message_contents(
 
 
 def message_token_text(msg: InternalMessage) -> str:
+    """将消息正文、工具调用与结构化上下文转换为 Token 估算文本。"""
     if msg.tool_calls:
         return msg.model_dump_json(exclude_none=True)
     if msg.conversation_summary is not None or msg.current_session_todo is not None or msg.current_terminal_watch is not None:

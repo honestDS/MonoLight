@@ -1,3 +1,7 @@
+"""
+将交互终端的读取、写入、调整尺寸和关闭操作转换为持久化命令，校验运行来源并返回快照、输出或操作回执。
+"""
+
 import asyncio
 import hashlib
 import json
@@ -156,21 +160,25 @@ SHELL_COMPANION_TOOL_NAMES = frozenset(schema["function"]["name"] for schema in 
 
 class _TerminalExecutor(BaseExecutor):
     def __init__(self, project_root: str, uid: str = "default"):
+        """初始化终端工具身份与最近完成的会话快照。"""
         super().__init__(project_root, uid)
         self._completed_snapshot: TerminalSessionSnapshot | None = None
 
     def _require_runtime_context(self) -> tuple[Any, str, str]:
+        """核验并返回数据库、会话及工具调用身份。"""
         tool_call_id = self.dispatch_context.tool_call_id if self.dispatch_context is not None else None
         if self.db is None or not self.session_id or not tool_call_id:
             raise RuntimeError(t(ERR_TOOL_RUNTIME_CONTEXT_MISSING))
         return self.db, self.session_id, tool_call_id
 
     def _derive_request_id(self, action: TerminalAction) -> str:
+        """根据会话、工具调用与操作生成稳定请求标识。"""
         _, session_id, tool_call_id = self._require_runtime_context()
         request_identity = f"{session_id}:{tool_call_id}:{action.value}"
         return hashlib.sha256(request_identity.encode()).hexdigest()
 
     def _tool_timeout(self) -> float:
+        """读取当前工具配置的有效等待时限。"""
         try:
             timeout = self.cfg.tool.tool_timeout
         except Exception:
@@ -181,9 +189,11 @@ class _TerminalExecutor(BaseExecutor):
 
     @staticmethod
     def _dump_model(model: Any) -> str:
+        """将终端协议结果序列化为工具响应。"""
         return json.dumps(model.model_dump(mode="json"), ensure_ascii=False)
 
     async def _wait_for_command(self, command: Any, timeout_seconds: float | None = None) -> dict[str, Any]:
+        """依据工具时限等待已提交控制命令的执行结果。"""
         db, _, _ = self._require_runtime_context()
         if command.id is None:
             raise RuntimeError(t(ERR_TOOL_RUNTIME_CONTEXT_MISSING))
@@ -195,6 +205,7 @@ class _TerminalExecutor(BaseExecutor):
         )
 
     async def _get_snapshot(self, terminal_session_id: str):
+        """读取当前用户与会话所属终端的状态快照。"""
         db, session_id, _ = self._require_runtime_context()
         return await terminal_session_manager.get_snapshot(
             db,
@@ -209,6 +220,7 @@ class _TerminalExecutor(BaseExecutor):
         offset: int,
         max_bytes: int,
     ) -> TerminalReadResult:
+        """提交一次有界输出读取并保存结果对应的会话快照。"""
         db, session_id, _ = self._require_runtime_context()
         request = TerminalReadRequest(
             terminal_session_id=terminal_session_id,
@@ -228,6 +240,7 @@ class _TerminalExecutor(BaseExecutor):
         return TerminalReadResult.model_validate(result)
 
     async def _wait_for_resource_release(self, terminal_session_id: str, command_id: int) -> None:
+        """在工具等待时限内确认终端会话记录已完成清理。"""
         _, session_id, _ = self._require_runtime_context()
         timeout_seconds = self._tool_timeout()
         loop = asyncio.get_running_loop()
@@ -259,6 +272,7 @@ class _TerminalExecutor(BaseExecutor):
         self,
         request: TerminalWriteRequest | TerminalResizeRequest | TerminalCloseRequest,
     ) -> str:
+        """提交终端变更命令并组装回执，关闭时协调资源释放与观察结果交接。"""
         db, session_id, _ = self._require_runtime_context()
         command, created = await terminal_session_manager.enqueue_control(
             db,
@@ -320,6 +334,7 @@ class TerminalToolExecutor(_TerminalExecutor):
         request_id: str | None = None,
         read_output: bool = True,
     ) -> str:
+        """读取终端状态、按需附带输出及原写入请求结果，并记录已读完成范围。"""
         status_request = TerminalStatusRequest(terminal_session_id=terminal_session_id, request_id=request_id)
         result = await self._read_once(status_request.terminal_session_id, offset, max_bytes) if read_output else None
         snapshot = self._completed_snapshot or await self._get_snapshot(status_request.terminal_session_id)
@@ -354,6 +369,7 @@ class TerminalToolExecutor(_TerminalExecutor):
         data: str,
         request_id: str | None = None,
     ) -> str:
+        """使用稳定请求标识提交终端输入并返回写入回执与后续读取位置。"""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._tool_timeout()
         await self._get_snapshot(terminal_session_id)
@@ -410,6 +426,7 @@ class TerminalToolExecutor(_TerminalExecutor):
         columns: int,
         rows: int,
     ) -> str:
+        """构建指定行列尺寸的变更请求并返回操作回执。"""
         request = TerminalResizeRequest(
             terminal_session_id=terminal_session_id,
             request_id=self._derive_request_id(TerminalAction.RESIZE),
@@ -423,6 +440,7 @@ class TerminalToolExecutor(_TerminalExecutor):
         terminal_session_id: str,
         force: bool = False,
     ) -> str:
+        """构建终端关闭请求并返回资源回收后的操作结果。"""
         request = TerminalCloseRequest(
             terminal_session_id=terminal_session_id,
             request_id=self._derive_request_id(TerminalAction.CLOSE),
@@ -444,6 +462,7 @@ class TerminalToolExecutor(_TerminalExecutor):
         force: bool = False,
         **kwargs,
     ) -> str:
+        """按操作校验所需参数并分派终端读取、写入、尺寸调整或关闭。"""
         if operation == "read":
             return await self._execute_read(
                 terminal_session_id=terminal_session_id,

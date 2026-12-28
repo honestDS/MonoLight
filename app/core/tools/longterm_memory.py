@@ -1,3 +1,7 @@
+"""
+提供个人记忆、聊天历史与知识的统一召回入口，校验工具操作并携带来源与版本信息，将个人记忆和托管知识变更分别提交到所属服务。
+"""
+
 import asyncio
 import hashlib
 import json
@@ -282,14 +286,17 @@ _MANAGED_KNOWLEDGE_OPERATIONS = {"knowledge_create", "knowledge_update", "knowle
 
 
 def _value(value: Any) -> Any:
+    """提取枚举值或保留原始值。"""
     return getattr(value, "value", value)
 
 
 def _json_result(operation: Any, status: str, **payload: Any) -> str:
+    """序列化工具操作、状态和业务结果。"""
     return json.dumps({"operation": operation, "status": status, **payload}, ensure_ascii=False)
 
 
 def _managed_job_tool_status(job: Any) -> str:
+    """将托管知识作业状态映射为工具交付状态。"""
     status = _value(getattr(job, "status", None))
     if status in {
         KnowledgeJobStatus.PENDING.value,
@@ -307,12 +314,14 @@ def _managed_job_tool_status(job: Any) -> str:
 
 
 def _format_server_datetime(value: Any) -> str | None:
+    """将服务器保存时间格式化为召回结果的展示文本。"""
     if isinstance(value, datetime):
         return value.strftime("%Y-%m-%d %H:%M:%S")
     return None
 
 
 def _empty_recall_result(current_session_id: str | None = None) -> str:
+    """构建携带当前会话标识的空召回结果。"""
     if not isinstance(current_session_id, str) or not current_session_id.strip():
         current_session_id = None
     return json.dumps(
@@ -323,6 +332,7 @@ def _empty_recall_result(current_session_id: str | None = None) -> str:
 
 
 def _format_recall_items(items: Any, knowledge_items: Any, chat_items: Any, current_session_id: Any) -> str:
+    """分别整理个人记忆、知识与聊天历史的来源和版本信息并输出紧凑结果。"""
     if not isinstance(current_session_id, str) or not current_session_id.strip():
         current_session_id = None
     formatted_items = []
@@ -378,10 +388,12 @@ def _format_recall_items(items: Any, knowledge_items: Any, chat_items: Any, curr
 
 
 def _field_error(field: str) -> str:
+    """生成字段填写要求的业务提示。"""
     return t(ERR_MEMORY_FIELD_REQUIRED, field=field)
 
 
 def validate_longterm_memory_arguments(arguments: dict[str, Any]) -> tuple[str | None, str | None]:
+    """按操作校验字段范围、必填内容和检索及知识参数，并返回操作与校验提示。"""
     operation = arguments.get("operation")
     if not isinstance(operation, str) or not operation.strip():
         return operation if isinstance(operation, str) else None, _field_error("operation")
@@ -425,29 +437,34 @@ def validate_longterm_memory_arguments(arguments: dict[str, Any]) -> tuple[str |
 
 
 def _stable_digest(*parts: Any) -> str:
+    """为操作来源和重复提交识别生成稳定摘要。"""
     payload = json.dumps(parts, ensure_ascii=False, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _get_memory_service() -> Any:
+    """按需取得个人记忆领域服务。"""
     from app.core.memory.service import memory_service
 
     return memory_service
 
 
 def _get_chat_history_recall_service() -> Any:
+    """按需取得聊天历史召回服务。"""
     from app.core.memory.chat_history import chat_history_recall_service
 
     return chat_history_recall_service
 
 
 def _get_knowledge_recall_service() -> Any:
+    """按需取得统一知识召回服务。"""
     from app.core.knowledge.unified_recall import knowledge_recall_service
 
     return knowledge_recall_service
 
 
 def _get_knowledge_job_manager() -> Any:
+    """按需取得托管知识变更作业管理入口。"""
     from app.core.knowledge_jobs.manager import knowledge_job_manager
 
     return knowledge_job_manager
@@ -457,6 +474,7 @@ class LongTermMemoryExecutor(BaseExecutor):
     requires_audit = False
 
     def _has_mutation_runtime_context(self, memory_config: Any) -> bool:
+        """判断记忆变更所需的数据库、Profile、会话和工具来源是否齐备。"""
         profile_id = getattr(self.profile, "id", None)
         dispatch_context = self.dispatch_context
         tool_call_id = getattr(dispatch_context, "tool_call_id", None)
@@ -480,16 +498,19 @@ class LongTermMemoryExecutor(BaseExecutor):
         )
 
     def _runtime_source_id(self, operation: str) -> str:
+        """选取工具调用标识或生成稳定的操作来源标识。"""
         tool_call_id = self.dispatch_context.tool_call_id if self.dispatch_context else None
         if isinstance(tool_call_id, str) and tool_call_id.strip() and len(tool_call_id) <= 255:
             return tool_call_id.strip()
         return _stable_digest(self.uid, self.session_id, tool_call_id, operation)
 
     def _runtime_source_message_id(self) -> int | None:
+        """从分发上下文或执行器读取来源消息标识。"""
         source_message_id = getattr(self.dispatch_context, "source_message_id", None)
         return self.source_message_id if source_message_id is None else source_message_id
 
     def _mutation_context(self, operation: str) -> dict[str, Any]:
+        """构建个人记忆变更的重复提交识别键和来源信息。"""
         tool_call_id = self.dispatch_context.tool_call_id if self.dispatch_context else None
         return {
             "dedupe_key": f"longterm-memory:{_stable_digest(self.uid, self.session_id, tool_call_id, operation)}"[:255],
@@ -501,6 +522,7 @@ class LongTermMemoryExecutor(BaseExecutor):
         }
 
     def _managed_knowledge_context(self, operation: str) -> dict[str, Any]:
+        """构建托管知识变更的执行身份、来源引用和重复提交识别键。"""
         tool_call_id = self.dispatch_context.tool_call_id if self.dispatch_context else None
         source_message_id = self._runtime_source_message_id()
         return {
@@ -517,9 +539,11 @@ class LongTermMemoryExecutor(BaseExecutor):
         }
 
     def _memory_config(self) -> Any:
+        """读取当前 Profile 的长期记忆配置。"""
         return getattr(self.cfg, "memory", None)
 
     def _runtime_work_id(self) -> int | None:
+        """从数据库会话领取信息中取得当前回复工作标识。"""
         if not isinstance(self.db, AsyncSession):
             return None
         claim_info = self.db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
@@ -564,9 +588,11 @@ class LongTermMemoryExecutor(BaseExecutor):
                 await asyncio.sleep(SPARSE_SEARCH_CACHE_ACCOUNT_RETRY_DELAY_SECONDS)
 
         async def recall_memory() -> Any:
+            """通过独立召回会话读取当前用户的个人记忆候选。"""
             try:
 
                 async def run(recall_db: Any) -> Any:
+                    """按查询和候选范围调用个人记忆召回服务。"""
                     return await _get_memory_service().recall(
                         db=recall_db,
                         uid=self.uid,
@@ -583,6 +609,7 @@ class LongTermMemoryExecutor(BaseExecutor):
             return ()
 
         async def recall_chat_history() -> Any:
+            """通过独立缓存事务召回当前用户相关聊天历史。"""
             try:
 
                 async def run(recall_db: Any, *, retry_on_busy: bool = False) -> Any:
@@ -604,10 +631,12 @@ class LongTermMemoryExecutor(BaseExecutor):
                 return ()
 
         async def recall_knowledge() -> Any:
+            """通过独立召回会话读取当前 Profile 的知识候选。"""
             try:
                 knowledge_query = arguments.get("knowledge_query") or arguments["query"]
 
                 async def run(recall_db: Any) -> Any:
+                    """按知识查询调用统一知识召回服务。"""
                     return await _get_knowledge_recall_service().recall(
                         recall_db,
                         self.profile,
@@ -632,6 +661,7 @@ class LongTermMemoryExecutor(BaseExecutor):
         )
 
     async def _mutate(self, operation: str, arguments: dict[str, Any]) -> str:
+        """将个人记忆创建、更新或删除提交给领域服务并返回作业及版本信息。"""
         memory_service = _get_memory_service()
         context = self._mutation_context(operation)
         if operation == "create":
@@ -679,6 +709,7 @@ class LongTermMemoryExecutor(BaseExecutor):
         )
 
     async def _mutate_managed_knowledge(self, operation: str, arguments: dict[str, Any]) -> str:
+        """按当前 Profile 提交托管知识变更并返回作业状态及版本信息。"""
         manager = _get_knowledge_job_manager()
         profile_id = getattr(self.profile, "id", None)
         context = self._managed_knowledge_context(operation)
@@ -739,6 +770,7 @@ class LongTermMemoryExecutor(BaseExecutor):
         )
 
     async def execute(self, **kwargs: Any) -> str:
+        """校验工具参数和运行来源，分派统一召回或所属领域的变更操作。"""
         operation, validation_error = validate_longterm_memory_arguments(kwargs)
         if validation_error:
             if operation == "recall":

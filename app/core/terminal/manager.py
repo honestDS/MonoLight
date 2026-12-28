@@ -1,3 +1,7 @@
+"""
+导出终端会话管理与 Worker 协调入口，并装配进程内共用的管理实例。
+"""
+
 from .audit_lifecycle import (
     cleanup_terminal_sessions_by_chat_session as cleanup_terminal_sessions_by_chat_session,
 )

@@ -1,3 +1,7 @@
+"""
+定义当前工具循环的结束控制信号，识别最终回复选择，并保存控制调用与配对回执供会话流程使用。
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
@@ -38,6 +42,7 @@ END_SESSION_TOOL_SCHEMA = {
 
 
 def _get_end_session_arguments(message: Any) -> dict[str, Any] | None:
+    """校验消息中的单个结束控制调用并返回结构化参数。"""
     tool_calls = message.get("tool_calls") if isinstance(message, dict) else getattr(message, "tool_calls", None)
     if not isinstance(tool_calls, (list, tuple)) or len(tool_calls) != 1:
         return None
@@ -110,6 +115,7 @@ async def persist_end_session_control(
     dedupe_scope: str,
     execution_scope: str | None = None,
 ) -> tuple[InternalMessage, InternalMessage]:
+    """在当前事务中保存带执行范围的结束控制调用及配对回执，并返回两条消息。"""
     import hashlib
     import json
 

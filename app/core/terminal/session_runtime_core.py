@@ -1,3 +1,7 @@
+"""
+托管单个终端的 PTY 启动、事件唤醒与命令消费，按租约维护运行快照，并协调进程退出后的资源收尾。
+"""
+
 import asyncio
 from typing import Any
 
@@ -48,6 +52,7 @@ class TerminalSessionRuntimeCore:
         terminal_session: TerminalSession,
         worker_id: str,
     ) -> None:
+        """初始化会话身份、驱动引用与事件及快照跟踪状态。"""
         self.terminal_session = terminal_session
         self.terminal_session_id = terminal_session.terminal_session_id
         self.worker_id = worker_id
@@ -69,13 +74,16 @@ class TerminalSessionRuntimeCore:
         self._last_runtime_snapshot_at = 0.0
 
     def wake(self) -> None:
+        """标记命令待处理并唤醒运行循环。"""
         self._commands_pending = True
         self._wake_event.set()
 
     def _wake_after_process_exit(self, _task: asyncio.Task[int]) -> None:
+        """在进程等待任务结束时唤醒运行循环。"""
         self._wake_event.set()
 
     def request_stop(self, reason: str | None = None, *, lease_lost: bool = False) -> None:
+        """记录停止原因与租约交接情况并唤醒收尾。"""
         if reason is not None and (self._stop_reason is None or lease_lost):
             self._stop_reason = reason
         elif self._stop_reason is None:
@@ -86,6 +94,7 @@ class TerminalSessionRuntimeCore:
         self._wake_event.set()
 
     async def run(self) -> None:
+        """协调终端初始化和运行，并在结束时关闭驱动及保存收尾结果。"""
         try:
             if await self._initialize():
                 await self._serve()
@@ -163,6 +172,7 @@ class TerminalSessionRuntimeCore:
                 raise asyncio.CancelledError
 
     async def force_close(self) -> None:
+        """等待驱动启动阶段结束后请求强制关闭。"""
         self._stop_event.set()
         self._wake_event.set()
         await self._driver_start_finished.wait()
@@ -171,6 +181,7 @@ class TerminalSessionRuntimeCore:
             await driver.close(force=True)
 
     async def _initialize(self) -> bool:
+        """锁定已领取会话、启动 PTY 并保存进程身份与运行状态。"""
         try:
             async with AsyncSessionLocal() as db:
                 try:
@@ -260,6 +271,7 @@ class TerminalSessionRuntimeCore:
             self._driver_start_finished.set()
 
     async def _serve(self) -> None:
+        """结合通知和定时检查处理命令、同步快照及感知进程退出。"""
         loop = asyncio.get_running_loop()
         next_reconcile_at = loop.time()
         while True:
@@ -300,6 +312,7 @@ class TerminalSessionRuntimeCore:
             await self._wait_for_runtime_event(loop, next_reconcile_at)
 
     async def _validate_session_lease(self) -> None:
+        """按数据库时间核验当前 Worker 对会话的有效租约。"""
         async with AsyncSessionLocal() as db:
             now = await get_database_timestamp(db)
             terminal_session = await terminal_session_crud.get(db, self.terminal_session_id)
@@ -307,6 +320,7 @@ class TerminalSessionRuntimeCore:
                 raise _TerminalLeaseLost
 
     async def _process_pending_commands(self) -> None:
+        """依次领取并处理控制命令，同步进程身份及输出范围。"""
         loop = asyncio.get_running_loop()
         while not self._stop_event.is_set() and self._status not in TERMINAL_SESSION_FINAL_STATUSES:
             wait_task = self._wait_task
@@ -329,6 +343,7 @@ class TerminalSessionRuntimeCore:
             await self._sync_runtime_snapshot_if_due(loop)
 
     def _runtime_snapshot_changed(self, output_buffer: TerminalOutputBufferState) -> bool:
+        """判断输出范围或进程身份是否有待保存的变化。"""
         return output_buffer != self._last_saved_output_buffer or self._process_identity != self._last_saved_process_identity
 
     def _record_runtime_snapshot(
@@ -336,11 +351,13 @@ class TerminalSessionRuntimeCore:
         output_buffer: TerminalOutputBufferState,
         process_identity: dict[str, Any] | None,
     ) -> None:
+        """记录最近已保存的运行快照与同步时间。"""
         self._last_saved_output_buffer = output_buffer
         self._last_saved_process_identity = process_identity
         self._last_runtime_snapshot_at = asyncio.get_running_loop().time()
 
     async def _sync_runtime_snapshot_if_due(self, loop: asyncio.AbstractEventLoop, *, force: bool = False) -> None:
+        """在同步期限到达或主动同步时保存有变化的运行快照。"""
         driver = self._driver
         if driver is None:
             return
@@ -365,6 +382,7 @@ class TerminalSessionRuntimeCore:
         loop: asyncio.AbstractEventLoop,
         next_reconcile_at: float,
     ) -> None:
+        """结合租约检查、身份刷新与输出同步时刻等待事件唤醒。"""
         deadlines = [next_reconcile_at]
         driver = self._driver
         snapshot = None
@@ -382,6 +400,7 @@ class TerminalSessionRuntimeCore:
             pass
 
     async def _complete_natural_exit(self) -> None:
+        """汇总自然退出的进程结果、关闭驱动并保存会话结束状态。"""
         driver = self._driver
         wait_task = self._wait_task
         if driver is None or wait_task is None:
@@ -431,6 +450,7 @@ class TerminalSessionRuntimeCore:
         )
 
     async def _claim_next_command(self) -> TerminalControlCommand | None:
+        """为当前 Worker 领取指定终端的下一条控制命令。"""
         async with AsyncSessionLocal() as db:
             return await terminal_control_command_crud.claim_next(
                 db,
@@ -440,6 +460,7 @@ class TerminalSessionRuntimeCore:
             )
 
     async def _refresh_process_identity(self) -> None:
+        """按刷新间隔采集并更新终端进程身份。"""
         driver = self._driver
         if driver is None or driver.pid is None:
             return

@@ -30,6 +30,7 @@ class PtyProcessConfig:
     close_grace_seconds: float = 3.0
 
     def __post_init__(self) -> None:
+        """校验进程启动配置并保存只读环境变量副本。"""
         if not isinstance(self.argv, tuple) or not self.argv:
             raise ValueError(t(ERR_TERMINAL_PTY_CONFIG_INVALID, field="argv"))
         if any(not isinstance(argument, str) or not argument for argument in self.argv):
@@ -96,6 +97,7 @@ class BoundedPtyOutputBuffer:
     __slots__ = ("_blocks", "_capacity_bytes", "_next_offset", "_next_sequence", "_on_output")
 
     def __init__(self, capacity_bytes: int, *, on_output: Callable[[], None] | None = None) -> None:
+        """校验缓存容量并初始化输出分块、字节位置及追加通知。"""
         if not _is_valid_int(capacity_bytes, minimum=1):
             raise ValueError(t(ERR_TERMINAL_PTY_CONFIG_INVALID, field="capacity_bytes"))
         self._capacity_bytes = capacity_bytes
@@ -204,6 +206,7 @@ class BoundedPtyOutputBuffer:
         )
 
     def _discard_excess_bytes(self) -> None:
+        """按容量保留最新输出并推进最早保留的字节位置。"""
         excess_bytes = self.retained_bytes - self._capacity_bytes
         while excess_bytes > 0:
             oldest_block = self._blocks[0]
@@ -224,6 +227,7 @@ class PtyDriver(ABC):
     """Abstract asynchronous PTY driver with shared output bookkeeping."""
 
     def __init__(self, config: PtyProcessConfig) -> None:
+        """保存进程配置并接入共用输出缓存和通知回调。"""
         self.config = config
         self._output_callback: Callable[[], None] | None = None
         self._output_buffer = BoundedPtyOutputBuffer(config.output_capacity_bytes, on_output=self._notify_output)
@@ -233,6 +237,7 @@ class PtyDriver(ABC):
         self._output_callback = callback
 
     def _notify_output(self) -> None:
+        """在输出追加后调用已配置的通知回调。"""
         if self._output_callback is not None:
             self._output_callback()
 
@@ -304,12 +309,14 @@ class PtyDriver(ABC):
 
 
 def _is_valid_int(value: object, minimum: int, maximum: int | None = None) -> bool:
+    """判断整数是否处于给定范围。"""
     if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
         return False
     return maximum is None or value <= maximum
 
 
 def _is_valid_number(value: object, minimum: float) -> bool:
+    """判断数值是否有限且达到给定下限。"""
     return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= minimum
 
 

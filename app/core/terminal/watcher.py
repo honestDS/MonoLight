@@ -63,6 +63,7 @@ async def _read(
     max_bytes: int,
     timeout_seconds: float,
 ) -> TerminalReadResult:
+    """使用稳定请求标识提交终端读取命令并返回校验后的分页结果。"""
     request = TerminalReadRequest(
         terminal_session_id=terminal_session_id,
         offset=offset,
@@ -101,6 +102,7 @@ async def _read_output_waiters(
     session_id: str,
     terminal_session_id: str,
 ) -> dict[str, dict[str, Any]]:
+    """在解码影响字节长度时按各等待工作的位置补充专属输出。"""
     if not isinstance(waiters, dict):
         return {}
     start_offset = result["start_offset"]
@@ -166,6 +168,7 @@ async def _read_output_waiters(
 
 
 def _state_time(value: Any) -> datetime | None:
+    """将保存时间还原为当前观察使用的本地时间值。"""
     if isinstance(value, datetime):
         return value.replace(tzinfo=None)
     if isinstance(value, str):
@@ -177,6 +180,7 @@ def _state_time(value: Any) -> datetime | None:
 
 
 def _restore_state(request: TerminalWatchRequest, task_id: int, payload: Any) -> _WatchState:
+    """从保存进度还原观察游标、匹配尾部和输出时间。"""
     state = _WatchState(request=request, task_id=task_id, cursor=request.after_offset)
     if not isinstance(payload, dict):
         return state
@@ -198,6 +202,7 @@ def _restore_state(request: TerminalWatchRequest, task_id: int, payload: Any) ->
 
 
 def _refresh_main_state(task: Any, main_state: _WatchState, *, enabled: bool) -> _WatchState:
+    """根据自动观察任务的参数变化更新主观察状态。"""
     if not enabled:
         return main_state
     if task is None or not isinstance(task.extra, dict) or task.extra.get("auto_terminal_watch") is not True:
@@ -214,6 +219,7 @@ def _refresh_main_state(task: Any, main_state: _WatchState, *, enabled: bool) ->
 
 
 def _serialize_state(state: _WatchState) -> dict[str, Any]:
+    """将观察游标、匹配尾部和时间转换为可保存数据。"""
     return {
         "cursor": state.cursor,
         "suffix": state.suffix,
@@ -225,6 +231,7 @@ def _serialize_state(state: _WatchState) -> dict[str, Any]:
 
 
 def _completed_task_content(task: Any, *, uid: str, session_id: str) -> dict[str, Any] | None:
+    """读取当前用户与会话中已完成的终端结束观察内容。"""
     if task is None or task.uid != uid or task.session_id != session_id or task.status != BackgroundTaskStatus.SUCCEEDED:
         return None
     task_result = task.result if isinstance(task.result, dict) else None
@@ -235,6 +242,7 @@ def _completed_task_content(task: Any, *, uid: str, session_id: str) -> dict[str
 
 
 def _observe_snapshot(state: _WatchState, snapshot: TerminalSessionSnapshot) -> bool:
+    """对照输出范围更新观察进度并判断是否产生新输出。"""
     bounds = snapshot.output_buffer
     previous_offset = state.request.after_offset if state.last_seen_offset is None else state.last_seen_offset
     if state.request.after_offset > bounds.next_offset and (state.last_seen_offset is None or state.request.after_offset > state.last_seen_offset):
@@ -256,6 +264,7 @@ def _condition_match(
     new_output: bool,
     condition: str,
 ) -> str | None:
+    """依据新输出和等待时间判断输出或静默条件是否达到。"""
     if condition == "output":
         if new_output and state.first_output_time is None:
             state.first_output_time = now
@@ -278,6 +287,7 @@ async def _read_page(
     timeout_seconds: float,
     scan: bool,
 ) -> _ReadObservation:
+    """读取输出分页、更新观察范围并按需匹配跨页文本。"""
     try:
         read_result = await _read(
             task_id=state.task_id,
@@ -327,6 +337,7 @@ async def _read_page(
 
 
 def _available_offset(state: _WatchState, snapshot: TerminalSessionSnapshot) -> int:
+    """汇总会话快照和已见输出中的最新字节位置。"""
     return max(
         snapshot.output_buffer.next_offset,
         state.last_seen_offset if state.last_seen_offset is not None else state.request.after_offset,
@@ -334,6 +345,7 @@ def _available_offset(state: _WatchState, snapshot: TerminalSessionSnapshot) -> 
 
 
 def _read_offset(state: _WatchState, snapshot: TerminalSessionSnapshot, *, tail: bool) -> int | None:
+    """按游标或末尾读取模式确定下一段输出起点。"""
     latest_offset = _available_offset(state, snapshot)
     if latest_offset <= state.cursor or latest_offset <= snapshot.output_buffer.oldest_offset:
         return None
@@ -358,6 +370,7 @@ def _build_result(
     error: str | None = None,
     output_read_error: bool = False,
 ) -> dict[str, Any]:
+    """组装观察事件、匹配情况、输出边界与会话状态。"""
     read_result = observation.read_result if observation is not None else None
     output = read_result.output if read_result is not None else ""
     start_offset = read_result.start_offset if read_result is not None else state.cursor
@@ -417,6 +430,7 @@ async def watch_terminal(
     subscription_profile_id: int | None = None,
     subscription_states: dict | None = None,
 ) -> dict:
+    """持续检查终端与观察订阅，在条件达到、截止或进程结束时返回结果和待续接进度。"""
     coordinator_mode = idle_timeout is not None or subscription_profile_id is not None or subscription_states is not None
     main_state = _restore_state(request, task_id, subscription_states.get("main") if subscription_states is not None else None)
     subscription_state_by_id: dict[int, _WatchState] = {}

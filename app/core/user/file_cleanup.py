@@ -1,3 +1,7 @@
+"""
+保存用户文件清理请求，复核当前用户与会话的目录归属，清理临时及审计文件并同步回收下载凭证。
+"""
+
 import asyncio
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -17,10 +21,12 @@ from app.core.tools.send_file_to_user import cleanup_file_download_tokens, get_f
 
 
 def _is_safe_directory_name(value: object) -> bool:
+    """判断标识是否符合单层目录名称要求。"""
     return isinstance(value, str) and bool(value) and value[-1] not in ". " and all(ord(character) >= 32 for character in value) and not any(character in '<>:"|?*' for character in value) and value not in {".", ".."} and PurePosixPath(value).name == value and PureWindowsPath(value).name == value
 
 
 def _validate_directory_name(value: object) -> str:
+    """校验并返回可用于用户文件清理的目录名称。"""
     if not _is_safe_directory_name(value):
         raise ParameterException(ERR_FILE_ARGUMENT_INVALID)
     return value
@@ -32,6 +38,7 @@ async def queue_user_file_cleanup(
     uid: str,
     session_ids: list[str],
 ) -> None:
+    """核对用户与旧会话目录范围并保存文件清理请求。"""
     _validate_directory_name(uid)
 
     legacy_session_ids: list[str] = []
@@ -53,11 +60,13 @@ async def queue_user_file_cleanup(
 
 
 def _is_junction(path: Path) -> bool:
+    """判断路径是否为目录联接。"""
     is_junction = getattr(path, "is_junction", None)
     return bool(is_junction and is_junction())
 
 
 def _remove_cleanup_path(path: Path, *, journal: FileDownloadCleanupJournal) -> None:
+    """按目标类型移除文件、目录或链接，并为实际文件清理登记凭证回收。"""
     try:
         path.lstat()
     except FileNotFoundError:
@@ -80,6 +89,7 @@ def _remove_cleanup_directories(
     *,
     journal: FileDownloadCleanupJournal,
 ) -> None:
+    """在指定根目录下核验并清理带用户前缀的目标目录。"""
     root_path = Path(root)
     if root_path.is_symlink() or _is_junction(root_path):
         raise ParameterException(ERR_FILE_ARGUMENT_INVALID)
@@ -94,12 +104,14 @@ def _remove_cleanup_directories(
 
 
 def _remove_user_file_cleanup_paths(directory_names: list[str]) -> None:
+    """协调用户及旧会话临时目录和用户审计目录的清理。"""
     journal = get_file_download_cleanup_journal()
     _remove_cleanup_directories(TEMP_DIR, directory_names, journal=journal)
     _remove_cleanup_directories(AUDIT_DIR, [directory_names[0]], journal=journal)
 
 
 async def cleanup_user_files(db: AsyncSession, *, uid: str) -> bool:
+    """复核目录的当前归属后清理用户文件及下载凭证，并移除已完成的请求。"""
     cleanup = await user_file_cleanup_crud.get_by_uid(db, uid=uid, lock_for_update=True)
     if cleanup is None:
         return False
@@ -169,6 +181,7 @@ async def cleanup_user_files(db: AsyncSession, *, uid: str) -> bool:
 
 
 async def recover_user_file_cleanup(db: AsyncSession) -> int:
+    """处理一批待执行的用户文件清理请求并返回完成数量。"""
     pending = await user_file_cleanup_crud.list_pending(db, limit=100)
     pending_uids = [cleanup.uid for cleanup in pending]
     recovered_count = 0

@@ -1,3 +1,7 @@
+"""
+在已领取的终端会话中执行读取、写入、尺寸调整和关闭命令，并保存命令回执及相关运行快照。
+"""
+
 import asyncio
 from typing import Any
 
@@ -38,6 +42,7 @@ __all__ = [
 
 class TerminalSessionRuntimeCommands:
     async def _process_command(self, command: TerminalControlCommand) -> None:
+        """执行控制命令并依据当前 Worker 的领取记录保存处理结果。"""
         if command.id is None:
             raise RuntimeError(t(ERR_TERMINAL_PTY_STATE_INVALID))
 
@@ -85,6 +90,7 @@ class TerminalSessionRuntimeCommands:
         self._last_completed_command_id = command.id
 
     async def _execute_command(self, command: TerminalControlCommand) -> dict[str, Any]:
+        """将控制命令分派给终端驱动，并组装对应操作结果。"""
         try:
             action = TerminalAction(command.action)
         except (TypeError, ValueError) as exc:
@@ -144,9 +150,11 @@ class TerminalSessionRuntimeCommands:
         raise RuntimeError(t(ERR_TERMINAL_PROCESS_ACTION_INVALID, action=command.action))
 
     def _read_without_driver(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """依据保存的输出范围组装终端驱动释放后的读取结果。"""
         return _read_without_driver_result(self.terminal_session_id, self._get_output_buffer(), payload)
 
     async def _execute_close(self, force: bool) -> dict[str, Any]:
+        """关闭终端驱动、等待进程退出并保存会话结束结果。"""
         driver = self._driver
         if driver is None:
             raise RuntimeError(t(ERR_TERMINAL_PTY_NOT_STARTED))
@@ -218,6 +226,7 @@ class TerminalSessionRuntimeCommands:
         return self._close_result()
 
     def _close_result(self) -> dict[str, Any]:
+        """汇总会话结束状态及保留范围内的末尾输出。"""
         result: dict[str, Any] = {"status": self._status.value}
         if self._exit_code is not None:
             result["exit_code"] = self._exit_code

@@ -1,3 +1,7 @@
+"""
+解析文本文件的多段补丁，在内存中逐段定位与应用，全部完成后保留原换行和字节顺序标记写回文件。
+"""
+
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -35,12 +39,14 @@ class PatchFormatReason(StrEnum):
 
 class PatchFormatError(ValueError):
     def __init__(self, reason: PatchFormatReason, line_number: int | None = None):
+        """保存补丁格式校验原因和对应行号。"""
         super().__init__()
         self.reason = reason
         self.line_number = line_number
 
 
 def parse_patch(patch: str) -> list[PatchHunk]:
+    """将补丁文本解析为经过校验的变更片段列表。"""
     normalized = normalize_line_endings(patch)
     raw_lines = normalized.split("\n")
     hunks: list[PatchHunk] = []
@@ -74,6 +80,7 @@ def parse_patch(patch: str) -> list[PatchHunk]:
 
 
 def _append_hunk(hunks: list[PatchHunk], lines: list[PatchLine]) -> None:
+    """校验片段包含定位依据和实际变更后收录片段。"""
     if not lines:
         raise PatchFormatError(PatchFormatReason.EMPTY_HUNK)
     if not any(line.kind in {"-", "+"} for line in lines):
@@ -84,14 +91,17 @@ def _append_hunk(hunks: list[PatchHunk], lines: list[PatchLine]) -> None:
 
 
 def _old_lines(hunk: PatchHunk) -> list[str]:
+    """提取片段中用于原文定位的上下文与待替换行。"""
     return [line.text for line in hunk.lines if line.kind in {" ", "-"}]
 
 
 def _identity(value: str) -> str:
+    """为精确匹配保留原始文本。"""
     return value
 
 
 def _candidate_positions(source_lines: list[str], expected: list[str], mode: str) -> list[int]:
+    """按指定空白处理方式查找原文中的候选位置。"""
     if not expected or len(expected) > len(source_lines):
         return []
     if mode == "exact":
@@ -110,6 +120,7 @@ def _candidate_positions(source_lines: list[str], expected: list[str], mode: str
 
 
 def _locate_hunk(source_lines: list[str], hunk: PatchHunk) -> tuple[int | None, bool, str | None]:
+    """按精确、行尾和两端空白策略确定片段的唯一位置。"""
     expected = _old_lines(hunk)
     for mode in ("exact", "rstrip", "strip"):
         matches = _candidate_positions(source_lines, expected, mode)
@@ -121,6 +132,7 @@ def _locate_hunk(source_lines: list[str], hunk: PatchHunk) -> tuple[int | None, 
 
 
 def _apply_hunk(source_lines: list[str], hunk: PatchHunk, start: int) -> tuple[list[str], int]:
+    """在内存中应用指定片段并保留上下文原文，返回结果和替换行数。"""
     old_count = len(_old_lines(hunk))
     actual_old = source_lines[start : start + old_count]
     replacement: list[str] = []
@@ -137,6 +149,7 @@ def _apply_hunk(source_lines: list[str], hunk: PatchHunk, start: int) -> tuple[l
 
 
 def patch_file(target: Path, *, patch: str | None) -> dict:
+    """校验并依次应用全部补丁片段，写回文件并返回逐段变更预览。"""
     if not isinstance(patch, str) or not patch.strip():
         return {"status": "failed", "operation": "patch", "error": t(ERR_FILE_TOOL_PATCH_REQUIRED)}
     try:

@@ -1,3 +1,7 @@
+"""
+按字面文本精确替换文件内容，校验匹配数量，保留原换行和字节顺序标记，并交付变更位置预览。
+"""
+
 from pathlib import Path
 
 from app.core.constants import (
@@ -13,6 +17,8 @@ from .text import convert_line_endings, format_numbered_lines, line_number_at, n
 
 
 def _literal_matches(text: str, needle: str) -> list[int]:
+    """顺序查找字面文本的匹配位置。"""
+
     positions: list[int] = []
     cursor = 0
     while True:
@@ -24,6 +30,8 @@ def _literal_matches(text: str, needle: str) -> list[int]:
 
 
 def _apply_literal_replacements(text: str, old_text: str, new_text: str, positions: list[int]) -> tuple[str, list[tuple[int, int]]]:
+    """按指定匹配位置拼接替换结果，并返回变更片段的字符范围。"""
+
     parts: list[str] = []
     spans: list[tuple[int, int]] = []
     cursor = 0
@@ -48,6 +56,8 @@ def edit_file(
     new_text: str | None,
     replace_all: bool,
 ) -> dict:
+    """校验替换内容和匹配数量，写回替换结果并返回变更行预览。"""
+
     if not isinstance(old_text, str) or not old_text:
         return {"status": "failed", "operation": "edit", "error": t(ERR_FILE_TOOL_OLD_TEXT_REQUIRED)}
     if not isinstance(new_text, str):

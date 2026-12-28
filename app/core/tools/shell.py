@@ -1,3 +1,7 @@
+"""
+提供一次性命令执行和交互终端创建，接入命令预检、Profile 时限与审计来源，并协调输出交付及进程资源回收。
+"""
+
 import asyncio
 import json
 import ntpath
@@ -54,6 +58,7 @@ class ShellExecutor(BaseExecutor):
 
     @classmethod
     def get_blacklist_description(cls) -> str:
+        """生成命令预检使用的匹配规则说明。"""
         return f"Shell command blacklist (case-insensitive substring matching): {json.dumps(cls.COMMAND_BLACKLIST, ensure_ascii=False)}. Commands containing any listed substring are rejected before execution; do not attempt them."
 
     def __init__(
@@ -63,11 +68,13 @@ class ShellExecutor(BaseExecutor):
         *,
         working_directory: str | Path | None = None,
     ):
+        """接入工具身份并准备命令工作目录。"""
         super().__init__(project_root, uid)
         self.user_temp_dir = Path(working_directory) if working_directory is not None else get_user_temp_dir(self.project_root, uid)
         self._ensure_temp_dir()
 
     def _ensure_temp_dir(self):
+        """准备命令执行所需的工作目录。"""
         if not self.user_temp_dir.exists():
             self.user_temp_dir.mkdir(parents=True, exist_ok=True)
 
@@ -83,6 +90,7 @@ class ShellExecutor(BaseExecutor):
         return data.decode("utf-8", errors="replace")
 
     def _build_result(self, stdout: bytes, stderr: bytes, exit_code: int, system_info: str) -> str:
+        """将命令输出、退出码与系统信息组装为工具结果。"""
         return json.dumps(
             {
                 "stdout": self._safe_decode(stdout),
@@ -94,18 +102,21 @@ class ShellExecutor(BaseExecutor):
         )
 
     def _build_timeout_result(self, profile_timeout: float, system_info: str) -> str:
+        """组装命令等待时限与系统信息提示。"""
         return json.dumps(
             {"error": t(ERR_TOOL_COMMAND_TIMEOUT, timeout=profile_timeout), "system_info": system_info},
             ensure_ascii=False,
         )
 
     def _build_subprocess_env(self) -> dict[str, str]:
+        """取得包含当前 Python 环境的子进程环境。"""
         return build_subprocess_env()
 
     async def _capture_process_identity_at_start(
         self,
         process: asyncio.subprocess.Process | subprocess.Popen,
     ) -> dict[str, Any] | None:
+        """在命令进程仍运行时采集可用于后续清理的进程身份。"""
         pid = getattr(process, "pid", None)
         if not isinstance(pid, int) or pid <= 0:
             return None
@@ -131,6 +142,7 @@ class ShellExecutor(BaseExecutor):
         return process_identity
 
     def _spawn_selector_process(self, command: str, managed_argv: list[str] | None) -> subprocess.Popen:
+        """在工作目录中使用同步子进程接口启动命令。"""
         process_kwargs = {
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
@@ -148,6 +160,7 @@ class ShellExecutor(BaseExecutor):
         managed_argv: list[str] | None,
         use_selector: bool,
     ) -> tuple[asyncio.subprocess.Process | subprocess.Popen, dict[str, Any] | None]:
+        """按事件循环能力启动一次性命令并采集进程身份。"""
         if use_selector:
             process = await asyncio.to_thread(self._spawn_selector_process, command, managed_argv)
         elif managed_argv is not None:
@@ -181,6 +194,7 @@ class ShellExecutor(BaseExecutor):
         profile_timeout: float,
         use_selector: bool,
     ) -> None:
+        """协调进程树结束、输出收集和进程回收。"""
         try:
             process, process_identity = await asyncio.shield(startup_task)
         except Exception:
@@ -243,6 +257,7 @@ class ShellExecutor(BaseExecutor):
             self.logger.bind(pid=pid, error=str(error)).error("Failed to reap shell process")
 
     async def _await_cleanup_task(self, cleanup_task: asyncio.Task[None]) -> bool:
+        """等待资源清理任务完成并返回取消请求的接收情况。"""
         cancellation_seen = False
         while not cleanup_task.done():
             try:
@@ -257,18 +272,22 @@ class ShellExecutor(BaseExecutor):
         return cancellation_seen
 
     def _normalize_python_inline_code(self, code: str) -> str:
+        """将 Python 内联代码中的复合语句分隔转换为换行。"""
         compound_keywords = r"async\s+def|class|def|if|elif|else|for|while|try|except|finally|with|match"
         return re.sub(rf";[ \t]*(?=(?:{compound_keywords})\b)", "\n", code)
 
     def _resolve_python_inline_executable(self, executable: str) -> str:
+        """为按名称调用的 Python 内联命令选取当前解释器。"""
         if ntpath.dirname(executable) or posixpath.dirname(executable):
             return executable
         return sys.executable
 
     def _has_shell_composition(self, args: list[str]) -> bool:
+        """判断参数是否包含 Shell 组合操作符。"""
         return any(re.search(r"[&|;<>]", arg) for arg in args)
 
     def _extract_python_inline_command(self, command: str) -> list[str] | None:
+        """识别独立的 Python 内联调用并整理解释器与代码参数。"""
         try:
             parts = shlex.split(command, posix=True)
         except ValueError:
@@ -305,6 +324,7 @@ class ShellExecutor(BaseExecutor):
         return 30.0
 
     async def _execute_interactive(self, command: str) -> str:
+        """核验可信执行及审计来源，创建或复用交互终端并返回交接信息。"""
         dispatch_context = self.dispatch_context
         if self.cfg is None or self.db is None or self.profile is None or self.profile.id is None or not self.session_id or dispatch_context is None or not dispatch_context.tool_call_id:
             raise RuntimeError(t(ERR_TOOL_SHELL_INTERACTIVE_AUDIT_BINDING_REQUIRED))
@@ -375,6 +395,7 @@ class ShellExecutor(BaseExecutor):
         system_info: str,
         use_selector: bool,
     ) -> str:
+        """按执行时限收集命令输出，并在提前结束时协调进程资源清理。"""
         process: asyncio.subprocess.Process | subprocess.Popen | None = None
         read_task: asyncio.Task[tuple[bytes, bytes]] | None = None
         successful = False
@@ -412,6 +433,7 @@ class ShellExecutor(BaseExecutor):
                     raise asyncio.CancelledError
 
     async def execute(self, command: str, execution_mode: ShellExecutionMode | str) -> str:
+        """校验执行方式与命令规则，分派一次性执行或交互终端创建。"""
         execution_mode = validate_shell_execution_mode(execution_mode)
 
         blacklisted = self.check_blacklist(command)

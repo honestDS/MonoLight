@@ -1,3 +1,7 @@
+"""
+在渠道模型变更时同步 Profile 的普通与审计模型引用，预览重命名及规则清理影响，并由调用方统一提交修改。
+"""
+
 import json
 from copy import deepcopy
 
@@ -20,10 +24,12 @@ CHANNEL_USAGE_MAP = {
 
 
 def _is_same_channel(rule: dict, channel_id: int) -> bool:
+    """判断规则是否引用指定渠道。"""
     return str(rule.get("channel_id")) == str(channel_id)
 
 
 def _get_existing_model_ids_by_usage(model_ids: list[dict]) -> dict[str, set[str]]:
+    """按模型用途收集渠道当前提供的模型标识。"""
     result: dict[str, set[str]] = {usage.value: set() for usage in ModelUsage}
     for item in model_ids:
         item_usage = str(item.get("usage"))
@@ -38,6 +44,7 @@ def _clean_channel_rules_from_configs(
     channel_id: int,
     model_ids: list[dict],
 ) -> int:
+    """按用途保留渠道仍提供的模型规则并返回清理数量。"""
     existing_model_ids_by_usage = _get_existing_model_ids_by_usage(model_ids)
     channel_config = configs.get("channel") or {}
     removed_count = 0
@@ -109,11 +116,13 @@ async def _remove_unavailable_channel_rules(
 
 
 def _model_entry_signature(item: dict) -> str:
+    """提取模型用途及连接参数等用于重命名匹配的结构签名。"""
     normalized = ChannelModelItem.model_validate(item).model_dump(exclude={"model_id", "reasoning_effort", "reasoning_efforts"})
     return json.dumps(normalized, sort_keys=True, default=str)
 
 
 def _collect_channel_rule_model_ids(configs: dict, channel_id: int) -> dict[str, set[str]]:
+    """按用途收集配置中对指定渠道的模型引用。"""
     channel_config = configs.get("channel") or {}
     referenced_model_ids_by_usage: dict[str, set[str]] = {usage.value: set() for usage in ModelUsage}
 
@@ -129,6 +138,7 @@ def _collect_channel_rule_model_ids(configs: dict, channel_id: int) -> dict[str,
 
 
 def _build_model_id_rename_index(old_model_ids: list[dict], new_model_ids: list[dict]) -> dict[str, dict]:
+    """按用途和参数签名索引变更前后的模型与增减关系。"""
     old_by_usage_and_id: dict[tuple[str, str], dict] = {}
     for item in old_model_ids:
         item_usage = item.get("usage")
@@ -228,6 +238,7 @@ def _apply_model_id_renames_to_configs(
     channel_id: int,
     renames: dict[str, dict[str, str]],
 ) -> int:
+    """将模型重命名映射应用到指定渠道的配置规则并统计数量。"""
     channel_config = configs.get("channel") or {}
     updated_count = 0
 
@@ -255,6 +266,7 @@ def _sync_channel_model_id_renames_in_configs(
     new_model_ids: list[dict],
     rename_index: dict[str, dict],
 ) -> int:
+    """根据当前配置实际引用识别并同步模型重命名。"""
     referenced_model_ids = _collect_channel_rule_model_ids(configs, channel_id)
     renames = _compute_model_id_renames(
         old_model_ids,
@@ -318,6 +330,7 @@ async def _sync_channel_model_id_renames(
 
 
 def _get_chat_model_ids(model_ids: list[dict]) -> set[str]:
+    """收集渠道中可用于对话和审计的模型标识。"""
     result: set[str] = set()
     for item in model_ids:
         if str(item.get("usage")) == ModelUsage.CHAT.value and item.get("model_id"):
@@ -330,6 +343,7 @@ def _clear_unavailable_audit_model_refs_from_configs(
     channel_id: int,
     available_chat_model_ids: set[str],
 ) -> int:
+    """在审计引用对应的对话模型已移除时清理渠道与模型关联并计数。"""
     security_config = configs.get("security") if isinstance(configs.get("security"), dict) else {}
     audit_channel_id = security_config.get("audit_channel_id")
     audit_model_id = security_config.get("audit_model_id")
@@ -355,6 +369,7 @@ def _sync_audit_model_id_renames_in_configs(
     new_model_ids: list[dict],
     rename_index: dict[str, dict],
 ) -> int:
+    """同步指定渠道在安全配置中的审计模型重命名并计数。"""
     security_config = configs.get("security") if isinstance(configs.get("security"), dict) else {}
     audit_model_id = security_config.get("audit_model_id")
     if str(security_config.get("audit_channel_id")) != str(channel_id) or not audit_model_id:
@@ -476,6 +491,7 @@ async def _preview_channel_model_update_impacts(
     *,
     confirmation_fingerprints: list[str] | None = None,
 ) -> dict[str, int]:
+    """在配置副本上统计渠道模型变更影响，并按需记录确认所用的前后内容。"""
     impacts = {
         "synced_profile_rules": 0,
         "removed_profile_rules": 0,

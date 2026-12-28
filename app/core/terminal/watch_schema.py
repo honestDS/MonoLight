@@ -29,6 +29,7 @@ class TerminalWatchRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_condition_text(self) -> "TerminalWatchRequest":
+        """校验文本匹配条件与待匹配文本的对应关系。"""
         if (self.condition == "output_contains") != (self.text is not None):
             raise ValueError(
                 t(

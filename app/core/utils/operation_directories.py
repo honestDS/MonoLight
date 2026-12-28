@@ -1,3 +1,7 @@
+"""
+读取并规范化 Profile 允许操作的目录，核验文件目标范围，并识别涉及共享技能目录的写入操作。
+"""
+
 import os
 from pathlib import Path
 from typing import Any
@@ -15,6 +19,7 @@ def get_allowed_operation_dirs(config: Any | None) -> list[str]:
 
 
 def normalize_allowed_operation_dirs(allowed_dirs: list[str] | None = None) -> list[Path]:
+    """收集配置中的有效绝对目录并解析实际路径。"""
     normalized_dirs: list[Path] = []
     for directory in allowed_dirs or []:
         try:
@@ -27,6 +32,7 @@ def normalize_allowed_operation_dirs(allowed_dirs: list[str] | None = None) -> l
 
 
 def is_path_within_allowed_operation_dirs(path: str | Path, allowed_dirs: list[str] | None = None) -> bool:
+    """判断绝对目标路径是否属于配置允许的实际目录范围。"""
     try:
         candidate_path = Path(path)
         if not candidate_path.is_absolute():
@@ -45,6 +51,7 @@ def is_path_within_allowed_operation_dirs(path: str | Path, allowed_dirs: list[s
 
 
 def get_write_protected_dirs() -> list[Path]:
+    """汇集共享技能目录的词面路径和实际路径供写入检查使用。"""
     protected_dirs: list[Path] = []
     for original_path in (paths.SKILLS_DIR,):
         lexical_path = Path(os.path.abspath(original_path))
@@ -55,6 +62,7 @@ def get_write_protected_dirs() -> list[Path]:
 
 
 def is_path_write_protected(path: str | Path, project_root: str | Path) -> bool:
+    """判断目标的词面或实际路径是否与受保护目录存在包含关系。"""
     root_path = Path(os.path.abspath(Path(project_root)))
     candidate_path = Path(path)
     if not candidate_path.is_absolute():

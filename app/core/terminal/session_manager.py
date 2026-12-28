@@ -1,3 +1,7 @@
+"""
+管理终端会话的归属、权限与创建复用，将读取和变更请求交给持久化命令队列，并查询执行结果及审计上下文。
+"""
+
 import asyncio
 import hashlib
 import json
@@ -72,6 +76,7 @@ class TerminalSessionManager:
         terminal_session_id: str | None = None,
         commit: bool = True,
     ) -> TerminalSession:
+        """校验审计绑定并保存终端会话及权限范围。"""
         self._validate_audit_binding(audit_record_id, audit_execution_record_id)
         if terminal_session_id is not None:
             terminal_session_id = TerminalStatusRequest(terminal_session_id=terminal_session_id).terminal_session_id
@@ -120,6 +125,7 @@ class TerminalSessionManager:
         working_directory: str,
         allowed_actions: Iterable[TerminalAction | str],
     ) -> TerminalSession:
+        """按审计执行或工具调用身份复用匹配会话，或创建终端记录。"""
         self._validate_audit_binding(audit_record_id, audit_execution_record_id)
         expected_allowed_actions = frozenset(TerminalAction(action).value for action in allowed_actions)
         has_audit_binding = audit_record_id is not None and audit_execution_record_id is not None
@@ -201,6 +207,7 @@ class TerminalSessionManager:
         working_directory: str,
         allowed_actions: frozenset[str],
     ) -> None:
+        """核验既有终端与本次执行的归属、命令、目录和权限一致。"""
         if (
             terminal_session.uid != uid
             or terminal_session.session_id != session_id
@@ -222,6 +229,7 @@ class TerminalSessionManager:
         audit_record_id: int | None,
         audit_execution_record_id: int | None,
     ) -> None:
+        """校验审计记录与执行记录的成对关联。"""
         if (audit_record_id is None) != (audit_execution_record_id is None):
             raise RuntimeError(t(ERR_TOOL_SHELL_INTERACTIVE_AUDIT_BINDING_REQUIRED))
 
@@ -234,6 +242,7 @@ class TerminalSessionManager:
         *,
         lock: bool = False,
     ) -> TerminalSession:
+        """读取并按需锁定指定用户和聊天会话所属的终端。"""
         if lock:
             terminal_session = await terminal_session_crud.lock_session(db, terminal_session_id)
         else:
@@ -257,6 +266,7 @@ class TerminalSessionManager:
         uid: str,
         session_id: str,
     ) -> dict[str, Any]:
+        """在字符预算内组装初始命令与近期控制记录供审计使用。"""
         terminal_session = await self.get_owned_session(db, terminal_session_id, uid, session_id)
         commands = await terminal_control_command_crud.list_recent_by_session(
             db,
@@ -275,6 +285,7 @@ class TerminalSessionManager:
         history: list[dict[str, Any]] = []
 
         def retain_latest_text(value: str) -> tuple[str, bool]:
+            """在剩余字符预算内保留文本尾部并返回裁剪标记。"""
             nonlocal remaining_chars
             if len(value) <= remaining_chars:
                 remaining_chars -= len(value)
@@ -347,6 +358,7 @@ class TerminalSessionManager:
         uid: str,
         session_id: str,
     ) -> TerminalSessionSnapshot:
+        """校验状态查看权限并返回终端快照。"""
         terminal_session = await self.get_owned_session(db, terminal_session_id, uid, session_id)
         if TerminalAction.STATUS.value not in terminal_session.allowed_actions:
             raise ForbiddenException(
@@ -358,6 +370,7 @@ class TerminalSessionManager:
 
     @staticmethod
     def _build_terminal_snapshot(terminal_session: TerminalSession) -> TerminalSessionSnapshot:
+        """将终端记录组装为包含权限与输出范围的协议快照。"""
         permission_scope = TerminalPermissionScope(
             owner_uid=terminal_session.uid,
             owner_session_id=terminal_session.session_id,
@@ -390,6 +403,7 @@ class TerminalSessionManager:
         session_id: str,
         request_id: str,
     ) -> dict[str, Any]:
+        """根据写入请求标识读取命令状态及执行结果。"""
         request = TerminalStatusRequest(
             terminal_session_id=terminal_session_id,
             request_id=request_id,
@@ -440,6 +454,7 @@ class TerminalSessionManager:
         session_id: str,
         request: TerminalMutatingRequest,
     ) -> tuple[TerminalControlCommand, bool]:
+        """校验操作权限与请求身份并保存或复用终端变更命令。"""
         if not isinstance(request, _TERMINAL_MUTATING_REQUEST_TYPES):
             raise ParameterException(ERR_TERMINAL_MUTATING_REQUEST_REQUIRED)
 
@@ -497,6 +512,7 @@ class TerminalSessionManager:
         request: TerminalReadRequest,
         request_id: str,
     ) -> tuple[TerminalControlCommand, bool]:
+        """校验读取权限与请求身份并保存或复用读取命令。"""
         terminal_session = await self.get_owned_session(
             db,
             request.terminal_session_id,
@@ -549,6 +565,7 @@ class TerminalSessionManager:
         terminal_session: TerminalSession,
         command: TerminalControlCommand,
     ) -> None:
+        """为已结束且已释放归属的终端处理待执行命令及关闭清理。"""
         if terminal_session.status not in TERMINAL_SESSION_FINAL_STATUSES or terminal_session.locked_by is not None or command.id is None or command.status != TerminalControlCommandStatus.PENDING:
             return
 
@@ -667,6 +684,7 @@ class TerminalSessionManager:
         *,
         terminal_session_id: str | None = None,
     ) -> dict[str, Any]:
+        """在等待时限内查询命令或已保存完成结果，返回结果与终端快照。"""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
         known_terminal_session_id = terminal_session_id
@@ -726,6 +744,7 @@ class TerminalSessionManager:
         terminal_session_id: str,
         request_id: str,
     ) -> None:
+        """核验重复请求绑定的操作与参数摘要。"""
         if command.action != action or command.payload_hash != payload_hash:
             raise ParameterException(
                 ERR_TERMINAL_COMMAND_REQUEST_CONFLICT,

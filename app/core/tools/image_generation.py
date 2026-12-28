@@ -1,3 +1,7 @@
+"""
+校验本地参考图与生成请求，选择 Profile 图像渠道调用外部模型，将结果保存到用户临时目录并交付后续文件发送所需信息。
+"""
+
 import base64
 import binascii
 import io
@@ -114,12 +118,14 @@ class ImageGenerationExecutor(BaseExecutor):
     requires_audit = False
 
     def _get_image_input_limits(self) -> tuple[int, int, set[str]]:
+        """结合 Profile 和图像输入上限确定参考图大小及扩展名规则。"""
         tool_config = getattr(self.cfg, "tool", None)
         configured_single_size_mb = getattr(tool_config, "file_send_max_single_size_mb", DEFAULT_MAX_SINGLE_FILE_SIZE_MB) if tool_config else DEFAULT_MAX_SINGLE_FILE_SIZE_MB
         configured_total_size_mb = getattr(tool_config, "file_send_max_total_size_mb", DEFAULT_MAX_TOTAL_FILE_SIZE_MB) if tool_config else DEFAULT_MAX_TOTAL_FILE_SIZE_MB
         configured_blocked_extensions = getattr(tool_config, "file_send_blocked_extensions", []) if tool_config else []
 
         def size_limit(value: Any, default_mb: int) -> int:
+            """将兆字节配置换算为有效字节上限。"""
             try:
                 return max(1, int(float(value or default_mb) * 1024 * 1024))
             except (TypeError, ValueError):
@@ -132,6 +138,7 @@ class ImageGenerationExecutor(BaseExecutor):
 
     @staticmethod
     def _resolve_image_input_path(raw_path: str, allowed_dirs: list[str], blocked_extensions: set[str]) -> Path:
+        """校验参考图的绝对路径、允许目录和文件类型边界。"""
         path = Path(raw_path)
         if not path.is_absolute():
             raise ValueError(t(ERR_FILE_PATH_NOT_ABSOLUTE))
@@ -155,6 +162,7 @@ class ImageGenerationExecutor(BaseExecutor):
 
     @staticmethod
     def _read_bounded_image_file(path: Path, max_bytes: int, overflow_error: str) -> bytes:
+        """按给定大小上限读取参考图字节。"""
         try:
             with path.open("rb") as image_file:
                 image_bytes = image_file.read(max_bytes + 1)
@@ -166,6 +174,7 @@ class ImageGenerationExecutor(BaseExecutor):
 
     @staticmethod
     def _inspect_image_bytes(image_bytes: bytes, error_key: str) -> tuple[str, str]:
+        """校验图像内容并返回支持格式的扩展名与媒体类型。"""
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -188,6 +197,7 @@ class ImageGenerationExecutor(BaseExecutor):
         self,
         reference_paths: list[str],
     ) -> list[tuple[str, bytes, str]]:
+        """校验各参考图及累计大小并组装模型输入。"""
         allowed_dirs = get_allowed_operation_dirs(self.cfg)
         if not normalize_allowed_operation_dirs(allowed_dirs):
             raise ValueError(t(ERR_TOOL_OPERATION_DIRS_UNCONFIGURED))
@@ -221,18 +231,23 @@ class ImageGenerationExecutor(BaseExecutor):
         return reference_payloads
 
     def _get_channel_config(self) -> ChannelConfig | None:
+        """读取 Profile 的图像生成渠道配置。"""
         channel_group = getattr(self.cfg, "channel", None)
         if not channel_group:
             return None
         return getattr(channel_group, "image_generation_channel", None)
 
     def _get_generated_image_dir(self) -> Path:
+        """创建并返回当前用户的生成图像目录。"""
         image_dir = get_user_temp_dir(self.project_root, self.uid) / "generated_images"
         image_dir.mkdir(parents=True, exist_ok=True)
         return image_dir
 
     async def _write_image_file(self, image_bytes: bytes, file_name: str, mime_type: str) -> dict[str, Any]:
+        """保存图像并签发所属用户的下载凭证及文件信息。"""
+
         def write_image() -> Path:
+            """将图像字节写入用户生成图像目录并返回路径。"""
             image_path = (self._get_generated_image_dir() / file_name).resolve()
             image_path.write_bytes(image_bytes)
             return image_path
@@ -254,6 +269,7 @@ class ImageGenerationExecutor(BaseExecutor):
         }
 
     async def _save_base64_image(self, b64_json: str) -> dict[str, Any]:
+        """解码并校验模型返回的图像数据后保存文件。"""
         self._log_image_save_started(source="base64")
         try:
             image_bytes = base64.b64decode(b64_json, validate=True)
@@ -269,6 +285,7 @@ class ImageGenerationExecutor(BaseExecutor):
         return file_item
 
     def _log_image_save_started(self, *, source: str, source_url: str | None = None) -> None:
+        """记录图像保存开始及来源信息。"""
         logger.bind(
             uid=self.uid,
             source=source,
@@ -276,6 +293,7 @@ class ImageGenerationExecutor(BaseExecutor):
         ).info(t("LOG_IMAGE_GENERATION_SAVE_STARTED"))
 
     def _log_image_saved(self, file_item: dict[str, Any], *, source: str, source_url: str | None = None) -> None:
+        """记录已保存图像的来源和文件信息。"""
         logger.bind(
             uid=self.uid,
             source=source,
@@ -287,6 +305,7 @@ class ImageGenerationExecutor(BaseExecutor):
         ).info(t("LOG_IMAGE_GENERATION_SAVE_SUCCEEDED"))
 
     async def _download_remote_image(self, url: str, *, http_proxy: str | None = None) -> tuple[bytes, str]:
+        """按渠道代理与工具时限下载模型返回的图像。"""
         client_timeout = aiohttp.ClientTimeout(total=float(getattr(getattr(self.cfg, "tool", None), "image_generation_timeout", 60.0) or 60.0))
         async with aiohttp.ClientSession(timeout=client_timeout) as session:
             try:
@@ -306,6 +325,7 @@ class ImageGenerationExecutor(BaseExecutor):
         *,
         http_proxy: str | None = None,
     ) -> tuple[bytes, str]:
+        """使用给定 HTTP 会话读取图像响应字节和媒体类型。"""
         async with session.get(url, ssl=ssl, **build_aiohttp_proxy_kwargs(http_proxy)) as response:
             response.raise_for_status()
             content_type = (response.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -313,6 +333,7 @@ class ImageGenerationExecutor(BaseExecutor):
             return image_bytes, content_type or "application/octet-stream"
 
     async def _save_downloaded_image(self, url: str, *, http_proxy: str | None = None) -> dict[str, Any]:
+        """校验远程响应的图像媒体类型后保存文件。"""
         self._log_image_save_started(source="remote_url", source_url=url)
         image_bytes, content_type = await self._download_remote_image(url, http_proxy=http_proxy)
         if not content_type.startswith("image/"):
@@ -328,6 +349,7 @@ class ImageGenerationExecutor(BaseExecutor):
         self,
         file_item: dict[str, Any],
     ) -> str:
+        """将生成文件转换为后续发送工具可用的结构化结果。"""
         return json.dumps(
             {
                 "status": "success",
@@ -354,6 +376,7 @@ class ImageGenerationExecutor(BaseExecutor):
         reference_images: list[str] | None = None,
         **kwargs: Any,
     ) -> str:
+        """校验生成参数与参考图，按渠道优先级调用模型并保存首张图像。"""
         if not self.db or not self.profile or not self.cfg:
             return json.dumps({"status": "failed", "error": t(ERR_TOOL_RUNTIME_CONTEXT_MISSING)}, ensure_ascii=False)
 

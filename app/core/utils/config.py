@@ -1,3 +1,7 @@
+"""
+依据字段分组定义统一配置数据结构，为配置读写提供结构对齐能力。
+"""
+
 from typing import (
     Any,
 )
@@ -18,6 +22,7 @@ def standardize_config(data: Any, schema_map: dict[str, list]) -> Any:
     nested_config_keys = set(schema_map.keys()) | {"configs"}
 
     def _scan(config_data: dict):
+        """收集已识别配置分组中的字段，供目标结构重新组装。"""
         for key, value in config_data.items():
             if isinstance(value, dict) and key in nested_config_keys:
                 _scan(value)

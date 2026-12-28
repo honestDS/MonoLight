@@ -1,3 +1,7 @@
+"""
+提取数据库完整性检查反馈，并依据约束名称和数据库方言信息识别唯一键冲突。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence

@@ -1,3 +1,7 @@
+"""
+定义工具执行器的共用配置、运行上下文和执行入口，并提供同步操作的线程调度支持。
+"""
+
 import abc
 import asyncio
 from collections.abc import Callable
@@ -15,6 +19,7 @@ class BaseExecutor(abc.ABC):
     round_execution_policy: ClassVar[str] = "parallel"
 
     def __init__(self, project_root: str, uid: str = "default"):
+        """初始化工具所属用户、项目路径与待接入的运行上下文。"""
         self.project_root = Path(project_root)
         self.uid = uid
         self.logger = get_logger(self.__class__.__name__)
@@ -32,6 +37,7 @@ class BaseExecutor(abc.ABC):
         return await asyncio.to_thread(p_func)
 
     def set_config(self, cfg):
+        """接入当前工具使用的 Profile 配置。"""
         self.cfg = cfg
 
     def set_runtime_context(
@@ -43,6 +49,7 @@ class BaseExecutor(abc.ABC):
         dispatch_context: DispatchContext | None = None,
         source_message_id: int | None = None,
     ):
+        """优先从分发上下文接入数据库、会话与来源消息等执行信息。"""
         self.dispatch_context = dispatch_context
         self.db = dispatch_context.db if dispatch_context else db
         self.profile = dispatch_context.profile if dispatch_context else profile

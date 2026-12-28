@@ -1,3 +1,7 @@
+"""
+定义终端条件观察工具，关联运行中的终端与回复工作，接入自动观察任务、订阅状态及输出事件交付。
+"""
+
 import json
 from datetime import timedelta
 from typing import Any, Literal
@@ -46,6 +50,7 @@ async def ensure_terminal_auto_watch(
     session_status: Any,
     condition: Literal["output", "process_exit"] = "process_exit",
 ) -> Any | None:
+    """为运行中的终端核验当前回复工作归属，并创建或复用自动观察任务。"""
     if db is None or not isinstance(uid, str) or not uid.strip() or len(uid) > 100 or not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 100 or not isinstance(profile_id, int) or isinstance(profile_id, bool) or profile_id <= 0:
         return
 
@@ -94,6 +99,7 @@ class TerminalWatchExecutor(BaseExecutor):
     requires_audit = False
 
     def _tool_timeout(self) -> float:
+        """读取终端观察使用的有效工具等待时限。"""
         try:
             timeout = self.cfg.tool.tool_timeout
         except Exception:
@@ -103,6 +109,7 @@ class TerminalWatchExecutor(BaseExecutor):
         return 30.0
 
     async def execute(self, **arguments) -> str:
+        """核验后台任务与会话归属，执行终端条件观察并返回事件及订阅进度。"""
         request = TerminalWatchRequest.model_validate(arguments)
         dispatch_context = self.dispatch_context
         task_id = dispatch_context.task_id if dispatch_context is not None else None

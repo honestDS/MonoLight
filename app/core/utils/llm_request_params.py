@@ -1,3 +1,7 @@
+"""
+构建会话缓存标识及内部任务的模型生成参数，按记忆预检、会话标题和上下文总结的用途应用采样、输出及思考配置。
+"""
+
 import hashlib
 import json
 from typing import Any
@@ -13,6 +17,7 @@ from app.models.channel import get_model_tool_call_placeholder
 
 
 def build_session_cache_key(*, uid: str, session_id: str, subagent_id: str | None = None) -> str:
+    """依据用户、会话及可选子代理身份生成缓存分组标识。"""
     identities = [uid, session_id]
     if subagent_id is not None:
         identities.append(subagent_id)
@@ -72,6 +77,7 @@ def _build_model_generation_params(
     temperature: float | None,
     top_p: float | None,
 ) -> dict[str, Any]:
+    """结合任务采样参数与模型输出、思考配置组装生成参数。"""
     configured_max_tokens = (model_entry or {}).get("max_tokens")
     params = clean_generation_params(
         {
@@ -93,6 +99,7 @@ def build_memory_recall_precheck_generation_params(
     model_entry: dict[str, Any] | None,
     protocol: str,
 ) -> dict[str, Any]:
+    """为记忆召回预检应用固定采样策略及模型生成配置。"""
     return _build_model_generation_params(
         model_entry=model_entry,
         protocol=protocol,
@@ -106,6 +113,7 @@ def build_session_title_generation_params(
     model_entry: dict[str, Any] | None,
     protocol: str,
 ) -> dict[str, Any]:
+    """为会话标题生成应用专用采样策略及模型生成配置。"""
     return _build_model_generation_params(
         model_entry=model_entry,
         protocol=protocol,
@@ -120,6 +128,7 @@ def build_context_summary_generation_params(
     protocol: str,
     max_output_tokens: int,
 ) -> dict[str, Any]:
+    """按总结输出预算和采样策略构建参数，并接入模型思考配置。"""
     params = build_internal_task_generation_params(
         model_entry=model_entry,
         protocol=protocol,

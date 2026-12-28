@@ -1,3 +1,7 @@
+"""
+集中导出交互终端协议、进程配置与各平台 PTY 驱动，供终端管理和工具执行使用。
+"""
+
 from app.core.terminal.process_config import build_interactive_shell_argv, build_subprocess_env
 from app.core.terminal.pty_base import (
     BoundedPtyOutputBuffer,

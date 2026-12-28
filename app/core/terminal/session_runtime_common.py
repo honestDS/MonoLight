@@ -1,3 +1,7 @@
+"""
+为终端运行和命令处理还原输出缓存范围，组装驱动释放后的读取结果，并定义租约交接异常。
+"""
+
 from typing import Any
 
 from app.core.constants import (
@@ -15,6 +19,7 @@ __all__ = []
 
 
 def _terminal_output_buffer(terminal_session: TerminalSession) -> TerminalOutputBufferState:
+    """将终端记录中的输出边界还原为缓存范围。"""
     return TerminalOutputBufferState(
         capacity_bytes=terminal_session.output_capacity_bytes,
         oldest_offset=terminal_session.oldest_output_offset,
@@ -29,6 +34,7 @@ def _read_without_driver_result(
     output_buffer: TerminalOutputBufferState,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    """校验请求位置并依据已保存的输出边界返回读取结束结果。"""
     offset = payload["offset"]
     latest_offset = output_buffer.next_offset
     if offset > latest_offset:

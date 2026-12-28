@@ -1,3 +1,7 @@
+"""
+汇集终端租约、进程身份刷新和记录清理的调度间隔，并定义终端变更请求类型。
+"""
+
 from app.core.constants import NOTIFICATION_RECONCILE_INTERVAL_SECONDS
 from app.core.log import get_logger
 from app.core.terminal.schemas import (

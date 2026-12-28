@@ -1,3 +1,7 @@
+"""
+汇集操作系统、Python 及资源使用信息和应用本地时间，供工具结果与运行上下文使用。
+"""
+
 import platform
 
 import psutil
