@@ -1,3 +1,8 @@
+"""
+提供首次初始化状态、模型连通检查和完成配置的接口。
+通过初始化会话 Cookie 和当前系统状态限定配置入口，完成后交付账号访问令牌。
+"""
+
 import asyncio
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -35,10 +40,12 @@ router = APIRouter(prefix="/setup", tags=["Setup"])
 
 
 def _setup_cookie_secure(request: Request) -> bool:
+    # 根据当前请求协议判断初始化 Cookie 是否启用安全传输标记。
     return request.url.scheme.lower() == "https"
 
 
 def _set_setup_cookie(response: Response, request: Request, token: str, max_age: int) -> None:
+    # 写入受限的初始化会话 Cookie 并禁止响应缓存。
     response.set_cookie(
         key=SETUP_SESSION_COOKIE_NAME,
         value=token,
@@ -52,6 +59,7 @@ def _set_setup_cookie(response: Response, request: Request, token: str, max_age:
 
 
 def _clear_setup_cookie(response: Response, request: Request) -> None:
+    # 清除当前请求对应的初始化会话 Cookie。
     response.delete_cookie(
         key=SETUP_SESSION_COOKIE_NAME,
         path=SETUP_SESSION_COOKIE_PATH,
@@ -62,6 +70,7 @@ def _clear_setup_cookie(response: Response, request: Request) -> None:
 
 
 async def _check_startup_integrity() -> None:
+    # 验证系统密钥文件可用，并将初始化完整性错误转为业务异常。
     try:
         await asyncio.to_thread(load_system_secrets)
     except SystemSecretsError as error:
@@ -69,6 +78,7 @@ async def _check_startup_integrity() -> None:
 
 
 async def _get_valid_setup_status(db: AsyncSession) -> str:
+    # 读取并校验系统初始化状态。
     status = await system_setting_crud.get_setup_status(db)
     if status is None:
         raise ServerException(ERR_SETUP_STATUS_NOT_INITIALIZED)
@@ -78,6 +88,7 @@ async def _get_valid_setup_status(db: AsyncSession) -> str:
 
 
 async def _check_setup_pending(request: Request, db: AsyncSession) -> None:
+    # 校验系统仍处于待配置阶段且请求持有有效初始化会话。
     await _check_startup_integrity()
     status = await _get_valid_setup_status(db)
 
@@ -102,6 +113,7 @@ async def get_setup_status(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> StandardResponse[SetupStatusData]:
+    # 返回是否需要首次配置，并按当前状态建立或清除初始化会话。
     await _check_startup_integrity()
     status = await _get_valid_setup_status(db)
 
@@ -134,6 +146,7 @@ async def list_setup_models(
     http_request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> StandardResponse:
+    # 校验初始化访问资格后复用渠道服务读取模型列表。
     await _check_setup_pending(http_request, db)
     return await list_channel_models(payload=payload, _admin={})
 
@@ -152,6 +165,7 @@ async def test_setup_chat(
     http_request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> StandardResponse:
+    # 校验初始化访问资格后复用渠道对话测试入口。
     await _check_setup_pending(http_request, db)
     return await test_channel_chat(payload=payload, _admin={})
 
@@ -172,6 +186,7 @@ async def complete_setup_request(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> StandardResponse[SetupTokenData]:
+    # 核验初始化状态与会话，保存首次配置并返回访问令牌及初始资源编号。
     await _check_startup_integrity()
     status = await _get_valid_setup_status(db)
 

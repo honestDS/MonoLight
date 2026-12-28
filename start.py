@@ -1,3 +1,8 @@
+"""
+文件职责：协调系统初始化、通知中心、Web 与后台进程的启动。
+负责启动检查、应用单实例运行和退出时的子进程清理。
+"""
+
 import asyncio
 import http.client
 import ipaddress
@@ -56,6 +61,7 @@ class StartConfig:
 
 
 def _parse_positive_int(name: str, default: int, *, maximum: int | None = None) -> int:
+    # 读取并校验具有上下界要求的启动整数字段。
     raw_value = (os.getenv(name) or str(default)).strip()
     try:
         value = int(raw_value)
@@ -68,6 +74,7 @@ def _parse_positive_int(name: str, default: int, *, maximum: int | None = None) 
 
 
 def _parse_host() -> str:
+    # 将监听地址配置校验并规范为可用的 IP 地址。
     host = (os.getenv("APP_HOST") or "").strip() or DEFAULT_HOST
     try:
         address = ipaddress.ip_address(host)
@@ -84,6 +91,7 @@ def _parse_host() -> str:
 
 
 def load_start_config() -> StartConfig:
+    # 加载环境配置并汇总 Web 监听地址、端口和进程数量。
     load_dotenv()
     return StartConfig(
         host=_parse_host(),
@@ -93,17 +101,20 @@ def load_start_config() -> StartConfig:
 
 
 def validate_dashboard_assets() -> None:
+    # 检查发布包是否包含管理页面入口文件。
     if not DASHBOARD_INDEX_PATH.is_file():
         raise RuntimeError(f"Pre-built Dashboard assets are missing: {DASHBOARD_INDEX_PATH}")
 
 
 def _subprocess_options() -> dict:
+    # 按操作系统选择便于统一停止子进程的创建选项。
     if os.name == "nt":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
 
 
 def build_web_command(config: StartConfig) -> list[str]:
+    # 构造使用当前 Python 环境和指定配置的 Web 进程启动命令。
     return [
         sys.executable,
         "-m",
@@ -121,48 +132,59 @@ def build_web_command(config: StartConfig) -> list[str]:
 
 
 def build_initialize_command() -> list[str]:
+    # 构造带初始化互斥锁的系统初始化子进程命令。
     return [sys.executable, "-c", INITIALIZE_SYSTEM_CODE]
 
 
 def run_system_initialization(child_environment: dict[str, str]) -> None:
+    # 在独立进程中完成初始化并检查退出结果。
     result = subprocess.run(build_initialize_command(), env=child_environment, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"System initialization exited with code {result.returncode}")
 
 
 def build_message_platform_command() -> list[str]:
+    # 构造消息平台角色的独立调试启动命令。
     return [sys.executable, "-m", "app.workers.message_platform"]
 
 
 def build_background_task_command() -> list[str]:
+    # 构造通用后台任务角色的独立调试启动命令。
     return [sys.executable, "-m", "app.workers.background_task"]
 
 
 def build_general_command() -> list[str]:
+    # 构造合并运行常规后台角色的进程命令。
     return [sys.executable, "-m", "app.workers.general"]
 
 
 def build_memory_command() -> list[str]:
+    # 构造长期记忆与知识作业进程的启动命令。
     return [sys.executable, "-m", "app.workers.memory"]
 
 
 def build_terminal_command() -> list[str]:
+    # 构造交互终端托管进程的启动命令。
     return [sys.executable, "-m", "app.workers.terminal"]
 
 
 def build_session_reply_command() -> list[str]:
+    # 构造会话回复角色的独立调试启动命令。
     return [sys.executable, "-m", "app.workers.session_reply"]
 
 
 def build_notification_command() -> list[str]:
+    # 构造通知中心进程的启动命令。
     return [sys.executable, "-m", "app.workers.notification"]
 
 
 def report_process_started(process_name: str, process: subprocess.Popen) -> None:
+    # 输出已启动进程的名称和进程编号。
     print(f"{process_name} process started [PID {process.pid}]", flush=True)
 
 
 async def initialize_system() -> None:
+    # 初始化系统密钥、基础数据并恢复待处理审计状态。
     load_dotenv()
     await asyncio.to_thread(initialize_system_secrets)
 
@@ -176,12 +198,14 @@ async def initialize_system() -> None:
 
 
 def _connect_host(host: str) -> str:
+    # 将 IPv4 全地址监听转换为本机访问地址。
     if host == "0.0.0.0":
         return "127.0.0.1"
     return host
 
 
 def build_access_url(config: StartConfig) -> str:
+    # 根据监听配置生成可供浏览器访问的地址。
     host = _connect_host(config.host)
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
@@ -189,10 +213,12 @@ def build_access_url(config: StartConfig) -> str:
 
 
 def _should_color_access_url() -> bool:
+    # 根据终端能力和环境设置判断访问地址是否着色。
     return sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
 
 def report_access_url(config: StartConfig) -> None:
+    # 输出管理页面访问地址并按终端能力突出显示。
     message = f"Dashboard access URL: {build_access_url(config)} you can access it in your browser or use."
     if _should_color_access_url():
         message = f"\033[1;92m{message}\033[0m"
@@ -200,6 +226,7 @@ def report_access_url(config: StartConfig) -> None:
 
 
 def wait_for_web_service(process: subprocess.Popen, config: StartConfig) -> None:
+    # 在限定时间内检查 Web 进程存活并等待其响应 HTTP 请求。
     deadline = time.monotonic() + WEB_START_TIMEOUT_SECONDS
     connect_host = _connect_host(config.host)
     while time.monotonic() < deadline:
@@ -220,6 +247,7 @@ def wait_for_web_service(process: subprocess.Popen, config: StartConfig) -> None
 
 
 def _raise_if_notification_process_exited(process: subprocess.Popen | None) -> None:
+    # 发现通知中心进程提前退出时报告启动失败。
     if process is None:
         return
 
@@ -236,6 +264,7 @@ async def _wait_for_notification_service(
     *,
     ready_path: Path | None = None,
 ) -> None:
+    # 等待本地就绪报告并验证通知中心连接可用，也支持连接共享通知中心。
     if process is not None and ready_path is None:
         raise ValueError(t(ERR_NOTIFICATION_READY_REPORT_REQUIRED))
 
@@ -280,10 +309,12 @@ def wait_for_notification_service(
     *,
     ready_path: Path | None = None,
 ) -> None:
+    # 为同步启动流程提供通知中心就绪检查入口。
     asyncio.run(_wait_for_notification_service(process, notification_config, ready_path=ready_path))
 
 
 def _request_process_stop(process: subprocess.Popen) -> None:
+    # 请求仍在运行的子进程及其进程组退出。
     if process.poll() is not None:
         return
     try:
@@ -296,6 +327,7 @@ def _request_process_stop(process: subprocess.Popen) -> None:
 
 
 def _kill_running_processes(processes: list[subprocess.Popen]) -> None:
+    # 强制结束仍未停止的子进程或进程组。
     for process in processes:
         if process.poll() is not None:
             continue
@@ -312,6 +344,7 @@ def _kill_running_processes(processes: list[subprocess.Popen]) -> None:
 
 
 def _wait_until_stopped(processes: list[subprocess.Popen], timeout: float) -> bool:
+    # 在限定时间内等待所管理的进程全部退出。
     deadline = time.monotonic() + timeout
     while any(process.poll() is None for process in processes):
         if time.monotonic() >= deadline:
@@ -321,6 +354,7 @@ def _wait_until_stopped(processes: list[subprocess.Popen], timeout: float) -> bo
 
 
 def stop_processes(processes: list[subprocess.Popen]) -> None:
+    # 先请求正常退出，超时或中断后强制清理所管理的进程。
     for process in processes:
         _request_process_stop(process)
 
@@ -340,10 +374,12 @@ def stop_processes(processes: list[subprocess.Popen]) -> None:
 
 
 def _raise_shutdown_interrupt(_signum, _frame) -> None:
+    # 将退出信号转为启动协调流程可处理的中断。
     raise KeyboardInterrupt
 
 
 def _install_shutdown_signal_handlers() -> dict[int, signal.Handlers]:
+    # 安装统一退出信号处理并保留原处理器。
     previous_handlers = {}
     for shutdown_signal in (signal.SIGINT, signal.SIGTERM):
         previous_handlers[shutdown_signal] = signal.signal(shutdown_signal, _raise_shutdown_interrupt)
@@ -351,11 +387,13 @@ def _install_shutdown_signal_handlers() -> dict[int, signal.Handlers]:
 
 
 def _restore_signal_handlers(previous_handlers: dict[int, signal.Handlers]) -> None:
+    # 恢复启动协调前的信号处理设置。
     for shutdown_signal, previous_handler in previous_handlers.items():
         signal.signal(shutdown_signal, previous_handler)
 
 
 def _run_services(config: StartConfig) -> int:
+    # 按依赖顺序启动并监控服务进程，在退出时统一释放资源。
     validate_dashboard_assets()
     child_environment = build_sqlite_environment(os.environ)
     run_system_initialization(child_environment)
@@ -416,6 +454,7 @@ def _run_services(config: StartConfig) -> int:
 
 @contextmanager
 def _application_lock(filename: str) -> Iterator[None]:
+    # 在运行期间持有指定应用互斥锁并在退出时释放。
     from filelock import FileLock, Timeout
 
     lock = FileLock(DATA_DIR / filename, timeout=0)
@@ -431,12 +470,14 @@ def _application_lock(filename: str) -> Iterator[None]:
 
 
 def run() -> int:
+    # 加载配置，在应用单实例锁内执行进程协调。
     config = load_start_config()
     with _application_lock(APPLICATION_LOCK_FILENAME):
         return _run_services(config)
 
 
 def main() -> None:
+    # 将应用运行结果转换为命令行退出码。
     raise SystemExit(run())
 
 

@@ -1,3 +1,7 @@
+"""
+维护上下文总结阶段的创建、状态登记、完成核验和历史清理，分页提供已完成阶段的片段数据。
+"""
+
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -42,6 +46,7 @@ class CompletedContextSummaryFragmentPage:
 
 
 def _validate_batch_size(batch_size: int) -> None:
+    # 校验历史清理批量大小的适用范围
     if not 1 <= batch_size <= CONTEXT_SUMMARY_CLEANUP_MAX_BATCH_SIZE:
         raise ValueError(
             t(
@@ -61,6 +66,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         work_dedupe_key: str,
         stage_key: str,
     ) -> ContextSummaryStage | None:
+        # 按工作和阶段身份读取总结阶段
         result = await db.execute(
             select(ContextSummaryStage).where(
                 ContextSummaryStage.work_dedupe_key == work_dedupe_key,
@@ -79,6 +85,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         page_after_fragment_index: int | None = None,
         limit: int = CONTEXT_SUMMARY_FRAGMENT_PAGE_SIZE,
     ) -> CompletedContextSummaryFragmentPage | None:
+        # 核对阶段完成数量，依据消息或片段位置分页读取总结片段
         if not 1 <= limit <= CONTEXT_SUMMARY_FRAGMENT_MAX_PAGE_SIZE:
             raise ValueError(
                 t(
@@ -138,6 +145,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         *,
         stage: ContextSummaryStage,
     ) -> tuple[ContextSummaryStage, bool]:
+        # 创建并提交阶段或复用相同身份的已有记录，返回阶段及新增标记
         db.add(stage)
         try:
             await db.commit()
@@ -162,6 +170,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         stage_key: str,
         model_key: str,
     ) -> bool:
+        # 校验片段归属顺序及消息覆盖范围后提交阶段完成状态
         stage_result = await db.execute(
             select(ContextSummaryStage)
             .where(
@@ -303,6 +312,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         model_key: str,
         error: str,
     ) -> bool:
+        # 为运行中的总结阶段登记处理诊断并保存阶段状态
         result = await db.execute(
             update(ContextSummaryStage)
             .where(
@@ -329,6 +339,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         stage_key: str,
         model_key: str,
     ) -> bool:
+        # 按工作与模型范围结束阶段及片段的当前使用周期，并保存一致状态
         stage_result = await db.execute(
             update(ContextSummaryStage)
             .where(
@@ -373,6 +384,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         work_dedupe_key: str,
         batch_size: int = CONTEXT_SUMMARY_CLEANUP_BATCH_SIZE,
     ) -> int:
+        # 按工作分批回收总结数据，先处理片段再处理阶段，返回本次数量
         _validate_batch_size(batch_size)
         fragment_ids = list((await db.execute(select(ContextSummaryFragment.id).where(ContextSummaryFragment.work_dedupe_key == work_dedupe_key).order_by(ContextSummaryFragment.id).limit(batch_size))).scalars().all())
         if fragment_ids:
@@ -394,6 +406,7 @@ class CRUDContextSummaryStage(CRUDBase[ContextSummaryStage, ContextSummaryStage,
         before: datetime,
         batch_size: int = CONTEXT_SUMMARY_CLEANUP_BATCH_SIZE,
     ) -> int:
+        # 根据创建时间分批回收片段，随后回收关联片段已清理的阶段记录，返回本次数量
         _validate_batch_size(batch_size)
         fragment_ids = list((await db.execute(select(ContextSummaryFragment.id).where(ContextSummaryFragment.created_at < before).order_by(ContextSummaryFragment.id).limit(batch_size))).scalars().all())
         if fragment_ids:

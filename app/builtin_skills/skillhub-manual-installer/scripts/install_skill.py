@@ -46,6 +46,7 @@ SCRIPT_EXTENSIONS = {
 
 
 def configure_stdio() -> None:
+    # 将支持重设编码的标准输出与错误流设为 UTF-8。
     for stream_name in ("stdout", "stderr"):
         stream = getattr(sys, stream_name, None)
         if stream is not None and hasattr(stream, "reconfigure"):
@@ -56,6 +57,7 @@ def configure_stdio() -> None:
 
 
 def is_within_directory(base: Path, target: Path) -> bool:
+    # 解析目录和目标路径，并判断目标是否位于目录内。
     base_resolved = base.resolve()
     target_resolved = target.resolve()
     try:
@@ -66,6 +68,7 @@ def is_within_directory(base: Path, target: Path) -> bool:
 
 
 def sanitize_slug(raw_name: str) -> str:
+    # 将名称规范为技能目录标识并校验其有效性。
     cleaned = raw_name.strip().lower()
     cleaned = re.sub(r"[^a-z0-9._-]+", "-", cleaned)
     cleaned = cleaned.strip(".-_")
@@ -75,6 +78,7 @@ def sanitize_slug(raw_name: str) -> str:
 
 
 def http_get_bytes(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
+    # 按下载大小上限读取远程内容，并将网络错误转换为易读异常。
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
@@ -102,6 +106,7 @@ def http_get_bytes(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
 
 
 def http_get_json(url: str) -> dict[str, Any]:
+    # 下载并解析 JSON 响应。
     raw = http_get_bytes(url, max_bytes=10 * 1024 * 1024)
     return json.loads(raw.decode("utf-8"))
 
@@ -132,6 +137,7 @@ def infer_monolight_skills_dir() -> tuple[Path | None, str | None]:
 
 
 def resolve_skills_dir(explicit_dir: str | None) -> tuple[Path, str]:
+    # 按命令行参数、环境变量和目录推断选择技能根目录。
     if explicit_dir:
         return Path(explicit_dir).expanduser().resolve(), "arg:--skills-dir"
 
@@ -148,10 +154,12 @@ def resolve_skills_dir(explicit_dir: str | None) -> tuple[Path, str]:
 
 
 def detect_candidate_dirs() -> list[dict[str, Any]]:
+    # 汇总推断结果及常见技能目录候选的存在状态。
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     def add_candidate(path: Path, label: str) -> None:
+        # 按路径去重并登记候选目录的来源与存在状态。
         key = str(path)
         if key in seen:
             return
@@ -186,6 +194,7 @@ def detect_candidate_dirs() -> list[dict[str, Any]]:
 
 
 def parse_skill_frontmatter(text: str) -> dict[str, Any]:
+    # 解析技能文档开头的元信息，并校验名称与说明字段为必填项。
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         raise ValueError("SKILL.md must start with YAML frontmatter '---'.")
@@ -248,6 +257,7 @@ def parse_skill_frontmatter(text: str) -> dict[str, Any]:
 
 
 def find_skill_document(root: Path) -> Path | None:
+    # 查找技能包根目录中的说明文件。
     for candidate in ("SKILL.md", "skill.md"):
         p = root / candidate
         if p.is_file():
@@ -256,6 +266,7 @@ def find_skill_document(root: Path) -> Path | None:
 
 
 def validate_zip_member_path(name: str) -> PurePosixPath:
+    # 校验压缩包条目路径，并返回规范化的相对路径。
     if "\x00" in name:
         raise ValueError(f"Unsafe zip entry with NUL byte: {name!r}")
     normalized = name.replace("\\", "/")
@@ -270,6 +281,7 @@ def validate_zip_member_path(name: str) -> PurePosixPath:
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, list[str], str | None]:
+    # 检查压缩包条目的数量、大小和路径并解压技能包，返回内容根目录、文件清单和外层目录名。
     dest_dir.mkdir(parents=True, exist_ok=True)
     total_uncompressed = 0
     entry_count = 0
@@ -329,6 +341,7 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> tuple[Path, list[str], s
 
 
 def parse_skill_package_metadata(content_root: Path) -> tuple[str, dict[str, Any], list[str]]:
+    # 读取技能说明并汇总元信息与脚本文件清单。
     doc_path = find_skill_document(content_root)
     if doc_path is None:
         raise ValueError("SKILL.md not found in extracted package.")
@@ -340,6 +353,7 @@ def parse_skill_package_metadata(content_root: Path) -> tuple[str, dict[str, Any
 
 
 def unpack_text_field(val: Any) -> str:
+    # 从文本或 JSON 包装字段中提取展示内容。
     if not val:
         return ""
     if isinstance(val, str):
@@ -358,6 +372,7 @@ def unpack_text_field(val: Any) -> str:
 
 
 def normalize_skill_search_item(raw: dict[str, Any], *, max_desc_chars: int = 160) -> dict[str, Any]:
+    # 统一搜索结果的标识、版本、费用与说明字段，并按需缩短说明。
     ns_obj = raw.get("namespace") if isinstance(raw.get("namespace"), dict) else {}
     ns_handle = ns_obj.get("handle") or ns_obj.get("displayName") or raw.get("ownerName") or ""
     slug = raw.get("slug") or ns_obj.get("publicSlug") or ""
@@ -422,6 +437,7 @@ def search_skillhub(
     source: str | None = None,
     max_desc_chars: int = 160,
 ) -> dict[str, Any]:
+    # 按关键词和筛选条件查询技能市场，返回规范化条目与总数。
     params: dict[str, str] = {
         "page": str(page),
         "pageSize": str(limit),
@@ -454,6 +470,7 @@ def fetch_skill_security_report(
     slug: str | None,
     namespace: str | None = None,
 ) -> dict[str, Any]:
+    # 读取官方技能详情，并整理检测状态、警告及访问异常。
     report: dict[str, Any] = {
         "checked": False,
         "has_suspicious_report": False,
@@ -508,6 +525,7 @@ def fetch_skill_security_report(
 
 
 def parse_source(raw_source: str) -> dict[str, str | None]:
+    # 将本地压缩包、市场标识或 URL 解析为统一的来源信息。
     raw = raw_source.strip()
     if not raw:
         raise ValueError("Source must not be empty.")
@@ -578,6 +596,7 @@ def parse_source(raw_source: str) -> dict[str, str | None]:
 
 
 def resolve_bare_slug(slug: str) -> dict[str, str | None]:
+    # 查询同名技能并解析下载来源，多项匹配时要求明确标识。
     res = search_skillhub(slug, page=1, limit=20)
     exact = [it for it in res["items"] if str(it.get("slug") or "").lower() == slug.lower()]
     if len(exact) == 1:
@@ -614,6 +633,7 @@ def resolve_zip_for_source(
     source_info: dict[str, str | None],
     temp_dir: Path,
 ) -> tuple[Path, dict[str, Any]]:
+    # 复用本地压缩包；对远程来源读取安全报告并下载、校验压缩包格式。
     if source_info["local_path"]:
         return Path(source_info["local_path"]), {
             "checked": False,
@@ -645,6 +665,7 @@ def resolve_zip_for_source(
 
 
 def cmd_categories() -> int:
+    # 查询并输出技能分类列表。
     url = f"{API_BASE}/api/v1/categories"
     data = http_get_json(url)
     items = data.get("items") or []
@@ -664,6 +685,7 @@ def cmd_categories() -> int:
 
 
 def cmd_search(args: argparse.Namespace) -> int:
+    # 按命令行条件输出技能搜索结果。
     max_desc = -1 if args.full_desc else args.max_desc_chars
     res = search_skillhub(
         args.keyword,
@@ -694,6 +716,7 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def cmd_detect_dirs() -> int:
+    # 输出推断的技能目录与候选路径。
     inferred, reason = infer_monolight_skills_dir()
     print(
         json.dumps(
@@ -712,6 +735,7 @@ def cmd_detect_dirs() -> int:
 
 
 def cmd_list_installed(args: argparse.Namespace) -> int:
+    # 扫描安装目录，解析技能说明并输出清单与校验结果。
     skills_dir, resolved_by = resolve_skills_dir(args.skills_dir)
     installed: list[dict[str, Any]] = []
     if skills_dir.is_dir():
@@ -760,6 +784,7 @@ def cmd_list_installed(args: argparse.Namespace) -> int:
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
+    # 在临时目录检查技能压缩包，输出包信息、安全报告及脚本清单。
     source_info = parse_source(args.source)
     with tempfile.TemporaryDirectory(prefix="skillhub-inspect-") as tmp:
         tmp_path = Path(tmp)
@@ -797,6 +822,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
+    # 校验包后暂存安装，按需备份替换已有技能包，失败时尝试恢复。
     source_info = parse_source(args.source)
     skills_dir, resolved_by = resolve_skills_dir(args.skills_dir)
     skills_dir.mkdir(parents=True, exist_ok=True)
@@ -865,6 +891,7 @@ def cmd_install(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    # 定义技能市场子命令与参数并返回解析器。
     parser = argparse.ArgumentParser(description="Monolight built-in SkillHub search, inspect, and no-CLI installer.")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -930,6 +957,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    # 分派命令，并将执行异常转换为错误输出和退出码。
     configure_stdio()
     parser = build_parser()
     args = parser.parse_args()

@@ -1,3 +1,7 @@
+"""
+汇总会话或独立工作中的终端观察任务，构建包含运行进度与待回传结果的模型快照，并提供关联和用量统计入口。
+"""
+
 import copy
 import json
 from collections.abc import Mapping
@@ -26,14 +30,17 @@ _PENDING_REPLY_STATUSES = {"pending", "running"}
 
 
 def _is_positive_int(value: Any) -> bool:
+    """判断值是否为可用的正整数编号。"""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _enum_value(value: Any) -> Any:
+    """取得枚举值或原始字段值。"""
     return getattr(value, "value", value)
 
 
 def _created_at_value(value: Any) -> str | None:
+    """将任务创建时间整理为快照文本。"""
     value = _enum_value(value)
     if isinstance(value, datetime):
         return value.isoformat()
@@ -43,6 +50,7 @@ def _created_at_value(value: Any) -> str | None:
 
 
 def _latest_task(row: Mapping[str, Any]) -> dict[str, Any]:
+    """提取最近观察任务的调用、结果与时间信息。"""
     arguments = row.get("arguments")
     return {
         "task_id": row.get("id"),
@@ -57,6 +65,7 @@ def _latest_task(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _new_terminal_state(terminal_session_id: str) -> dict[str, Any]:
+    """初始化单个终端的观察次数和运行状态快照。"""
     return {
         "terminal_session_id": terminal_session_id,
         "manual_call_count": 0,
@@ -78,12 +87,14 @@ def _new_terminal_state(terminal_session_id: str) -> dict[str, Any]:
 
 
 def _increment(mapping: dict[str, int], value: Any) -> None:
+    """累加指定观察条件或事件的次数。"""
     value = _enum_value(value)
     if isinstance(value, str) and value:
         mapping[value] = mapping.get(value, 0) + 1
 
 
 def _append_task_id(task_ids: list[int], task_id: Any) -> None:
+    """按出现顺序收集有效任务编号。"""
     if _is_positive_int(task_id) and task_id not in task_ids:
         task_ids.append(task_id)
 
@@ -96,6 +107,7 @@ async def load_current_terminal_watch_snapshot(
     profile_id: int,
     message_work_id: int | None = None,
 ) -> dict[str, Any] | None:
+    """按用户、会话和工作归属汇总终端观察任务及当前终端信息。"""
     if not isinstance(db, AsyncSession):
         return None
     if not _is_positive_int(profile_id):
@@ -181,6 +193,7 @@ async def load_current_terminal_watch_snapshot(
 
 
 def strip_terminal_watch_snapshots(messages: list[InternalMessage]) -> list[InternalMessage]:
+    """复制消息并清除其中的终端观察快照。"""
     stripped: list[InternalMessage] = []
     for message in messages:
         stripped_message = message.model_copy(deep=True)
@@ -193,6 +206,7 @@ def append_terminal_watch_snapshot(
     messages: list[InternalMessage],
     snapshot: dict[str, Any] | None,
 ) -> list[InternalMessage]:
+    """将当前观察快照关联到最新工具结果或摘要消息。"""
     updated = strip_terminal_watch_snapshots(messages)
     if snapshot is None:
         return updated
@@ -216,6 +230,7 @@ def append_terminal_watch_snapshot(
 
 
 def measure_terminal_watch_snapshot_tokens(snapshot: dict[str, Any] | None) -> int:
+    """估算终端观察快照作为模型输入时的 Token 用量。"""
     if snapshot is None:
         return 0
     serialized = json.dumps(

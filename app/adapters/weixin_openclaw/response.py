@@ -1,3 +1,8 @@
+"""
+从模型回复与会话事件中提取微信可发送的文本和文件。
+识别公共审计确认的可读文本，复用助手文件解析与合并规则。
+"""
+
 from __future__ import annotations
 
 import json
@@ -7,6 +12,7 @@ from app.core.utils.assistant_files import merge_assistant_files, parse_assistan
 
 
 def _parse_audit_confirmation_text(content: object) -> str | None:
+    # 识别审计确认内容并提取其中的可读说明
     try:
         payload = json.loads(content) if isinstance(content, str) else content
     except (TypeError, ValueError):
@@ -18,6 +24,7 @@ def _parse_audit_confirmation_text(content: object) -> str | None:
 
 
 def extract_reply_text(llm_response: dict[str, Any]) -> str:
+    # 从首个模型回复选择项提取文本，优先采用审计确认说明
     choices = llm_response.get("choices") if isinstance(llm_response, dict) else None
     if not choices:
         return ""
@@ -30,6 +37,7 @@ def extract_reply_text(llm_response: dict[str, Any]) -> str:
 
 
 def extract_reply_files(llm_response: dict[str, Any]) -> list[dict[str, Any]]:
+    # 合并回复顶层和首个消息中的文件信息
     choices = llm_response.get("choices") if isinstance(llm_response, dict) else None
     message = choices[0].get("message") if choices and isinstance(choices[0], dict) else None
     return merge_assistant_files(
@@ -39,6 +47,7 @@ def extract_reply_files(llm_response: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def extract_event_reply(event: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    # 将主动回复或错误事件转换为待发送文本与文件列表
     if event.get("type") == "proactive_reply_error":
         content = event.get("content")
         text = content if isinstance(content, str) else ""

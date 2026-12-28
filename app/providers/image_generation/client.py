@@ -1,3 +1,9 @@
+"""图像生成客户端。
+
+提供统一的图像生成入口，按协议调用图像转换器并记录模型、Token 及图像数量用量。
+远程请求格式与响应解析由转换器承担。
+"""
+
 from typing import Any
 
 from app.core.constants import ERR_LLM_UNSUPPORTED_PROTOCOL
@@ -14,6 +20,7 @@ class ImageGenerationClient:
 
     @classmethod
     def get_transformer(cls, protocol: str) -> OpenAIImageGenerationTransformer:
+        # 按协议名选择图像生成转换器，未知协议报错。
         transformer = cls._transformers.get(protocol.lower())
         if not transformer:
             raise LLMException(ERR_LLM_UNSUPPORTED_PROTOCOL, protocol=protocol)
@@ -41,6 +48,7 @@ class ImageGenerationClient:
         usage_session_id: str | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
+        # 调用转换器生成图像，按请求来源记录返回用量并返回原始响应。
         transformer = cls.get_transformer(protocol)
         response = await transformer.generate_image(
             api_key=api_key,

@@ -1,3 +1,7 @@
+"""
+汇总回复工作执行、审计绑定处理及租约和重试辅助入口，保持执行能力的统一导出。
+"""
+
 from app.core.session_reply_queue.executor_audit import (
     get_bound_audit_execution as get_bound_audit_execution,
 )

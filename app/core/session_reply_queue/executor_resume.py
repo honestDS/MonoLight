@@ -1,3 +1,8 @@
+"""
+按助手调用组恢复执行检查点中的工具回执，
+优先读取已保存结果，并补齐执行状态提示后保存恢复上下文。
+"""
+
 import hashlib
 import json
 from collections import Counter, deque
@@ -29,9 +34,11 @@ async def restore_interactive_tool_replies(
     worker_id: str,
     checkpoint: dict[str, Any],
 ) -> dict[str, Any]:
+    """按原调用区间匹配工具结果，补充所需回执与待办快照并保存恢复检查点。"""
     messages = [InternalMessage.model_validate(message) for message in checkpoint["messages"]]
 
     def assistant_identity(message: InternalMessage, from_end: int) -> tuple[str, int]:
+        """按持久化消息标识或倒序位置确定助手调用组身份。"""
         if message.id is not None:
             return ("message_id", message.id)
         return ("assistant_from_end", from_end)
@@ -189,6 +196,7 @@ async def restore_interactive_tool_replies(
     )
 
     def insert_results(raw_messages: list[Any]) -> list[Any]:
+        """将恢复结果按原工具调用顺序补入检查点消息列表。"""
         parsed_messages = [InternalMessage.model_validate(message) for message in raw_messages]
         assistant_indexes = [index for index, message in enumerate(parsed_messages) if message.role == MessageRole.ASSISTANT]
         assistant_from_end = {index: ordinal for ordinal, index in enumerate(reversed(assistant_indexes), start=1)}

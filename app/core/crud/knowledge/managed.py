@@ -1,3 +1,7 @@
+"""
+维护托管知识主数据、发布版本和修订历史，提供整理占用、召回校验及变更前快照恢复的数据访问。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -37,6 +41,7 @@ class ManagedKnowledgeRecallState:
 
 
 async def _finish(db: AsyncSession, *, commit: bool) -> None:
+    # 按参数提交事务或暂存变更。
     if commit:
         await db.commit()
     else:
@@ -44,6 +49,7 @@ async def _finish(db: AsyncSession, *, commit: bool) -> None:
 
 
 def organization_lock_token_for_job(job_id: int) -> str:
+    # 校验整理作业编号并生成条目占用标识。
     if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_RUN_INVALID))
     return f"job:{job_id}"
@@ -58,6 +64,7 @@ class CRUDManagedKnowledgeItem:
         knowledge_base_id: int,
         updated_after: datetime | None = None,
     ) -> int:
+        # 统计模型可维护且当前版本已发布的整理候选数。
         filters = [
             ManagedKnowledgeItem.uid == uid,
             ManagedKnowledgeItem.knowledge_base_id == knowledge_base_id,
@@ -90,6 +97,7 @@ class CRUDManagedKnowledgeItem:
         limit: int = 20,
         query: str | None = None,
     ) -> tuple[list[ManagedKnowledgeItem], int]:
+        # 按键或内容分页筛选当前知识并返回条目及总数。
         filters = [
             ManagedKnowledgeItem.uid == uid,
             ManagedKnowledgeItem.knowledge_base_id == knowledge_base_id,
@@ -115,6 +123,7 @@ class CRUDManagedKnowledgeItem:
         uid: str,
         knowledge_base_id: int,
     ) -> None:
+        # 按数据库类型为写入取得知识库范围更新锁。
         if db.get_bind().dialect.name == "sqlite":
             return
         await db.execute(
@@ -133,6 +142,7 @@ class CRUDManagedKnowledgeItem:
         uid: str,
         knowledge_base_id: int,
     ) -> int:
+        # 统计知识库内全部主记录数。
         result = await db.execute(
             select(func.count())
             .select_from(ManagedKnowledgeItem)
@@ -150,6 +160,7 @@ class CRUDManagedKnowledgeItem:
         uid: str,
         knowledge_base_id: int,
     ) -> int:
+        # 统计带整理占用标识的条目数。
         result = await db.execute(
             select(func.count())
             .select_from(ManagedKnowledgeItem)
@@ -162,6 +173,7 @@ class CRUDManagedKnowledgeItem:
         return int(result.scalar() or 0)
 
     async def get_by_id(self, db: AsyncSession, *, uid: str, knowledge_base_id: int, knowledge_id: int) -> ManagedKnowledgeItem | None:
+        # 按用户知识库和编号读取最新主记录。
         result = await db.execute(select(ManagedKnowledgeItem).where(ManagedKnowledgeItem.uid == uid, ManagedKnowledgeItem.knowledge_base_id == knowledge_base_id, ManagedKnowledgeItem.id == knowledge_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -174,6 +186,7 @@ class CRUDManagedKnowledgeItem:
         knowledge_key: str,
         current_read: bool = False,
     ) -> ManagedKnowledgeItem | None:
+        # 按知识键读取当前记录并支持加锁读取已提交版本。
         statement = select(ManagedKnowledgeItem).where(
             ManagedKnowledgeItem.uid == uid,
             ManagedKnowledgeItem.knowledge_base_id == knowledge_base_id,
@@ -194,6 +207,7 @@ class CRUDManagedKnowledgeItem:
         content_hash: str,
         current_read: bool = False,
     ) -> ManagedKnowledgeItem | None:
+        # 按内容摘要读取当前记录并支持加锁读取已提交版本。
         statement = select(ManagedKnowledgeItem).where(
             ManagedKnowledgeItem.uid == uid,
             ManagedKnowledgeItem.knowledge_base_id == knowledge_base_id,
@@ -206,6 +220,7 @@ class CRUDManagedKnowledgeItem:
         return result.scalars().first()
 
     async def get_by_ids(self, db: AsyncSession, *, uid: str, knowledge_base_id: int, knowledge_ids: Iterable[int]) -> list[ManagedKnowledgeItem]:
+        # 批量读取指定知识当前记录。
         ids = tuple(dict.fromkeys(knowledge_ids))
         if not ids:
             return []
@@ -228,6 +243,7 @@ class CRUDManagedKnowledgeItem:
         knowledge_base_id: int,
         knowledge_ids: Iterable[int],
     ) -> list[ManagedKnowledgeRecallState]:
+        # 读取召回校验所需的主数据版本、向量引用和可用状态。
         ids = tuple(dict.fromkeys(knowledge_ids))
         if not ids:
             return []
@@ -258,6 +274,7 @@ class CRUDManagedKnowledgeItem:
         ]
 
     async def create(self, db: AsyncSession, *, commit: bool = True, **values: Any) -> ManagedKnowledgeItem:
+        # 按数据库写入规则校验并创建托管知识条目，按参数保存。
         uid = values.get("uid")
         knowledge_base_id = values.get("knowledge_base_id")
         if isinstance(uid, str) and isinstance(knowledge_base_id, int):
@@ -273,6 +290,7 @@ class CRUDManagedKnowledgeItem:
         return item
 
     async def update_if_version(self, db: AsyncSession, *, uid: str, knowledge_base_id: int, knowledge_id: int, expected_version: int, organization_lock_token: str | None = None, commit: bool = True, **values: Any) -> ManagedKnowledgeItem | None:
+        # 匹配版本和整理占用后更新主数据并推进版本，保持身份字段稳定。
         await self._lock_knowledge_base_for_write(
             db,
             uid=uid,
@@ -314,6 +332,7 @@ class CRUDManagedKnowledgeItem:
         commit: bool = True,
         **values: Any,
     ) -> ManagedKnowledgeItem | None:
+        # 复用版本条件更新入口保存条目生命周期字段与整理占用关联。
         return await self.update_if_version(
             db,
             uid=uid,
@@ -338,6 +357,7 @@ class CRUDManagedKnowledgeItem:
         organization_lock_token: str | None = None,
         commit: bool = True,
     ) -> ManagedKnowledgeItem | None:
+        # 按版本和整理占用绑定待发布作业并按需登记来源作业。
         await self._lock_knowledge_base_for_write(
             db,
             uid=uid,
@@ -380,6 +400,7 @@ class CRUDManagedKnowledgeItem:
         organization_lock_token: str,
         commit: bool = True,
     ) -> bool:
+        # 按版本、待发布作业和整理标识为回收中条目释放知识键及内容摘要占用。
         await self._lock_knowledge_base_for_write(
             db,
             uid=uid,
@@ -419,6 +440,7 @@ class CRUDManagedKnowledgeItem:
         vector_item_ids: list[str],
         commit: bool = True,
     ) -> ManagedKnowledgeItem | None:
+        # 核对版本作业后登记索引版本及向量引用使条目进入召回范围。
         await self._lock_knowledge_base_for_write(
             db,
             uid=uid,
@@ -459,6 +481,7 @@ class CRUDManagedKnowledgeItem:
         job_id: int,
         commit: bool = True,
     ) -> bool:
+        # 按版本和作业归属回收已完成逻辑清理的条目。
         await self._lock_knowledge_base_for_write(
             db,
             uid=uid,
@@ -490,6 +513,7 @@ class CRUDManagedKnowledgeItem:
         updated_at: datetime | None = None,
         commit: bool = True,
     ) -> bool:
+        # 核对整理变更前完整快照，恢复条目原版本字段并回收本次修订。
         await self._lock_knowledge_base_for_write(
             db,
             uid=uid,
@@ -533,6 +557,7 @@ class CRUDManagedKnowledgeItem:
         revision = revision_result.scalar_one_or_none()
 
         def _snapshot_invalid() -> ValueError:
+            # 为快照核验准备统一反馈对象。
             return ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
 
         required_snapshot_fields = {
@@ -634,6 +659,7 @@ class CRUDManagedKnowledgeItem:
             raise _snapshot_invalid()
 
         def _snapshot_time(field: str, *, nullable: bool) -> datetime | None:
+            # 按可空规则读取转换快照时间。
             value = snapshot[field]
             if value is None:
                 if nullable:
@@ -735,6 +761,7 @@ class CRUDManagedKnowledgeItem:
         expected_version: int,
         organization_job_id: int,
     ) -> bool:
+        # 为满足版本与发布条件条目登记整理作业占用。
         lock_token = organization_lock_token_for_job(organization_job_id)
         result = await db.execute(
             update(ManagedKnowledgeItem)
@@ -764,6 +791,7 @@ class CRUDManagedKnowledgeItem:
         updated_at: datetime | None = None,
         commit: bool = True,
     ) -> int:
+        # 按用户与整理标识释放占用并返回数量。
         if not isinstance(organization_lock_token, str) or not organization_lock_token:
             return 0
         result = await db.execute(
@@ -793,6 +821,7 @@ class CRUDManagedKnowledgeRevision:
         knowledge_id: int,
         version: int,
     ) -> ManagedKnowledgeRevision | None:
+        # 按用户知识库知识编号和版本读取修订。
         result = await db.execute(
             select(ManagedKnowledgeRevision).where(
                 ManagedKnowledgeRevision.uid == uid,
@@ -810,6 +839,7 @@ class CRUDManagedKnowledgeRevision:
         uid: str,
         knowledge_base_id: int,
     ) -> int:
+        # 读取修订当前编号上界。
         result = await db.execute(
             select(func.max(ManagedKnowledgeRevision.id)).where(
                 ManagedKnowledgeRevision.uid == uid,
@@ -828,6 +858,7 @@ class CRUDManagedKnowledgeRevision:
         after_knowledge_id: int = 0,
         limit: int = 200,
     ) -> list[ManagedKnowledgeRevision]:
+        # 在修订边界内按知识编号分页读取各条目最新修订。
         latest = (
             select(
                 ManagedKnowledgeRevision.knowledge_id.label("knowledge_id"),
@@ -852,6 +883,7 @@ class CRUDManagedKnowledgeRevision:
         knowledge_base_id: int,
         revision_ids: Iterable[int],
     ) -> list[ManagedKnowledgeRevision]:
+        # 批量读取指定修订。
         ids = tuple(dict.fromkeys(revision_ids))
         if not ids:
             return []
@@ -865,6 +897,7 @@ class CRUDManagedKnowledgeRevision:
         return list(result.scalars().all())
 
     async def create(self, db: AsyncSession, *, commit: bool = True, **values: Any) -> ManagedKnowledgeRevision:
+        # 校验并保存修订，按参数提交或暂存。
         revision = ManagedKnowledgeRevision.model_validate(values)
         db.add(revision)
         await _finish(db, commit=commit)
@@ -872,6 +905,7 @@ class CRUDManagedKnowledgeRevision:
         return revision
 
     async def list_by_knowledge_id(self, db: AsyncSession, *, uid: str, knowledge_base_id: int, knowledge_id: int, skip: int = 0, limit: int = 100) -> list[ManagedKnowledgeRevision]:
+        # 按版本倒序分页读取单条知识修订历史。
         result = await db.execute(select(ManagedKnowledgeRevision).where(ManagedKnowledgeRevision.uid == uid, ManagedKnowledgeRevision.knowledge_base_id == knowledge_base_id, ManagedKnowledgeRevision.knowledge_id == knowledge_id).order_by(ManagedKnowledgeRevision.version.desc()).offset(skip).limit(limit))
         return list(result.scalars().all())
 

@@ -1,3 +1,7 @@
+"""
+协调指定用户会话、配置、记忆和知识等关联数据的清理，登记向量集合回收，并解除跨用户资源引用。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crud.audit.audit import audit_crud
@@ -16,6 +20,7 @@ from app.core.session.cleanup import delete_session_data
 
 
 async def delete_user_data(db: AsyncSession, *, uid: str) -> list[str]:
+    """清理用户所属业务记录、登记集合回收，并返回关联的会话标识。"""
     prompts = await prompt_crud.get_all_by_uid(db, uid=uid, lock_for_update=True)
     profiles = await profile_crud.get_all_by_uid(db, uid=uid, lock_for_update=True)
     memory_stores = await memory_store_crud.get_all_by_uid(db, uid=uid, lock_for_update=True)

@@ -1,3 +1,7 @@
+"""
+协调会话删除中的终端资源、回复工作、确认记录、任务和消息清理，并按需更新聊天检索缓存。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ERR_SESSION_DELETE_FAILED
@@ -25,6 +29,7 @@ async def delete_session_data(
     is_admin: bool,
     refresh_search_cache: bool = True,
 ) -> bool:
+    """核对会话访问范围，清理关联资源和数据、尝试发送回复结束提示，并返回删除结果。"""
     session = await session_crud.get_by_session_id(db, session_id)
     if session is None or (not is_admin and session.uid != uid):
         return False

@@ -1,3 +1,8 @@
+"""
+协调托管知识变更与异步作业的事务提交，校验请求去重、目标占用及配置归属，维护条目版本与待发布关联。
+
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -49,6 +54,7 @@ _ACTIVE_CHANGE_KEY_CONSTRAINT = "uq_knowledge_job_uid_active_change"
 
 
 def _is_active_change_key_integrity_error(exc: IntegrityError) -> bool:
+    """识别知识变更目标占用的唯一约束校验结果。"""
     return is_unique_constraint_violation(
         exc,
         constraint_names=(_ACTIVE_CHANGE_KEY_CONSTRAINT,),
@@ -58,16 +64,19 @@ def _is_active_change_key_integrity_error(exc: IntegrityError) -> bool:
 
 class KnowledgeJobError(BaseBusinessException):
     def __init__(self, message: str, code: int = 500, **kwargs: Any) -> None:
+        """组装知识作业业务反馈与状态码。"""
         super().__init__(message=message, code=code, **kwargs)
 
 
 class KnowledgeJobValidationError(KnowledgeJobError):
     def __init__(self, message: str, **kwargs: Any) -> None:
+        """组装知识作业参数校验反馈。"""
         super().__init__(message=message, code=400, **kwargs)
 
 
 class KnowledgeJobConflictError(KnowledgeJobError):
     def __init__(self, message: str, **kwargs: Any) -> None:
+        """组装知识作业状态核对反馈。"""
         super().__init__(message=message, code=409, **kwargs)
 
 
@@ -94,18 +103,21 @@ class ProfileKnowledgeJobSubmissionResult:
 
 
 def _require_string(value: Any, *, field: str) -> str:
+    """校验并规范化必填文本。"""
     if not isinstance(value, str) or not value.strip():
         raise KnowledgeJobValidationError(t(ERR_KNOWLEDGE_JOB_FIELD_REQUIRED, field=field))
     return value.strip()
 
 
 def _positive_int(value: Any, *, field: str) -> int:
+    """校验正整数业务参数。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise KnowledgeJobValidationError(t(ERR_KNOWLEDGE_JOB_FIELD_INVALID, field=field))
     return value
 
 
 def _request_hash(operation: KnowledgeJobOperation, request: dict[str, Any]) -> str:
+    """按操作与规范化请求内容计算去重校验值。"""
     try:
         canonical = json.dumps(
             {"operation": operation.value, **request},
@@ -119,10 +131,12 @@ def _request_hash(operation: KnowledgeJobOperation, request: dict[str, Any]) -> 
 
 
 def _key_digest(value: str) -> str:
+    """计算规范化知识键标识。"""
     return hashlib.sha256(value.strip().encode("utf-8")).hexdigest()
 
 
 def _active_key(knowledge_base_id: int, *, knowledge_id: int | None = None, knowledge_key: str | None = None) -> str:
+    """按知识编号或知识键构造目标变更占用标识。"""
     if knowledge_id is not None:
         return f"managed:{knowledge_base_id}:id:{knowledge_id}"
     if knowledge_key is None:
@@ -131,6 +145,7 @@ def _active_key(knowledge_base_id: int, *, knowledge_id: int | None = None, know
 
 
 def _safe_payload(*, content: str | None = None, knowledge_key: str | None = None) -> dict[str, Any]:
+    """构造正文长度与内容、知识键校验值的作业摘要载荷。"""
     payload: dict[str, Any] = {}
     if content is not None:
         payload["content_length"] = len(content)
@@ -148,6 +163,7 @@ class KnowledgeJobManager:
         uid: str,
         knowledge_base_id: int,
     ) -> None:
+        """按 SQLite 事务要求锁定所属知识库提交范围。"""
         if db.get_bind().dialect.name != "sqlite":
             return
         locked_knowledge_base = await knowledge_base_crud.lock_owned_by_id(
@@ -165,6 +181,7 @@ class KnowledgeJobManager:
         uid: str,
         profile_id: int,
     ) -> KnowledgeBase:
+        """锁定用户配置并读取其托管知识库。"""
         profile = await profile_crud.lock_for_runtime_use(
             db,
             profile_id=profile_id,
@@ -190,6 +207,7 @@ class KnowledgeJobManager:
         commit: bool,
         submitter: Callable[[KnowledgeBase], Awaitable[KnowledgeJobSubmissionResult]],
     ) -> ProfileKnowledgeJobSubmissionResult:
+        """协调配置现有知识库的变更提交与结果刷新。"""
         uid = _require_string(uid, field="uid")
         profile_id = _positive_int(profile_id, field="profile_id")
         try:
@@ -239,10 +257,12 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> ProfileKnowledgeJobSubmissionResult:
+        """获取或创建配置托管知识库后提交知识创建，并协调容器并发复核。"""
         uid = _require_string(uid, field="uid")
         profile_id = _positive_int(profile_id, field="profile_id")
 
         async def submit_once() -> ProfileKnowledgeJobSubmissionResult:
+            """在一次提交中复用或建立知识库、登记知识与作业并返回配置级结果。"""
             container = await get_or_create_managed_knowledge_base(
                 db,
                 uid=uid,
@@ -321,6 +341,7 @@ class KnowledgeJobManager:
         max_attempts: int,
         parent_job_id: int | None = None,
     ) -> tuple[KnowledgeJob, bool]:
+        """创建或复用请求一致的作业并维护目标占用。"""
         await self._lock_sqlite_submission_scope(
             db,
             uid=uid,
@@ -362,6 +383,7 @@ class KnowledgeJobManager:
         *,
         job: KnowledgeJob,
     ) -> KnowledgeJobSubmissionResult:
+        """读取已有作业目标条目并组装复用提交结果。"""
         item = None
         if job.knowledge_id is not None:
             item = await managed_knowledge_item_crud.get_by_id(
@@ -386,6 +408,7 @@ class KnowledgeJobManager:
         source_job_id: bool,
         organization_lock_token: str | None = None,
     ) -> tuple[KnowledgeJob, ManagedKnowledgeItem]:
+        """绑定作业目标版本与条目待发布关系，并按选项保存来源作业。"""
         if job.id is None or item.id is None:
             raise KnowledgeJobConflictError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
         targeted = await knowledge_job_crud.set_target(
@@ -415,6 +438,7 @@ class KnowledgeJobManager:
 
     @staticmethod
     def _needs_publication(item: ManagedKnowledgeItem | None) -> bool:
+        """判断当前条目是否满足再次发布条件。"""
         return bool(item is not None and item.deleted_at is None and item.pending_job_id is None and not item.is_recallable and item.indexed_version < item.version)
 
     async def retry_failed_publication(
@@ -431,6 +455,7 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> KnowledgeJobSubmissionResult:
+        """复核条目版本与原发布作业结果后创建发布重试并重新绑定。"""
         uid = _require_string(uid, field="uid")
         knowledge_base_id = _positive_int(knowledge_base_id, field="knowledge_base_id")
         knowledge_id = _positive_int(knowledge_id, field="knowledge_id")
@@ -545,6 +570,7 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> KnowledgeJobSubmissionResult:
+        """在事务内创建知识与发布作业，复用已有请求或满足条件的条目并返回提交结果。"""
         uid = _require_string(uid, field="uid")
         knowledge_base_id = _positive_int(knowledge_base_id, field="knowledge_base_id")
         knowledge_key = normalize_managed_knowledge_key(_require_string(knowledge_key, field="knowledge_key"))
@@ -648,6 +674,7 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> KnowledgeJobSubmissionResult:
+        """在事务内更新知识版本并登记发布作业，协调已有请求及再次发布。"""
         uid = _require_string(uid, field="uid")
         knowledge_base_id = _positive_int(knowledge_base_id, field="knowledge_base_id")
         knowledge_id = _positive_int(knowledge_id, field="knowledge_id")
@@ -763,7 +790,10 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> ProfileKnowledgeJobSubmissionResult:
+        """按配置知识库提交指定条目的正文更新并保留知识键。"""
+
         async def submitter(knowledge_base: KnowledgeBase) -> KnowledgeJobSubmissionResult:
+            """读取当前知识键并提交配置范围的知识更新。"""
             item = await managed_knowledge_item_crud.get_by_id(
                 db,
                 uid=uid,
@@ -821,6 +851,7 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> KnowledgeJobSubmissionResult:
+        """在事务内标记知识删除并登记清理作业，协调已有请求及清理重试。"""
         uid = _require_string(uid, field="uid")
         knowledge_base_id = _positive_int(knowledge_base_id, field="knowledge_base_id")
         knowledge_id = _positive_int(knowledge_id, field="knowledge_id")
@@ -920,7 +951,10 @@ class KnowledgeJobManager:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> ProfileKnowledgeJobSubmissionResult:
+        """按配置托管知识库提交指定条目的删除清理。"""
+
         async def submitter(knowledge_base: KnowledgeBase) -> KnowledgeJobSubmissionResult:
+            """提交所属知识库的删除并传递来源与整理持有信息。"""
             return await self.submit_delete(
                 db,
                 uid=uid,

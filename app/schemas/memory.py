@@ -1,3 +1,8 @@
+"""
+定义长期记忆管理的请求与响应结构，覆盖记忆记录、修订、变更作业、容量、嵌入及整理设置。
+字段校验在此声明，业务处理与响应组装由记忆管理服务负责。
+"""
+
 from datetime import datetime
 from typing import Any, Literal
 

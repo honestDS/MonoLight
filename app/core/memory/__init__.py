@@ -1,3 +1,7 @@
+"""
+集中导出长期记忆管理、变更与召回、嵌入配置相关结果及整理契约和辅助入口，供上层服务调用。
+"""
+
 from app.core.memory.capacity import MemoryCapacitySnapshot, load_memory_capacity_snapshot
 from app.core.memory.chat_history import (
     ChatHistoryRecallItem,

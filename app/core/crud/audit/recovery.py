@@ -1,3 +1,7 @@
+"""
+提供审计确认有效期处理、启动状态恢复及历史记录清理的数据访问，维护关联占用、执行与结果版本记录。
+"""
+
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -55,6 +59,7 @@ class CRUDAuditRecovery:
         error_reason: str,
         commit: bool = True,
     ) -> bool:
+        # 根据工具执行进度结束指定轮次并回收确认占用。
         now = get_local_time()
         result = await db.execute(
             update(AuditRecord)
@@ -106,6 +111,7 @@ class CRUDAuditRecovery:
         error_reason: str,
         commit: bool = True,
     ) -> list[int]:
+        # 逐项核对会话轮次执行进度，结束适用轮次并返回编号。
         result = await db.execute(
             select(AuditRecord.id)
             .where(
@@ -148,6 +154,7 @@ class CRUDAuditRecovery:
         excluded_execution_record_ids: set[int],
         error_reason: str,
     ) -> int:
+        # 依据执行凭证和保留编号，为其余活动执行登记结果核实状态并提交。
         conditions = [
             AuditExecutionRecord.audit_record_id == audit_record_id,
             AuditExecutionRecord.claim_token == claim_token,
@@ -169,6 +176,7 @@ class CRUDAuditRecovery:
         return result.rowcount or 0
 
     async def expire_pending_confirmations(self, db: AsyncSession) -> int:
+        # 完成到达确认截止时间的请求状态登记与占用回收，返回数量。
         now = get_local_time()
         result = await db.execute(
             update(AuditRecord)
@@ -197,6 +205,7 @@ class CRUDAuditRecovery:
         uid: str,
         session_id: str,
     ) -> int:
+        # 按用户会话处理确认截止时间和占用回收，返回数量。
         now = get_local_time()
         # 先物化 ID，以规避 MySQL 同表删除限制并保持 SQLite、MySQL 一致逻辑。
         claim_record_ids_result = await db.execute(
@@ -237,6 +246,7 @@ class CRUDAuditRecovery:
         return result.rowcount or 0
 
     async def recover_interrupted(self, db: AsyncSession) -> tuple[int, int]:
+        # 启动恢复时收尾活动执行与轮次，登记结果核实状态并返回审计和工具记录处理数。
         now = get_local_time()
         execution_result = await db.execute(
             update(AuditExecutionRecord)
@@ -264,6 +274,7 @@ class CRUDAuditRecovery:
         return record_result.rowcount or 0, execution_result.rowcount or 0
 
     async def recover_preparing(self, db: AsyncSession) -> int:
+        # 启动时为审计准备记录补齐保存诊断及完成信息，返回数量。
         now = get_local_time()
         result = await db.execute(
             update(AuditRecord)
@@ -286,6 +297,7 @@ class CRUDAuditRecovery:
         *,
         completed_before: datetime,
     ) -> list[AuditHistoryCleanupRecord]:
+        # 读取审计文件关联、准备中及达到清理时间的历史记录快照。
         result = await db.execute(
             select(*_AUDIT_HISTORY_CLEANUP_COLUMNS).where(
                 or_(
@@ -318,6 +330,7 @@ class CRUDAuditRecovery:
         *,
         records: list[AuditHistoryCleanupRecord],
     ) -> set[int]:
+        # 为待清理记录加更新锁，核对内容与快照一致并返回适用编号。
         if not records:
             return set()
 
@@ -343,12 +356,14 @@ class CRUDAuditRecovery:
         return {record.id for record in records if current_records.get(record.id) == record}
 
     async def delete_by_uid(self, db: AsyncSession, *, uid: str) -> int:
+        # 清理用户审计记录及工具结果版本，暂存处理并返回审计数量。
         await db.execute(delete(AuditToolResultVersion).where(AuditToolResultVersion.uid == uid))
         result = await db.execute(delete(AuditRecord).where(AuditRecord.uid == uid))
         await db.flush()
         return result.rowcount or 0
 
     async def delete_records(self, db: AsyncSession, *, audit_record_ids: set[int]) -> int:
+        # 按编号清理结果版本、确认占用、执行明细和轮次记录，事务由调用方提交。
         if not audit_record_ids:
             return 0
         await db.execute(delete(AuditToolResultVersion).where(AuditToolResultVersion.audit_record_id.in_(audit_record_ids)))

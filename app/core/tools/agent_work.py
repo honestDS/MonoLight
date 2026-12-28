@@ -1,3 +1,7 @@
+"""
+定义子代理派发与看板工具协议，校验操作参数和可信运行身份，将创建、续接、查询、取消及进展操作交给回复队列服务。
+"""
+
 import json
 from typing import Any
 
@@ -161,6 +165,7 @@ class _MessageArguments(BaseModel):
     @field_validator("message")
     @classmethod
     def validate_message(cls, value: str) -> str:
+        """校验任务指令包含有效文本并保留原始内容。"""
         if not value.strip():
             raise ValueError("message must not be blank")
         return value
@@ -172,6 +177,7 @@ class CreateArguments(_MessageArguments):
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
+        """校验任务名称符合单行文本要求并保留原始内容。"""
         if not value.strip():
             raise ValueError("name must not be blank")
         if any(ord(char) < 32 or 127 <= ord(char) <= 159 or char in "\u2028\u2029" for char in value):
@@ -203,6 +209,7 @@ class BoardPostArguments(BaseModel):
     @field_validator("stage", "content")
     @classmethod
     def validate_text(cls, value: str) -> str:
+        """校验看板阶段与内容包含有效文本。"""
         if not value.strip():
             raise ValueError("text must not be blank")
         return value
@@ -215,6 +222,7 @@ class BoardReadArguments(BaseModel):
 
 
 def _validation_details(error: ValidationError) -> list[dict[str, str]]:
+    """提取参数校验涉及的字段位置和类型供工具反馈使用。"""
     details: list[dict[str, str]] = []
     for item in error.errors(include_url=False, include_context=False, include_input=False):
         location = item.get("loc", ())
@@ -228,6 +236,7 @@ def _validation_details(error: ValidationError) -> list[dict[str, str]]:
 
 
 def _failure(error: str, details: list[dict[str, str]] | None = None) -> str:
+    """将业务提示和参数校验详情组装为工具结果。"""
     result: dict[str, Any] = {"error": error}
     if details:
         result["details"] = details
@@ -235,6 +244,7 @@ def _failure(error: str, details: list[dict[str, str]] | None = None) -> str:
 
 
 def _valid_text(value: object) -> bool:
+    """判断运行身份字段是否为有效文本。"""
     return isinstance(value, str) and bool(value.strip())
 
 
@@ -242,6 +252,7 @@ class AgentWorkExecutor(BaseExecutor):
     requires_audit = False
 
     async def execute(self, operation: str, **arguments: Any) -> str:
+        """按可信用户、会话和 Profile 身份分派子代理及看板操作，并返回结构化结果。"""
         argument_model: type[BaseModel] | None = None
         if operation == "create":
             argument_model = CreateArguments

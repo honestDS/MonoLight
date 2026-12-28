@@ -1,3 +1,7 @@
+"""
+协调文本文件工具的路径解析与写入范围校验，分派读取、写入、替换、补丁和搜索操作，并按输出预算交付结果。
+"""
+
 import json
 from pathlib import Path
 from typing import Any
@@ -27,11 +31,13 @@ class FileToolExecutor(BaseExecutor):
     requires_audit = True
 
     def __init__(self, project_root: str, uid: str = "default"):
+        """初始化工具身份并准备当前用户的工作目录。"""
         super().__init__(project_root, uid)
         self.user_temp_dir = get_user_temp_dir(self.project_root, uid)
         self.user_temp_dir.mkdir(parents=True, exist_ok=True)
 
     def _resolve_target_path(self, path: str, *, enforce_allowed_dirs: bool = True):
+        """结合工作目录和本次操作的目录要求解析目标路径。"""
         return resolve_file_tool_target_path(
             path,
             self.user_temp_dir,
@@ -41,6 +47,7 @@ class FileToolExecutor(BaseExecutor):
 
     @staticmethod
     def _dump(payload: dict[str, Any]) -> str:
+        """序列化操作结果，并按读取或检索预算裁剪提示文本。"""
         operation = payload.get("operation")
         if operation not in {"read", "grep"} or payload.get("status") != "failed":
             return json.dumps(payload, ensure_ascii=False)
@@ -62,6 +69,7 @@ class FileToolExecutor(BaseExecutor):
 
     @staticmethod
     def _failed(operation: str, error: str, **details: Any) -> str:
+        """将操作、处理提示和关联详情组装为工具结果。"""
         return FileToolExecutor._dump(
             {
                 "status": "failed",
@@ -92,6 +100,7 @@ class FileToolExecutor(BaseExecutor):
         before_chars: int | None = None,
         after_chars: int | None = None,
     ) -> str:
+        """按操作校验目标路径与写入边界，调用对应文件能力并返回结果。"""
         if operation not in FILE_TOOL_OPERATIONS:
             return self._failed(str(operation), t(ERR_FILE_TOOL_OPERATION_INVALID, operation=operation))
 

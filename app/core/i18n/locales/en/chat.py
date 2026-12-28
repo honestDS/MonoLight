@@ -1,3 +1,7 @@
+"""
+提供会话管理、消息回复、后台与定时任务的英文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_SESSION_LIST_SUCCESS": "Session list retrieved successfully",
     "MSG_SESSION_TODO_SUCCESS": "Session todo list retrieved successfully",

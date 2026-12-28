@@ -1,3 +1,8 @@
+"""
+协调临时文件、下载凭证、审计历史及数据库与磁盘日志的周期清理。
+读取当前保留配置并分批处理，文件操作与关联记录清理在此衔接。
+"""
+
 import asyncio
 import errno
 import heapq
@@ -65,6 +70,7 @@ def _audit_history_record_completed_before(
     record: AuditHistoryCleanupRecord,
     completed_before: datetime,
 ) -> bool:
+    # 统一时间信息后判断审计记录是否在保留截止时间前完成。
     completed_at = record.completed_at
     if completed_at is None:
         return False
@@ -77,10 +83,12 @@ def _audit_history_records_completed_before(
     records: tuple[AuditHistoryCleanupRecord, ...],
     completed_before: datetime,
 ) -> bool:
+    # 判断一组审计记录是否非空且全部早于保留截止时间完成。
     return bool(records) and all(_audit_history_record_completed_before(record, completed_before) for record in records)
 
 
 def _collect_temp_dir_files(temp_dir: Path) -> tuple[int, list[tuple[float, int, os.stat_result, Path]], list[Path]]:
+    # 扫描普通临时文件并统计大小、修改时间和待清理目录，跳过符号链接与目录联接。
     total_size = 0
     file_heap: list[tuple[float, int, os.stat_result, Path]] = []
     pending_empty_dirs: list[Path] = []
@@ -125,6 +133,7 @@ def _cleanup_single_temp_dir_by_size(
     *,
     journal: FileDownloadCleanupJournal,
 ) -> tuple[int, int]:
+    # 按修改时间清理单个临时目录的超额文件，通过删除日志联动下载凭证并清理空目录。
     total_size, file_heap, pending_empty_dirs = _collect_temp_dir_files(temp_dir)
     if total_size <= max_size_bytes:
         return 0, total_size
@@ -151,6 +160,7 @@ def _cleanup_single_temp_dir_by_size(
 
 
 def _cleanup_temp_dir_by_size(max_size_bytes: int) -> tuple[int, int]:
+    # 按目录应用临时空间限额，汇总删除数量并重放下载凭证清理记录。
     total_deleted_count = 0
     largest_current_size = 0
     journal = get_file_download_cleanup_journal()
@@ -189,12 +199,14 @@ def _cleanup_temp_dir_by_size(max_size_bytes: int) -> tuple[int, int]:
 
 
 async def _get_active_temp_dir_max_size_mb() -> int | None:
+    # 读取当前系统配置中的临时目录容量限制。
     async with AsyncSessionLocal() as db:
         settings = await system_setting_crud.get_runtime_settings(db)
         return settings.temp_dir_max_size_mb
 
 
 async def background_temp_cleaner(interval_seconds: int = 10):
+    # 周期恢复用户文件清理记录，并按系统容量设置清理临时文件。
     while True:
         try:
             async with AsyncSessionLocal() as db:
@@ -214,6 +226,7 @@ async def background_temp_cleaner(interval_seconds: int = 10):
 
 
 def _reconcile_file_download_tokens_sync(existing_uids: set[str], *, records_before: float) -> int:
+    # 根据现存用户及受管目录清理过期或失去文件关联的下载凭证。
     missing_under: list[Path] = []
     for configured_root in (TEMP_DIR, AUDIT_DIR):
         root = Path(configured_root).absolute()
@@ -230,6 +243,7 @@ def _reconcile_file_download_tokens_sync(existing_uids: set[str], *, records_bef
 
 
 async def reconcile_file_download_tokens(db: AsyncSession) -> int:
+    # 读取现存用户并结束数据库事务后在线程中核对下载凭证。
     now_timestamp = time()
     existing_uids = await user_crud.list_uids(db)
     await db.commit()
@@ -244,6 +258,7 @@ async def background_file_download_token_cleaner(
     *,
     interval_seconds: float = FILE_DOWNLOAD_TOKEN_RECONCILE_INTERVAL_SECONDS,
 ) -> None:
+    # 周期核对下载凭证与用户、文件的关联关系。
     while True:
         try:
             async with AsyncSessionLocal() as db:
@@ -259,6 +274,7 @@ async def cleanup_audit_history(
     *,
     audit_root: str | Path = AUDIT_DIR,
 ) -> AuditHistoryCleanupResult:
+    # 按审计保留天数构建清理计划，分批删除可清理文件及对应记录并同步下载凭证。
     now_timestamp = time()
     retention_days = await system_setting_crud.get_audit_retention_days(db)
     completed_before = get_local_time() - timedelta(days=retention_days)
@@ -330,6 +346,7 @@ async def cleanup_audit_history(
 async def _cleanup_audit_storage_with_cancellation(
     candidates: list[AuditFileCleanupCandidate],
 ) -> AuditCleanupResult:
+    # 执行审计文件清理，并在取消时等待已经开始的文件操作结束。
     removal_journal = get_file_download_cleanup_journal()
     cleanup_task = asyncio.create_task(asyncio.to_thread(cleanup_audit_storage, candidates, removal_journal=removal_journal))
     try:
@@ -353,6 +370,7 @@ async def _cleanup_audit_history_batch(
     batch: list[_AuditHistoryCleanupWork],
     retention_days: int,
 ) -> tuple[bool, int, AuditCleanupResult]:
+    # 复核保留设置和记录状态后清理一批审计文件及对应数据库记录。
     async with db.begin():
         connection = await db.connection()
         if connection.dialect.name == "sqlite":
@@ -379,6 +397,7 @@ async def _cleanup_audit_history_batch(
 
 
 async def background_audit_cleaner(*, interval_seconds: float = AUDIT_HISTORY_CLEANUP_INTERVAL_SECONDS) -> None:
+    # 周期执行审计历史清理并记录文件清理结果。
     while True:
         try:
             async with AsyncSessionLocal() as db:
@@ -393,6 +412,7 @@ async def background_audit_cleaner(*, interval_seconds: float = AUDIT_HISTORY_CL
 
 
 async def _cleanup_system_log_batch() -> int | None:
+    # 筛选超期或超量系统日志，复核保留策略后删除一批记录。
     async with AsyncSessionLocal() as db:
         await ensure_sqlite_outer_transaction(db)
         policy = await system_setting_crud.get_log_retention(db)
@@ -421,6 +441,7 @@ async def _cleanup_system_log_batch() -> int | None:
 
 
 def _list_old_log_files(log_path: Path, *, cutoff: float, batch_size: int) -> list[Path]:
+    # 按约定日志命名和保留截止时间选择一批待清理的普通文件。
     if batch_size <= 0:
         return []
 
@@ -462,6 +483,7 @@ def _list_old_log_files(log_path: Path, *, cutoff: float, batch_size: int) -> li
 
 
 def _unlink_inactive_log_file(path: Path, *, cutoff: float) -> bool:
+    # 尝试删除已筛选的日志文件，并按平台检测文件是否仍被占用。
     if os.name == "nt":
         # Windows 的共享或锁冲突表示文件仍在使用，正常跳过。
         try:
@@ -499,6 +521,7 @@ def _unlink_inactive_log_file(path: Path, *, cutoff: float) -> bool:
 
 
 def _delete_log_files(paths: list[Path], *, cutoff: float) -> int:
+    # 在日志轮转锁内复核文件身份和时间并删除可清理日志。
     deleted_count = 0
     for path in paths:
         try:
@@ -523,6 +546,7 @@ def _delete_log_files(paths: list[Path], *, cutoff: float) -> int:
 
 
 async def _cleanup_log_file_batch() -> int | None:
+    # 读取并复核日志保留天数，在线程中清理一批过期磁盘日志。
     async with AsyncSessionLocal() as db:
         await ensure_sqlite_outer_transaction(db)
         retention_days, _ = await system_setting_crud.get_log_retention(db)
@@ -549,6 +573,7 @@ async def _cleanup_log_file_batch() -> int | None:
 
 
 async def background_log_cleaner(*, interval_seconds: float = SYSTEM_LOG_CLEANUP_INTERVAL_SECONDS) -> None:
+    # 周期清理数据库系统日志，积压未清完或设置变化时缩短下次检查间隔。
     while True:
         pause_seconds = interval_seconds
         try:
@@ -562,6 +587,7 @@ async def background_log_cleaner(*, interval_seconds: float = SYSTEM_LOG_CLEANUP
 
 
 async def background_log_file_cleaner(*, interval_seconds: float = SYSTEM_LOG_CLEANUP_INTERVAL_SECONDS) -> None:
+    # 周期清理磁盘日志，积压未清完或设置变化时缩短下次检查间隔。
     while True:
         pause_seconds = interval_seconds
         try:

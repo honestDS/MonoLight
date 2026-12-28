@@ -1,3 +1,8 @@
+"""
+普通发布和整理发布共用仓库修订、来源记录、活动占用、容量及唯一性校验，
+供执行准备与最终保存共同使用。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -46,6 +51,7 @@ __all__ = []
 
 
 def _validate_organization_store_snapshot(store: Any, payload: dict[str, Any]) -> tuple[int, str, int, str, int, str]:
+    """复核整理提交条件和冻结嵌入、索引修订并返回运行配置。"""
     (
         active_channel_id,
         active_model_id,
@@ -79,6 +85,7 @@ def _validate_organization_source_record(
     source: dict[str, Any],
     expected_snapshot: dict[str, Any] | None = None,
 ) -> _MemoryOrganizationSourceSnapshot:
+    """校验整理来源记录的版本、固定状态、索引和作业占用，生成独立来源快照。"""
     memory_id = source["memory_id"]
     expected_version = source["expected_version"]
     pinned = source["pinned"]
@@ -120,6 +127,7 @@ async def _load_organization_runtime_config(
     model_id: str,
     dimensions: int,
 ) -> EmbeddingRuntimeConfig:
+    """加载并复核整理发布使用的嵌入渠道、模型和维度。"""
     runtime_config = await load_embedding_runtime_config(db, channel_id, model_id)
     if runtime_config.channel_id != channel_id or runtime_config.model_id != model_id or (runtime_config.embedding_dimensions is not None and runtime_config.embedding_dimensions != dimensions):
         raise _deterministic(ERR_MEMORY_NOT_CONFIGURED)
@@ -133,6 +141,7 @@ def _validate_active_key(
     payload: dict[str, Any],
     memory_id: int | None,
 ) -> str:
+    """按创建键或记忆标识复核当前变更占用。"""
     if operation == LongTermMemoryMutationOperation.CREATE:
         active_key = build_memory_active_mutation_key(uid, memory_key=payload["memory_key"])
     else:
@@ -152,6 +161,7 @@ def _validate_record_state(
     expected_version: int,
     payload: dict[str, Any],
 ) -> None:
+    """按创建或更新规则核对记录版本、占位状态及召回控制。"""
     if record is None:
         raise _deterministic(ERR_MEMORY_RECORD_NOT_FOUND)
     if record.pending_mutation_job_id != job_id or record.version != expected_version:
@@ -179,6 +189,7 @@ def _validate_publication_capacity(
     payload: dict[str, Any],
     max_active_records: int,
 ) -> None:
+    """根据操作类型和正文变化校验当前记忆容量。"""
     if capacity.is_over_limit:
         if operation == LongTermMemoryMutationOperation.UPDATE and payload["content_token_count"] < record.content_token_count:
             return
@@ -199,6 +210,7 @@ async def _validate_unique_publication(
     memory_id: int,
     payload: dict[str, Any],
 ) -> None:
+    """核对目标记忆键和正文摘要在用户范围内的唯一性。"""
     key_record = await memory_record_crud.get_by_key(db, uid=uid, memory_key=payload["memory_key"])
     hash_record = await memory_record_crud.get_by_content_hash(db, uid=uid, content_hash=payload["content_hash"])
     if (key_record is not None and key_record.id != memory_id) or (hash_record is not None and hash_record.id != memory_id):
@@ -212,6 +224,7 @@ def _validate_replacement_placeholder(
     job_id: int,
     memory_id: int,
 ) -> None:
+    """核对容量替换中新记录占位及作业归属。"""
     if (
         record is None
         or record.uid != uid

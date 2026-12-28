@@ -1,3 +1,9 @@
+"""
+定义会话级待办计划及其版本的持久化结构。
+
+按用户会话保存结构化待办和更新时间，计划调整由上层业务服务组织。
+"""
+
 from datetime import datetime
 from typing import Any
 

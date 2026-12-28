@@ -1,3 +1,7 @@
+"""
+组合记忆作业提交、整理、清理、查询和取消能力，提供统一管理入口及记忆发布后的自动整理衔接。
+"""
+
 import asyncio
 
 from app.core.constants import LOG_MEMORY_AUTO_ORGANIZATION_SUBMISSION_FAILED
@@ -54,6 +58,7 @@ async def best_effort_submit_auto_organization_after_publication(
     uid: str,
     source_job_id: int,
 ) -> None:
+    """尝试在记忆发布后提交自动整理，并将处理提示记录到日志及仓库整理状态。"""
     try:
         async with session_factory() as db:
             await memory_job_manager.submit_auto_organization(db, uid=uid)

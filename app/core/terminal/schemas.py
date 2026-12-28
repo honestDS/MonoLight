@@ -269,6 +269,7 @@ class TerminalOutputBufferState(TerminalProtocolModel):
 
     @model_validator(mode="after")
     def validate_monotonic_bounds(self) -> "TerminalOutputBufferState":
+        """校验输出缓存的字节范围、分块顺序与容量关系。"""
         if self.next_offset < self.oldest_offset:
             raise ValueError(t(ERR_TERMINAL_OUTPUT_OFFSET_ORDER_INVALID))
         if self.next_sequence < self.oldest_sequence:
@@ -315,6 +316,7 @@ class TerminalReadResult(TerminalProtocolModel):
 
     @model_validator(mode="after")
     def validate_read_status_semantics(self) -> "TerminalReadResult":
+        """校验读取状态与字节范围、输出内容及结束标记的对应关系。"""
         if self.requested_offset > self.latest_offset:
             raise ValueError(t(ERR_TERMINAL_READ_OFFSET_AHEAD))
         if not (self.oldest_available_offset <= self.start_offset <= self.next_offset <= self.latest_offset):
@@ -358,6 +360,7 @@ class TerminalSessionSnapshot(TerminalProtocolModel):
 
     @model_validator(mode="after")
     def validate_terminal_outcome(self) -> "TerminalSessionSnapshot":
+        """校验会话快照中的运行状态与结束结果。"""
         _validate_terminal_outcome(self.status, self.exit_code, self.failure_reason)
         return self
 
@@ -367,6 +370,7 @@ def _validate_terminal_outcome(
     exit_code: int | None,
     failure_reason: str | None,
 ) -> None:
+    """核对会话状态对应的退出码和结束原因。"""
     if status is TerminalSessionStatus.EXITED:
         if exit_code is None or failure_reason is not None:
             raise ValueError(t(ERR_TERMINAL_EXITED_OUTCOME_INVALID))
@@ -399,6 +403,7 @@ class ShellInteractiveHandoffResult(TerminalProtocolModel):
 
     @model_validator(mode="after")
     def validate_terminal_outcome(self) -> "ShellInteractiveHandoffResult":
+        """校验交互终端交接结果中的运行状态与结束结果。"""
         _validate_terminal_outcome(self.status, self.exit_code, self.failure_reason)
         return self
 

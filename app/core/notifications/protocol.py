@@ -72,6 +72,7 @@ class NotificationProtocolError(ValueError):
     """Protocol failure whose public message contains only a machine code."""
 
     def __init__(self, code: str) -> None:
+        """规范通知协议提示码并保存供通信双方识别的代码。"""
         if type(code) is not str or re.fullmatch(_MACHINE_CODE_PATTERN, code) is None:
             code = "invalid_message"
         self.code = code
@@ -124,6 +125,7 @@ class NotificationFrameBase(NotificationProtocolModel):
     @field_validator("version", mode="before")
     @classmethod
     def _validate_version(cls, value: object) -> int:
+        """校验帧版本与当前通知协议一致。"""
         if type(value) is not int or value != NOTIFICATION_PROTOCOL_VERSION:
             raise ValueError("unsupported_version")
         return value
@@ -190,6 +192,7 @@ _NOTIFICATION_FRAME_ADAPTER = TypeAdapter(NotificationFrame)
 
 
 def _parse_finite_json_float(value: str) -> float:
+    """解析 JSON 浮点数并校验其为有限数值。"""
     parsed_value = float(value)
     if not math.isfinite(parsed_value):
         raise ValueError("non-finite JSON number")
@@ -197,6 +200,7 @@ def _parse_finite_json_float(value: str) -> float:
 
 
 def _reject_json_constant(value: str) -> None:
+    """检查 JSON 数字常量并给出标准格式校验提示。"""
     raise ValueError("non-standard JSON number")
 
 

@@ -1,3 +1,7 @@
+"""
+提供记忆作业身份、活动变更、父子关系与管理列表查询，按数据库时间筛选待领取作业并计算后续等待。
+"""
+
 from collections.abc import Iterable
 from typing import Any
 
@@ -23,6 +27,7 @@ __all__ = [
 
 class CRUDLongTermMemoryMutationJobQuery:
     async def get_by_id(self, db: AsyncSession, *, uid: str | None, job_id: int) -> LongTermMemoryMutationJob | None:
+        # 按编号读取最新作业并支持用户范围
         statement = select(LongTermMemoryMutationJob).where(LongTermMemoryMutationJob.id == job_id)
         if uid is not None:
             statement = statement.where(LongTermMemoryMutationJob.uid == uid)
@@ -30,10 +35,12 @@ class CRUDLongTermMemoryMutationJobQuery:
         return result.scalars().first()
 
     async def get_by_dedupe_key(self, db: AsyncSession, *, uid: str, dedupe_key: str) -> LongTermMemoryMutationJob | None:
+        # 按用户及重复识别标识读取作业
         result = await db.execute(select(LongTermMemoryMutationJob).where(LongTermMemoryMutationJob.uid == uid, LongTermMemoryMutationJob.dedupe_key == dedupe_key).execution_options(populate_existing=True))
         return result.scalars().first()
 
     async def get_by_active_mutation_key(self, db: AsyncSession, *, uid: str, active_mutation_key: str) -> LongTermMemoryMutationJob | None:
+        # 按用户及活动变更标识读取作业
         result = await db.execute(
             select(LongTermMemoryMutationJob)
             .where(
@@ -55,6 +62,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         operation: LongTermMemoryMutationOperation | str | None = None,
         memory_id: int | None = None,
     ) -> list[LongTermMemoryMutationJob]:
+        # 按用户状态操作和记忆编号分页读取作业
         conditions: list[Any] = []
         if uid is not None:
             conditions.append(LongTermMemoryMutationJob.uid == uid)
@@ -82,6 +90,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         *,
         uid: str,
     ) -> list[LongTermMemoryMutationJob]:
+        # 按编号读取用户排队运行和重试作业
         result = await db.execute(
             select(LongTermMemoryMutationJob)
             .where(
@@ -100,6 +109,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         return list(result.scalars().all())
 
     async def list_active_organization_jobs_for_admin(self, db: AsyncSession) -> list[LongTermMemoryMutationJob]:
+        # 读取活动整理作业供管理员引用检查，按用户与编号排序
         result = await db.execute(
             select(LongTermMemoryMutationJob)
             .where(
@@ -126,6 +136,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         skip: int = 0,
         limit: int = 100,
     ) -> list[LongTermMemoryMutationJob]:
+        # 按创建时间分页读取指定父作业的子作业
         result = await db.execute(
             select(LongTermMemoryMutationJob)
             .where(
@@ -152,6 +163,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         operation: LongTermMemoryMutationOperation | str | None = None,
         memory_id: int | None = None,
     ) -> list[LongTermMemoryMutationJob]:
+        # 通过统一列表入口读取当前筛选分页
         return await self.list_by_uid(
             db,
             uid=uid,
@@ -171,6 +183,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         operation: LongTermMemoryMutationOperation | str | None = None,
         memory_id: int | None = None,
     ) -> int:
+        # 统计符合用户状态操作与记忆范围的作业数量
         conditions: list[Any] = []
         if uid is not None:
             conditions.append(LongTermMemoryMutationJob.uid == uid)
@@ -184,6 +197,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         return int(result.scalar_one() or 0)
 
     async def count_pending_create(self, db: AsyncSession, *, uid: str) -> int:
+        # 统计用户普通创建作业的排队运行及重试数量
         result = await db.execute(
             select(func.count())
             .select_from(LongTermMemoryMutationJob)
@@ -209,6 +223,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         enabled_operations: Iterable[LongTermMemoryMutationOperation | str],
         limit: int = 20,
     ) -> list[LongTermMemoryMutationJob]:
+        # 读取用户在指定操作范围内已到可用时间的待领取作业
         limit = min(max(limit, 0), 100)
         if limit == 0:
             return []
@@ -226,6 +241,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         enabled_operations: Iterable[LongTermMemoryMutationOperation | str],
         limit: int = 20,
     ) -> list[LongTermMemoryMutationJob]:
+        # 读取工作进程支持的操作范围内已到可用时间的待领取作业
         limit = min(max(limit, 0), 100)
         if limit == 0:
             return []
@@ -242,6 +258,7 @@ class CRUDLongTermMemoryMutationJobQuery:
         *,
         enabled_operations: Iterable[LongTermMemoryMutationOperation | str],
     ) -> float | None:
+        # 依据数据库时间计算指定操作下一次可领取作业的等待时长
         operations = [LongTermMemoryMutationOperation(operation) for operation in enabled_operations]
         if not operations:
             return None

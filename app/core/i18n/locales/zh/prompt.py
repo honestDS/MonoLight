@@ -1,3 +1,7 @@
+"""
+提供提示模板管理、归属及配置引用处理的中文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_PROMPT_CREATED": "提示词模板创建成功",
     "MSG_PROMPT_UPDATED": "提示词模板更新成功",

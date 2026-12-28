@@ -1,3 +1,8 @@
+"""
+定义长期记忆主记录与修订历史，保存正文、类型、来源、版本、向量关联及召回控制状态。
+记忆创建、更新、删除、召回与版本发布由记忆领域及记忆作业服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 

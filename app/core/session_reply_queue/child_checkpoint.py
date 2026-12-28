@@ -1,3 +1,7 @@
+"""
+恢复父工作中的子代理排队回执与等待关联，核对原调用组和持久化消息，并协调检查点与外部等待状态。
+"""
+
 import json
 from copy import deepcopy
 
@@ -21,14 +25,17 @@ __all__ = ["recover_child_work_wait"]
 
 
 def _bad() -> None:
+    """触发子代理上下文校验提示，交由调用方处理。"""
     raise ParameterException(ERR_SUBAGENT_CONTEXT_INVALID)
 
 
 def _valid_id(value: object) -> bool:
+    """判断消息或工作标识是否为正整数。"""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _messages(value: object) -> list[InternalMessage]:
+    """将检查点数据校验并还原为内部消息列表。"""
     if not isinstance(value, list):
         _bad()
     try:
@@ -38,6 +45,7 @@ def _messages(value: object) -> list[InternalMessage]:
 
 
 def _bounds(messages: list[InternalMessage], assistant_id: int, call_id: str) -> tuple[int, int] | None:
+    """定位指定助手工具调用及其连续回执范围。"""
     found = [i for i, item in enumerate(messages) if item.role == MessageRole.ASSISTANT and item.id == assistant_id and any(call.id == call_id for call in item.tool_calls or [])]
     if len(found) > 1:
         _bad()
@@ -50,6 +58,7 @@ def _bounds(messages: list[InternalMessage], assistant_id: int, call_id: str) ->
 
 
 def _group_result(messages: list[InternalMessage], assistant_id: int, call_id: str, result_id: int | None) -> InternalMessage | None:
+    """在指定调用组中查找匹配的工具回执。"""
     bounds = _bounds(messages, assistant_id, call_id)
     if bounds is None:
         return None
@@ -61,6 +70,7 @@ def _group_result(messages: list[InternalMessage], assistant_id: int, call_id: s
 
 
 def _put_group_result(messages: list[InternalMessage], assistant_id: int, call_id: str, result: InternalMessage) -> None:
+    """在所属助手调用组中替换或补入工具回执。"""
     bounds = _bounds(messages, assistant_id, call_id)
     if bounds is None:
         _bad()
@@ -77,6 +87,7 @@ def _put_group_result(messages: list[InternalMessage], assistant_id: int, call_i
 
 
 def _tail_tool_group(messages: list[InternalMessage]) -> tuple[InternalMessage, list[InternalMessage]] | None:
+    """读取消息末尾的助手调用及连续工具回执。"""
     assistant_index = next((index for index in range(len(messages) - 1, -1, -1) if messages[index].role == MessageRole.ASSISTANT), None)
     if assistant_index is None:
         return None
@@ -87,6 +98,7 @@ def _tail_tool_group(messages: list[InternalMessage]) -> tuple[InternalMessage, 
 
 
 def _row_result(row: Message) -> InternalMessage:
+    """将持久化工具回执还原为内部消息并附加记录标识。"""
     try:
         result = InternalMessage.model_validate_json(row.content or "{}")
     except (TypeError, ValueError):
@@ -96,11 +108,13 @@ def _row_result(row: Message) -> InternalMessage:
 
 
 def _check_row(row: Message, work: SessionReplyWorkItem, scope_work_id: int | None) -> None:
+    """核对工具回执的用户、会话、配置和工作归属。"""
     if not _valid_id(row.id) or row.uid != work.uid or row.session_id != work.session_id or row.profile_id != work.profile_id or row.role != MessageRole.TOOL or row.type != MessageType.TOOL_RESULT or row.work_id != scope_work_id or row.audit_record_id is not None:
         _bad()
 
 
 async def _history_result(db: AsyncSession, work: SessionReplyWorkItem, assistant: Message, call_id: str) -> Message | None:
+    """在原助手调用区间内分页查找对应工具回执。"""
     cursor: int | None = None
     while True:
         page = await message_crud.get_history_forward_by_id(db, session_id=work.session_id, uid=work.uid, work_id=assistant.work_id, after_id=assistant.id, page_after_id=cursor, limit=200)
@@ -124,6 +138,7 @@ async def _history_result(db: AsyncSession, work: SessionReplyWorkItem, assistan
 
 
 async def _recover_result(db: AsyncSession, work: SessionReplyWorkItem, call: SubagentToolCall, assistant: Message, checkpoint_result: InternalMessage | None, message_work_id: int | None) -> InternalMessage:
+    """复用已有工具回执或补写子代理排队回执，并核对调用与轮次归属。"""
     row = await message_crud.get(db, checkpoint_result.id) if checkpoint_result and _valid_id(checkpoint_result.id) else None
     if row is None and _valid_id(call.tool_result_message_id):
         row = await message_crud.get(db, call.tool_result_message_id)
@@ -179,6 +194,7 @@ async def _recover_result(db: AsyncSession, work: SessionReplyWorkItem, call: Su
 
 
 async def recover_child_work_wait(db: AsyncSession, *, work: SessionReplyWorkItem, worker_id: str) -> dict | None:
+    """恢复父工作子代理调用回执及等待关联，并按当前工具组返回需要继续等待的工具清单。"""
     if work.subagent_id is not None or not _valid_id(work.id):
         return None
     calls = await subagent_crud.list_calls(db, parent_work_id=work.id, undelivered_only=True)

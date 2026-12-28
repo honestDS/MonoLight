@@ -1,3 +1,7 @@
+"""
+定义整理作业载荷、快照、模型和计划检查点字段集合及基础值校验，供执行恢复使用。
+"""
+
 from __future__ import annotations
 
 import math
@@ -53,22 +57,27 @@ _ORGANIZATION_MODEL_FIELDS = frozenset(
 
 
 def _raise_organization_payload_invalid() -> None:
+    """统一整理作业载荷校验提示。"""
     raise MemoryValidationError(ERR_MEMORY_JOB_PAYLOAD_INVALID)
 
 
 def _strict_non_negative_integer(value: Any) -> bool:
+    """判断数值是否为零或正整数。"""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _strict_positive_integer(value: Any) -> bool:
+    """判断数值是否为正整数。"""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _strict_text(value: Any, *, allow_blank: bool = False) -> bool:
+    """按可选空白规则校验文本。"""
     return isinstance(value, str) and (allow_blank or bool(value.strip()))
 
 
 def _strict_number(value: Any, *, minimum: float, maximum: float | None = None) -> float | None:
+    """校验有限实数范围并返回浮点数。"""
     if isinstance(value, bool) or not isinstance(value, Real):
         return None
     normalized = float(value)

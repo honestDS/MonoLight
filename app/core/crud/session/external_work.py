@@ -1,3 +1,7 @@
+"""保存外部异步任务与会话回复的关联、等待状态和结果接收标记。
+维护工作状态、检查点、提交后通知及看板版本，外部结果的业务处理由上层承接。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -32,6 +36,7 @@ logger = get_logger(__name__)
 
 
 def _request_ids(state: dict[str, Any]) -> list[str]:
+    # 职责：清理并去重执行态中的请求标识。
     request_ids = state.get("request_ids")
     if not isinstance(request_ids, list):
         return []
@@ -51,6 +56,7 @@ def _notify_reply_work(
     *,
     event: str,
 ) -> None:
+    # 职责：登记事务提交后的会话回复工作通知。
     notify_after_commit(
         db,
         NotificationTopic.SESSION_REPLY,
@@ -70,6 +76,7 @@ class CRUDExternalWork:
         *,
         task_ids: list[int],
     ) -> None:
+        # 职责：在当前有效回复占用下提交停止任务标识。
         if not task_ids:
             return
 
@@ -97,6 +104,7 @@ class CRUDExternalWork:
         task_ids: list[int],
         exclude_work_id: int,
     ) -> tuple[list[BackgroundTask], list[SessionReplyWorkItem]]:
+        # 职责：返回归属任务及其与终端投递、后台恢复、等待槽关联的活动回复。
         if not task_ids:
             return [], []
 
@@ -168,6 +176,7 @@ class CRUDExternalWork:
         *,
         work: SessionReplyWorkItem,
     ) -> list[SessionReplyWorkItem]:
+        # 职责：加锁读取同用户、会话、配置范围内可承接结果的前台及已确认工作。
         result = await db.execute(
             select(SessionReplyWorkItem)
             .where(
@@ -202,6 +211,7 @@ class CRUDExternalWork:
         work: SessionReplyWorkItem,
         task_ids: list[int],
     ) -> list[BackgroundTask]:
+        # 职责：加锁读取同作用域已结束且符合交付条件的任务。
         result = await db.execute(
             select(BackgroundTask)
             .where(
@@ -243,6 +253,7 @@ class CRUDExternalWork:
         commit: bool = False,
         allow_prior_sequence: bool = False,
     ) -> None:
+        # 职责：复核接收者身份和队列序号后标记已处理，并按参数提交。
         execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
         received_task_ids = {task_id for task_id in execution_state.get("received_external_task_ids", []) if isinstance(task_id, int) and not isinstance(task_id, bool) and task_id > 0}
         if not received_task_ids:
@@ -297,6 +308,7 @@ class CRUDExternalWork:
         work: SessionReplyWorkItem,
         values: dict[str, Any],
     ) -> bool:
+        # 职责：按身份更新活动工作，维护看板版本并登记提交后的容量通知。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -319,6 +331,7 @@ class CRUDExternalWork:
         return updated
 
     async def mark_stopped_results_delivered(self, db: AsyncSession, *, uid: str, task_ids: list[int]) -> None:
+        # 职责：标记指定用户任务结果已交付并释放回复占用。
         if not task_ids:
             return
 
@@ -347,6 +360,7 @@ class CRUDExternalWork:
         execution_state: dict,
         slots: list[dict],
     ) -> None:
+        # 职责：校验关联身份并登记子代理工具结果及等待槽。
         child_work_waits_by_key: dict[tuple[Any, Any], dict] = {}
         previous_child_work_waits = execution_state.get("child_work_waits")
         if isinstance(previous_child_work_waits, list):
@@ -410,6 +424,7 @@ class CRUDExternalWork:
         pending_tools: list[dict],
         commit: bool = True,
     ) -> bool:
+        # 职责：合并外部工具、终端与子代理等待数据，保存挂起事件，释放占用并按参数提交。
         state = dict(work.execution_state) if isinstance(work.execution_state, dict) else {}
         state.pop("external_results", None)
         state.pop("completed_task_ids", None)
@@ -534,6 +549,7 @@ class CRUDExternalWork:
         session_id: str,
         identity: str,
     ) -> SessionReplyWorkItem | None:
+        # 职责：按工作、用户、会话和身份占用等待记录。
         statement = (
             update(SessionReplyWorkItem)
             .where(
@@ -558,6 +574,7 @@ class CRUDExternalWork:
         execution_state: dict,
         commit: bool = False,
     ) -> bool:
+        # 职责：按工作状态条件更新等待态数据。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -577,6 +594,7 @@ class CRUDExternalWork:
         *,
         work: SessionReplyWorkItem,
     ) -> bool:
+        # 职责：将已完成工作重开为等待，重设检查点并维护通知和看板版本。
         if work.status != SessionReplyWorkStatus.SUCCEEDED:
             return False
 
@@ -643,6 +661,7 @@ class CRUDExternalWork:
         execution_state: dict,
         commit: bool = False,
     ) -> bool:
+        # 职责：分配新序号并恢复等待工作的可执行状态。
         sequence_no = await session_reply_work_item_crud.allocate_sequence_no(db, work.session_id)
         result = await db.execute(
             update(SessionReplyWorkItem)
@@ -681,6 +700,7 @@ class CRUDExternalWork:
         error: str,
         commit: bool = False,
     ) -> bool:
+        # 职责：按身份结束等待，保存处理说明，更新序号并登记通知。
         sequence_no = await session_reply_work_item_crud.allocate_sequence_no(db, work.session_id)
         result = await db.execute(
             update(SessionReplyWorkItem)
@@ -718,6 +738,7 @@ class CRUDExternalWork:
         *,
         after_id: int = 0,
     ) -> list[SessionReplyWorkItem]:
+        # 职责：按编号分页读取等待工作。
         result = await db.execute(
             select(SessionReplyWorkItem)
             .where(
@@ -738,6 +759,7 @@ class CRUDExternalWork:
         before: datetime | None = None,
         commit: bool = True,
     ) -> int:
+        # 职责：按创建时间范围分批结束等待，单独等待子代理结果的工作继续由子代理流程承接。
         max_id_statement = select(func.max(SessionReplyWorkItem.id)).where(SessionReplyWorkItem.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK)
         if before is not None:
             max_id_statement = max_id_statement.where(SessionReplyWorkItem.created_at <= before)

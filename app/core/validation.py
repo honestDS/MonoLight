@@ -1,3 +1,8 @@
+"""
+提供用户名、密码、渠道基础地址和聊天模型协议的公共输入校验。
+数据写入及远程模型调用由业务服务负责。
+"""
+
 import re
 
 from pydantic_core import PydanticCustomError
@@ -19,6 +24,7 @@ _USERNAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def validate_password(password: str, *, require_non_empty: bool = True, minimum_length: int = 8) -> str:
+    # 按必填选项校验密码字符串、最小字符长度和 UTF-8 字节上限。
     if not isinstance(password, str):
         raise ValueError(t(ERR_VALIDATION_FAILED))
     if not password:
@@ -33,6 +39,7 @@ def validate_password(password: str, *, require_non_empty: bool = True, minimum_
 
 
 def validate_username(username: str) -> str:
+    # 校验用户名长度及允许的字母、数字、下划线和连字符。
     if not isinstance(username, str) or not username:
         raise ValueError(t("missing"))
     if len(username) < 3:
@@ -45,6 +52,7 @@ def validate_username(username: str) -> str:
 
 
 def validate_base_url(base_url: str | None, *, model_ids: list[dict] | None = None) -> str | None:
+    # 按模型配置检查基础地址必填，并校验 HTTP/HTTPS 前缀。
     if not isinstance(base_url, (str, type(None))):
         raise ValueError(t(ERR_VALIDATION_FAILED))
     if model_ids and not base_url:
@@ -55,6 +63,7 @@ def validate_base_url(base_url: str | None, *, model_ids: list[dict] | None = No
 
 
 def validate_chat_model(model_id: str, protocol: ModelProtocol | str) -> tuple[str, ModelProtocol]:
+    # 清理模型标识并校验协议属于聊天用途，返回规范化模型与协议。
     normalized_model_id = model_id.strip() if isinstance(model_id, str) else ""
     if not normalized_model_id:
         raise ValueError(t(ERR_CHANNEL_CHAT_TEST_NO_MODEL_ID))

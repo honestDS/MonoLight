@@ -1,3 +1,7 @@
+"""
+协调摘要再次压缩，以调用方提供的完整请求用量和输入预算判断压缩结果。
+"""
+
 from collections.abc import Awaitable, Callable
 
 from app.core.constants import CONTEXT_SUMMARY_MIN_REFINEMENT_REDUCTION_TOKENS, ERR_CONTEXT_SUMMARY_COMPRESSION_FAILED
@@ -14,6 +18,7 @@ async def refine_context_summary_to_fit(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> str:
+    """逐次精炼摘要并复核完整请求容量，同时校验每次压缩的有效缩减。"""
     refinement_index = 1
     while True:
         if measure_request_tokens(summary) <= input_budget_tokens:

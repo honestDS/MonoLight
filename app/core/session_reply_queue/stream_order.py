@@ -1,3 +1,7 @@
+"""
+合并持久化与实时回复事件的交付顺序，跟踪执行身份、已读位置和暂存预算，并给出历史恢复信号。
+"""
+
 import json
 
 from app.core.constants import NOTIFICATION_STREAM_QUEUE_BYTES
@@ -5,6 +9,7 @@ from app.core.constants import NOTIFICATION_STREAM_QUEUE_BYTES
 
 class StreamEventOrder:
     def __init__(self, after_sequence_no: int = 0) -> None:
+        """初始化事件读取位置、执行身份与顺序缓存。"""
         self.cursor = after_sequence_no
         self.pending: dict[int, dict[str, object]] = {}
         self.active_execution_id: str | None = None
@@ -15,12 +20,14 @@ class StreamEventOrder:
 
     @staticmethod
     def _sequence_no(event: dict[str, object]) -> int | None:
+        """提取有效的正整数事件顺序号。"""
         sequence_no = event.get("event_sequence_no")
         if not isinstance(sequence_no, int) or isinstance(sequence_no, bool) or sequence_no <= 0:
             return None
         return sequence_no
 
     def _discard_unpersisted_pending(self, execution_id: str) -> None:
+        """清理指定执行的实时暂存事件，保留已保存事件。"""
         retained: dict[int, dict[str, object]] = {}
         for sequence_no, event in self.pending.items():
             if event.get("execution_id") == execution_id and event.get("persisted") is not True:
@@ -29,6 +36,7 @@ class StreamEventOrder:
         self.pending = retained
 
     def _retain_persisted_pending(self) -> None:
+        """将暂存范围收敛到已持久化事件。"""
         retained: dict[int, dict[str, object]] = {}
         for sequence_no, event in self.pending.items():
             if event.get("persisted") is True:
@@ -36,6 +44,7 @@ class StreamEventOrder:
         self.pending = retained
 
     def _pending_json_bytes(self) -> int:
+        """计算当前顺序缓存的 JSON 编码字节数。"""
         encoded = json.dumps(
             self.pending,
             ensure_ascii=False,
@@ -45,6 +54,7 @@ class StreamEventOrder:
         return len(encoded)
 
     def _accept_unsequenced(self, event: dict[str, object]) -> bool:
+        """按事件标识判断即时事件是否首次交付。"""
         event_id = event.get("event_id")
         if not isinstance(event_id, str):
             return True
@@ -54,6 +64,7 @@ class StreamEventOrder:
         return True
 
     def _start_execution(self, execution_id: str, sequence_no: int | None) -> None:
+        """切换当前执行身份并调整对应事件读取范围。"""
         previous_execution_id = self.active_execution_id
         if previous_execution_id is not None:
             self.closed_execution_ids.add(previous_execution_id)
@@ -70,6 +81,7 @@ class StreamEventOrder:
         sequence_no: int | None,
         from_database: bool,
     ) -> bool:
+        """根据执行起点、来源和已结束身份确定事件接收范围。"""
         execution_id = event.get("execution_id")
         if not isinstance(execution_id, str):
             return True
@@ -87,6 +99,7 @@ class StreamEventOrder:
         return True
 
     def _discard_pending_through(self, sequence_no: int) -> None:
+        """保留指定位置之后的暂存事件。"""
         retained: dict[int, dict[str, object]] = {}
         for pending_sequence_no, event in self.pending.items():
             if pending_sequence_no > sequence_no:
@@ -99,6 +112,7 @@ class StreamEventOrder:
         *,
         from_database: bool = False,
     ) -> list[dict[str, object]]:
+        """合并事件来源与顺序，返回当前可交付事件并更新历史恢复标记。"""
         deliverable_event = event
         if from_database:
             deliverable_event = {**event, "persisted": True}

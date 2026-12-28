@@ -1,3 +1,8 @@
+"""
+负责系统日志按配置脱敏写入、筛选查询与实时读取游标。
+负责保留清理候选数据访问，清理调度、策略复核与事务提交由上层承接。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +26,7 @@ class CRUDSystemLog(CRUDBase[SystemLog, SystemLogCreate, SystemLogCreate]):
         update_dict: dict[str, Any] = None,
         commit: bool = True,
     ) -> SystemLog:
+        # 合并输入并按配置脱敏保存日志内容。
         data = dict(obj_in) if isinstance(obj_in, dict) else obj_in.model_dump()
         if update_dict:
             data.update(update_dict)
@@ -34,6 +40,7 @@ class CRUDSystemLog(CRUDBase[SystemLog, SystemLogCreate, SystemLogCreate]):
         return await super().create(db, obj_in=data, commit=commit)
 
     async def get_multi_filtered(self, db: AsyncSession, *, level: str | None = None, uid: str | None = None, session_id: str | None = None, skip: int = 0, limit: int = 100) -> list[SystemLog]:
+        # 按等级、用户与会话筛选并分页读取日志。
         stmt = select(SystemLog).order_by(desc(SystemLog.created_at), desc(SystemLog.id))
         if level:
             stmt = stmt.where(SystemLog.level == level)
@@ -47,18 +54,22 @@ class CRUDSystemLog(CRUDBase[SystemLog, SystemLogCreate, SystemLogCreate]):
         return result.scalars().all()
 
     async def get_latest_id(self, db: AsyncSession) -> int:
+        # 读取系统日志的最大编号。
         result = await db.execute(select(func.max(SystemLog.id)))
         return result.scalar() or 0
 
     async def get_recent_through_id(self, db: AsyncSession, *, through_id: int, limit: int = 100) -> list[SystemLog]:
+        # 按截止编号倒序限量读取近期日志。
         result = await db.execute(select(SystemLog).where(SystemLog.id <= through_id).order_by(SystemLog.id.desc()).limit(limit))
         return list(result.scalars().all())
 
     async def list_after_id(self, db: AsyncSession, *, after_id: int, limit: int = 100) -> list[SystemLog]:
+        # 按编号升序读取游标之后的日志。
         result = await db.execute(select(SystemLog).where(SystemLog.id > after_id).order_by(SystemLog.id.asc()).limit(limit))
         return list(result.scalars().all())
 
     async def count_filtered(self, db: AsyncSession, *, level: str | None = None, uid: str | None = None, session_id: str | None = None) -> int:
+        # 按等级、用户与会话统计筛选后的日志数量。
         stmt = select(func.count()).select_from(SystemLog)
         if level:
             stmt = stmt.where(SystemLog.level == level)
@@ -74,6 +85,7 @@ class CRUDSystemLog(CRUDBase[SystemLog, SystemLogCreate, SystemLogCreate]):
     def _build_over_limit_condition(
         boundary: tuple[datetime | None, int] | None,
     ) -> ColumnElement[bool] | None:
+        # 依据时间与编号边界构造超量日志筛选条件。
         if boundary is None:
             return None
 
@@ -102,6 +114,7 @@ class CRUDSystemLog(CRUDBase[SystemLog, SystemLogCreate, SystemLogCreate]):
         batch_size: int,
         written_before: datetime,
     ) -> list[int]:
+        # 按保留边界与实时读取预留时间分批读取清理编号。
         boundary_statement = select(SystemLog.created_at, SystemLog.id).order_by(desc(SystemLog.created_at), desc(SystemLog.id)).offset(max_entries).limit(1)
         boundary_result = await db.execute(boundary_statement)
         boundary = boundary_result.one_or_none()
@@ -119,6 +132,7 @@ class CRUDSystemLog(CRUDBase[SystemLog, SystemLogCreate, SystemLogCreate]):
         return list(candidate_result.scalars().all())
 
     async def delete_log_ids(self, db: AsyncSession, *, ids: list[int]) -> int:
+        # 按日志编号执行删除并返回受影响数量。
         if not ids:
             return 0
 

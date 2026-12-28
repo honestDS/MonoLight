@@ -1,3 +1,7 @@
+"""
+按 Profile 的总结渠道规则选择模型，并冻结生成参数、连接设置与可用输入预算。
+"""
+
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +36,7 @@ class ContextSummaryModelSnapshot:
     channel_usage_key: str | None = None
 
     def accepts_prompt_tokens(self, prompt_tokens: int) -> bool:
+        """判断总结输入用量是否符合当前模型预算。"""
         return prompt_tokens <= self.input_budget_tokens
 
 
@@ -44,6 +49,7 @@ async def select_context_summary_model(
     excluded_priorities: set[int] | None = None,
     call_context: str = "context_summary",
 ) -> ContextSummaryModelSnapshot | None:
+    """选择可用总结渠道并生成携带请求参数与输入预算的模型快照。"""
     selection = await select_channel(
         db,
         channel_config,

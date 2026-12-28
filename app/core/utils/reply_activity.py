@@ -1,3 +1,7 @@
+"""
+统一定义回复活动阶段，接入按回复绑定的通知回调，并结合工作状态与等待情况构建带顺序和版本的阶段快照。
+"""
+
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from enum import StrEnum
@@ -25,6 +29,8 @@ def create_reply_phase_notifier(
     """业务只声明阶段，原发送回调负责事件交付。"""
 
     async def _notify_phase(phase: ReplyPhase) -> None:
+        """将声明的回复阶段转换为事件并交给已绑定的回调。"""
+
         if callback is None:
             return
         await callback({"type": SESSION_REPLY_ACTIVITY_EVENT, "phase": phase.value})
@@ -36,6 +42,8 @@ def resolve_reply_event_phase(
     event_type: str | None,
     phase: str | None,
 ) -> str | None:
+    """从回复活动或上下文总结事件中提取当前阶段。"""
+
     if event_type == SESSION_REPLY_ACTIVITY_EVENT:
         return phase
     if event_type == "context_summary_start":
@@ -54,6 +62,8 @@ def resolve_reply_work_phase(
     has_child_waits: bool,
     all_children_waiting_confirmation: bool,
 ) -> str | None:
+    """结合工作状态、执行类型和后台及子代理等待情况确定展示阶段。"""
+
     if status == SessionReplyWorkStatus.READY_FOR_LLM:
         return ReplyPhase.THINKING.value
     if status == SessionReplyWorkStatus.RUNNING and event_phase:
@@ -79,6 +89,8 @@ def build_reply_activity(
     event_sequence_no: int,
     updated_at: datetime,
 ) -> dict[str, Any]:
+    """组装阶段、工作顺序、事件顺序与更新时间对应的活动快照。"""
+
     return {
         "phase": phase,
         "work_id": work_id,

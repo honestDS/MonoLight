@@ -1,3 +1,8 @@
+"""
+保存待确认工具结果、结果版本和确认消息，
+协调确认占用与事务提交。
+"""
+
 import json
 from typing import Any
 
@@ -31,6 +36,7 @@ async def persist_pending_confirmation_bundle(
     confirmation_payload: dict[str, Any],
     dedupe_key: str | None,
 ) -> tuple[list[InternalMessage], InternalMessage]:
+    # 在同一事务中保存工具结果版本和确认消息，并激活确认占用。
     try:
         record = await audit_crud.get_record(db, audit_record_id)
         if record is None or record.source_assistant_message_id is None:
@@ -113,6 +119,7 @@ async def persist_cancelled_pending_audit_results(
     profile_id: int,
     tool_results: list[InternalMessage] | tuple[InternalMessage, ...],
 ) -> list[InternalMessage]:
+    # 保存新用户输入触发的确认结束结果及版本，完成确认记录状态更新后提交。
     try:
         record = await audit_crud.get_record(db, audit_record_id)
         if record is None or record.status != AuditRecordStatus.PENDING or record.uid != uid or record.session_id != session_id or record.source_assistant_message_id is None:

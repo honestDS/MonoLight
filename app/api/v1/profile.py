@@ -115,6 +115,7 @@ PROFILE_TOOL_OPTIONS = [
 
 
 def get_profile_tool_options() -> list[dict[str, str]]:
+    # 构建当前语言的 Profile 可选工具列表。
     return [{"value": item["value"], "label": t(item["label_key"], default=item["value"])} for item in PROFILE_TOOL_OPTIONS]
 
 
@@ -125,6 +126,7 @@ async def build_profile_response(
     username: str | None = None,
     memory_store=_MEMORY_STORE_UNSET,
 ) -> ProfileResponse:
+    # 补充 Profile 的知识库绑定、记忆整理设置及当前嵌入运行信息。
     item = ProfileResponse.model_validate(profile)
     if username is not None:
         item.username = username
@@ -157,6 +159,7 @@ async def sync_profile_memory_organization(
     uid: str | None,
     memory_organization: LongTermMemoryOrganizationConfig | None,
 ) -> None:
+    # 在调用方事务中同步所属用户的长期记忆整理设置。
     if memory_organization is None or uid is None:
         return
     store = await memory_store_crud.get_by_uid(db, uid=uid)
@@ -173,6 +176,7 @@ async def sync_profile_memory_organization(
 
 
 async def get_memory_embedding_target_uid(db: AsyncSession, profile_id: int, current_user) -> str:
+    # 校验 Profile 可见范围并返回其所属用户标识。
     profile = await profile_crud.get(db, profile_id)
     if profile is None or (not getattr(current_user, "is_superuser", False) and profile.uid != current_user.uid):
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)
@@ -182,6 +186,7 @@ async def get_memory_embedding_target_uid(db: AsyncSession, profile_id: int, cur
 
 
 async def check_admin_privilege(current_user=Depends(get_current_user)):
+    # 校验当前账号是否具备管理员权限。
     if not getattr(current_user, "is_superuser", False):
         raise ForbiddenException(ERR_ONLY_ADMIN_ALLOWED)
     return current_user
@@ -193,6 +198,7 @@ async def create_profile(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 按账号权限校验并创建 Profile，同时保存知识库绑定与记忆整理设置并刷新聊天检索缓存。
     if getattr(current_user, "is_superuser", False):
         profile_in.uid = profile_in.uid or current_user.uid
     elif profile_in.uid and profile_in.uid != current_user.uid:
@@ -279,6 +285,7 @@ async def list_profiles(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 按账号可见范围分页查询 Profile，补充运行信息及界面配置选项。
     skip = (page - 1) * size
     is_admin = getattr(current_user, "is_superuser", False)
     if is_admin:
@@ -333,6 +340,7 @@ async def list_profile_model_options(
     size: int = Query(100, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
 ):
+    # 分页提供渠道与可选模型字段，供 Profile 配置选择使用。
     skip = (page - 1) * size
     channels = await channel_crud.get_multi(db, skip=skip, limit=size)
     total = await channel_crud.count(db)
@@ -364,6 +372,7 @@ async def set_default_profile(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验配置可用于分配后切换所属用户的默认 Profile。
     profile = await profile_crud.get(db, profile_id)
     if not profile:
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)
@@ -393,6 +402,7 @@ async def update_profile(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 复核权限与渠道引用后更新 Profile，联动知识库绑定、记忆整理设置和聊天检索缓存。
     db_profile = await profile_crud.get(db, profile_id)
     if not db_profile:
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)
@@ -515,6 +525,7 @@ async def get_profile_memory_settings(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 按当前账号权限读取指定用户的记忆设置与运行状态。
     if uid is not None and not getattr(current_user, "is_superuser", False) and uid != current_user.uid:
         raise ForbiddenException(ERR_SESSION_NO_PERMISSION)
     result = await get_memory_settings(db, uid=uid or current_user.uid)
@@ -527,6 +538,7 @@ async def profile_memory_embedding_preview(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验 Profile 归属后预览用户记忆嵌入模型选择的影响。
     try:
         target_uid = await get_memory_embedding_target_uid(db, request.profile_id, current_user)
         data = await preview_embedding_selection(
@@ -548,6 +560,7 @@ async def profile_memory_embedding_confirm(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验选择确认信息，提交用户记忆嵌入配置并返回更新后的 Profile。
     try:
         target_uid = await get_memory_embedding_target_uid(db, request.profile_id, current_user)
         profile, _store = await confirm_embedding_selection(
@@ -573,6 +586,7 @@ async def delete_profile(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 保护默认及最后一个 Profile，预览并复核删除影响后执行关联清理。
     db_profile = await profile_crud.get(db, profile_id)
     if not db_profile:
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)

@@ -1,3 +1,7 @@
+"""
+管理接口辅助函数负责组装记忆、作业和迁移结果，筛选公开字段，并校验参数与运行态。
+"""
+
 from __future__ import annotations
 
 from enum import StrEnum
@@ -50,6 +54,7 @@ _BLOCKING_CLEANUP_STATUSES = frozenset(
 
 
 def _json_value(value: Any) -> Any:
+    """递归转换枚举及容器，并整理公开身份字段。"""
     if isinstance(value, StrEnum):
         return value.value
     if isinstance(value, dict):
@@ -62,6 +67,7 @@ def _json_value(value: Any) -> Any:
 
 
 def _model_view(model: Any) -> dict[str, Any]:
+    """将持久化模型转换为带 owner_uid 的管理视图。"""
     if model is None:
         return {}
     view = _json_value(model.model_dump(exclude={"uid"}))
@@ -72,6 +78,7 @@ def _model_view(model: Any) -> dict[str, Any]:
 
 
 def _record_view(record: LongTermMemoryRecord | None) -> dict[str, Any] | None:
+    """构建可选的记忆记录管理视图。"""
     return _model_view(record) if record is not None else None
 
 
@@ -97,6 +104,7 @@ _ORGANIZATION_SENSITIVE_FIELDS = frozenset({"base_url", "api_key", "http_proxy",
 
 
 def _public_job_value(value: Any, *, redact_organization: bool) -> Any:
+    """按整理作业公开范围递归筛选模型配置字段。"""
     value = _json_value(value)
     if isinstance(value, dict):
         public: dict[str, Any] = {}
@@ -117,6 +125,7 @@ def _public_job_value(value: Any, *, redact_organization: bool) -> Any:
 
 
 def _summary_value(primary: Any, fallback: Any, *keys: str) -> Any:
+    """按来源与字段优先级提取作业摘要值。"""
     for source in (primary, fallback):
         if not isinstance(source, dict):
             continue
@@ -127,6 +136,7 @@ def _summary_value(primary: Any, fallback: Any, *keys: str) -> Any:
 
 
 def _summary_integer(value: Any, *, positive: bool = False) -> int | None:
+    """校验摘要计数或标识的整数范围。"""
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     if value < (1 if positive else 0):
@@ -135,6 +145,7 @@ def _summary_integer(value: Any, *, positive: bool = False) -> int | None:
 
 
 def _summary_child_job_ids(value: Any) -> list[int] | None:
+    """校验并收集摘要中的子作业标识。"""
     if not isinstance(value, list):
         return None
     child_job_ids: list[int] = []
@@ -147,6 +158,7 @@ def _summary_child_job_ids(value: Any) -> list[int] | None:
 
 
 def _job_view(job: LongTermMemoryMutationJob | None) -> dict[str, Any] | None:
+    """组装经过字段筛选的作业载荷、结果及整理统计摘要。"""
     if job is None:
         return None
 
@@ -238,10 +250,12 @@ def _job_view(job: LongTermMemoryMutationJob | None) -> dict[str, Any] | None:
 
 
 def _revision_view(revision: LongTermMemoryEmbeddingRevision | None) -> dict[str, Any] | None:
+    """构建可选的嵌入修订管理视图。"""
     return _model_view(revision) if revision is not None else None
 
 
 def _page(skip: int, limit: int) -> tuple[int, int]:
+    """校验并规范分页范围。"""
     normalized_skip = _require_non_negative(skip, field="skip", error_key=ERR_VALUE_MUST_BE_NON_NEGATIVE)
     normalized_limit = _require_positive(limit, field="limit")
     if normalized_limit > 100:
@@ -253,14 +267,17 @@ def _page(skip: int, limit: int) -> tuple[int, int]:
 
 
 def _optional_enum(value: Any, enum_type: type[StrEnum], *, field: str) -> Any:
+    """转换可选的枚举筛选项。"""
     return None if value is None else _normalize_enum(value, enum_type, field=field)
 
 
 def _new_dedupe_key(job: LongTermMemoryMutationJob, *, prefix: str = "memory-retry") -> str:
+    """为指定作业生成新的重试请求标识。"""
     return f"{prefix}:{job.id}:{uuid4().hex}"
 
 
 def _migration_status(store: LongTermMemoryStore | None) -> LongTermMemoryMigrationStatus | None:
+    """读取仓库迁移阶段枚举。"""
     if store is None or store.migration_status is None:
         return None
     try:
@@ -270,6 +287,7 @@ def _migration_status(store: LongTermMemoryStore | None) -> LongTermMemoryMigrat
 
 
 def _store_progress_view(store: LongTermMemoryStore | None) -> dict[str, Any]:
+    """汇总嵌入配置、迁移、清理、索引、容量及整理运行状态。"""
     if store is None:
         return {}
     return {
@@ -321,6 +339,7 @@ def _migration_view(
     revision: LongTermMemoryEmbeddingRevision | None,
     store: LongTermMemoryStore | None,
 ) -> dict[str, Any]:
+    """按当前迁移关联选择仓库进度或历史快照，汇总源目标嵌入和迁移详情。"""
     payload = job.payload if isinstance(job.payload, dict) else {}
     source = _json_value(payload.get("from")) if isinstance(payload.get("from"), dict) else None
     target = _json_value(payload.get("target")) if isinstance(payload.get("target"), dict) else None
@@ -330,6 +349,7 @@ def _migration_view(
     job_result = job.result if isinstance(job.result, dict) else {}
 
     def historical_value(*keys: str) -> Any:
+        """优先从修订结果再从作业结果读取历史进度。"""
         return _summary_value(revision_result, job_result, *keys)
 
     historical_status = _json_value(revision.status) if revision is not None else None
@@ -407,18 +427,22 @@ def _migration_view(
 
 
 def _submission_view(submission: MemoryJobSubmissionResult) -> dict[str, Any]:
+    """组装提交作业及创建标记。"""
     return {"job": _job_view(submission.job), "created": submission.created}
 
 
 def _mutation_view(result: Any) -> dict[str, Any]:
+    """组装变更状态、作业及记忆记录。"""
     return {"status": _json_value(result.status), "job": _job_view(result.job), "record": _record_view(result.record)}
 
 
 def _cancel_view(result: Any) -> dict[str, Any]:
+    """组装取消受理、变更及作业信息。"""
     return {"job": _job_view(result.job), "accepted": result.accepted, "changed": result.changed, "error": result.error}
 
 
 def _validated_migration_payload(job: LongTermMemoryMutationJob) -> dict[str, Any]:
+    """校验迁移载荷并转换为管理接口校验提示。"""
     try:
         return validate_migration_payload(job)
     except Exception as exc:
@@ -426,6 +450,7 @@ def _validated_migration_payload(job: LongTermMemoryMutationJob) -> dict[str, An
 
 
 def _active_store_matches(store: LongTermMemoryStore, source: dict[str, Any]) -> bool:
+    """核对当前嵌入与迁移源快照是否一致。"""
     return (
         store.active_embedding_channel_id == source["channel_id"]
         and store.active_embedding_model_id == source["model_id"]
@@ -437,6 +462,7 @@ def _active_store_matches(store: LongTermMemoryStore, source: dict[str, Any]) ->
 
 
 def _validate_management_active_store(store: LongTermMemoryStore) -> None:
+    """校验管理操作使用的生效嵌入字段完整性。"""
     if (
         isinstance(store.active_embedding_channel_id, bool)
         or not isinstance(store.active_embedding_channel_id, int)

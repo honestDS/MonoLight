@@ -1,3 +1,7 @@
+"""
+保存记忆变更作业并维护领取、执行占用续期和运行数据，按作业类型协调占位记录及来源记忆的占用收尾。
+"""
+
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
@@ -42,6 +46,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         commit: bool = True,
         **values: Any,
     ) -> tuple[LongTermMemoryMutationJob, bool]:
+        # 按重复识别标识创建或复用作业，新增时安排提交通知并返回新增标记。
         data = _input_data(obj_in)
         data.pop("uid", None)
         data.update(values)
@@ -64,6 +69,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         return job, True
 
     async def create_job(self, db: AsyncSession, **kwargs: Any) -> tuple[LongTermMemoryMutationJob, bool]:
+        # 通过统一创建入口保存记忆作业。
         return await self.create(db, **kwargs)
 
     async def _clear_pending_mutation_job_reference(
@@ -77,6 +83,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         payload: dict[str, Any] | None,
         updated_at: datetime,
     ) -> None:
+        # 作业收尾时按操作类型回收占位或释放关联记忆占用。
         if operation == LongTermMemoryMutationOperation.CREATE:
             if memory_id is None:
                 return
@@ -182,6 +189,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         enabled_operations: Iterable[LongTermMemoryMutationOperation | str] | None = None,
         commit: bool = True,
     ) -> LongTermMemoryMutationJob | None:
+        # 领取到达可用时间的作业，登记执行占用与尝试数并保留首次开始时间。
         owner = _resolve_owner(owner, worker_id)
         lease_seconds = _validate_duration(lease_seconds, field="lease_seconds", minimum=1)
         await ensure_sqlite_outer_transaction(db, immediate=True)
@@ -240,6 +248,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         lease_seconds: int = 300,
         commit: bool = True,
     ) -> bool:
+        # 为当前领取者续期有效执行占用。
         owner = _resolve_owner(owner, worker_id)
         lease_seconds = _validate_duration(lease_seconds, field="lease_seconds", minimum=1)
         await ensure_sqlite_outer_transaction(db, immediate=True)
@@ -276,6 +285,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 核对用户作业参数及有效领取者后保存运行载荷。
         if not isinstance(uid, str) or not uid:
             raise ValueError(t(ERR_MEMORY_JOB_FIELD_REQUIRED, field="uid"))
         if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1:
@@ -314,6 +324,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 在当前有效执行占用下保存作业阶段结果。
         if not isinstance(uid, str) or not uid:
             raise ValueError(t(ERR_MEMORY_JOB_FIELD_REQUIRED, field="uid"))
         if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1:
@@ -352,6 +363,7 @@ class CRUDLongTermMemoryMutationJobClaim:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 核对当前流程阶段，为创建类作业登记首次目标记忆编号。
         unclaimed_replacement = owner is None and worker_id is None
         if not unclaimed_replacement:
             owner = _resolve_owner(owner, worker_id)

@@ -1,3 +1,7 @@
+"""
+执行托管知识向量发布与删除清理，协调知识整理计划及其变更子作业，并装配默认知识作业处理器。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -119,6 +123,7 @@ async def _requeue_collection_cleanup_if_container_deleted(
     context: KnowledgeJobExecutionContext,
     snapshot: _ManagedPublicationSnapshot,
 ) -> None:
+    """在知识库已删除时重新登记发布集合的回收任务。"""
     async with context.session_factory() as db:
         knowledge_base = await knowledge_base_crud.get(db, snapshot.knowledge_base_id)
         if knowledge_base is not None:
@@ -130,12 +135,14 @@ async def _requeue_collection_cleanup_if_container_deleted(
 
 
 def _positive_int(value) -> int | None:
+    """提取有效作业编号、知识编号或版本。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
     return value
 
 
 async def _load_container(db, *, uid: str, knowledge_base_id: int):
+    """按用户归属读取并校验托管知识库。"""
     knowledge_base = await knowledge_base_crud.get(db, knowledge_base_id)
     if knowledge_base is None or knowledge_base.uid != uid or knowledge_base.knowledge_base_type != KnowledgeBaseType.LLM_MANAGED:
         raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
@@ -145,6 +152,7 @@ async def _load_container(db, *, uid: str, knowledge_base_id: int):
 async def _prepare_publication(
     context: KnowledgeJobExecutionContext,
 ) -> tuple[_ManagedPublicationSnapshot, EmbeddingRuntimeConfig]:
+    """复核待发布条目和作业关联，冻结当前嵌入配置与发布快照。"""
     job = await context.checkpoint()
     job_id = _positive_int(job.id)
     knowledge_id = _positive_int(job.knowledge_id)
@@ -194,6 +202,7 @@ async def _prepare_publication(
 
 
 def _build_vector_items(snapshot: _ManagedPublicationSnapshot) -> tuple[list[str], list[str], list[dict]]:
+    """按知识正文生成分块、稳定向量编号及版本元数据。"""
     chunks = TextSplitter(
         chunk_size=MANAGED_KNOWLEDGE_VECTOR_CHUNK_SIZE,
         chunk_overlap=MANAGED_KNOWLEDGE_VECTOR_CHUNK_OVERLAP,
@@ -216,6 +225,7 @@ def _build_vector_items(snapshot: _ManagedPublicationSnapshot) -> tuple[list[str
 
 
 async def handle_managed_publication(context: KnowledgeJobExecutionContext) -> KnowledgeJobExecutionResult:
+    """生成并写入分块向量，复核嵌入快照后发布条目版本、登记向量清理并提交作业完成。"""
     snapshot, embedding_config = await _prepare_publication(context)
     vector_item_ids, chunks, metadatas = _build_vector_items(snapshot)
 
@@ -378,6 +388,7 @@ async def handle_managed_publication(context: KnowledgeJobExecutionContext) -> K
 
 
 async def _prepare_delete(context: KnowledgeJobExecutionContext) -> _ManagedDeleteSnapshot:
+    """复核删除条目与作业关联，冻结向量清理范围或确认整理恢复结果。"""
     job = await context.checkpoint()
     job_id = _positive_int(job.id)
     knowledge_id = _positive_int(job.knowledge_id)
@@ -421,6 +432,7 @@ async def _prepare_delete(context: KnowledgeJobExecutionContext) -> _ManagedDele
 
 
 async def handle_managed_delete_cleanup(context: KnowledgeJobExecutionContext) -> KnowledgeJobExecutionResult:
+    """按冻结范围清理向量与已标记删除条目，协调整理状态并提交作业结果。"""
     snapshot = await _prepare_delete(context)
     if snapshot.rolled_back:
         await context.checkpoint()
@@ -519,6 +531,7 @@ async def handle_managed_delete_cleanup(context: KnowledgeJobExecutionContext) -
 
 
 def _organization_job_error(exc: BaseException) -> KnowledgeJobDeterministicError:
+    """将知识整理执行反馈转换为作业执行反馈。"""
     if isinstance(exc, KnowledgeOrganizationExecutionError):
         message = exc.render_message()
         result = exc.data if isinstance(exc.data, dict) else None
@@ -529,6 +542,7 @@ def _organization_job_error(exc: BaseException) -> KnowledgeJobDeterministicErro
 
 
 async def handle_knowledge_organization(context: KnowledgeJobExecutionContext) -> KnowledgeJobExecutionResult:
+    """执行整理模型流程并发布最终计划，返回动作统计及子作业等待要求。"""
     job = await context.checkpoint()
     if job.id is None or job.operation not in {
         KnowledgeJobOperation.AUTO_ORGANIZE,
@@ -594,6 +608,7 @@ async def handle_knowledge_organization(context: KnowledgeJobExecutionContext) -
 
 
 def _organization_reference(job: KnowledgeJob) -> dict[str, int]:
+    """构造整理父作业与当前变更作业的来源引用。"""
     if job.id is None or job.parent_job_id is None:
         raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
     return {
@@ -603,6 +618,7 @@ def _organization_reference(job: KnowledgeJob) -> dict[str, int]:
 
 
 def _validate_organization_mutation_job(job: KnowledgeJob) -> tuple[dict, int]:
+    """校验整理变更作业类型、父关联和计划载荷。"""
     if job.id is None or job.operation != KnowledgeJobOperation.ORGANIZE_MUTATION or job.parent_job_id is None:
         raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
     payload = job.payload
@@ -630,6 +646,7 @@ def _validate_organization_mutation_job(job: KnowledgeJob) -> tuple[dict, int]:
 
 
 async def handle_organization_mutation(context: KnowledgeJobExecutionContext) -> KnowledgeJobExecutionResult:
+    """复核父作业租约和持久化计划，在事务内提交更新或合并涉及的发布与删除子作业。"""
     job = await context.checkpoint()
     payload, organization_job_id = _validate_organization_mutation_job(job)
     async with context.session_factory() as db:
@@ -713,6 +730,7 @@ async def handle_organization_mutation(context: KnowledgeJobExecutionContext) ->
         child_job_ids: list[int] = []
 
         async def submit_update(source_id: int, expected_version: int, target) -> None:
+            """提交带整理持有信息的知识更新并收集发布作业编号。"""
             submission = await knowledge_job_manager.submit_update(
                 db,
                 uid=job.uid,
@@ -736,6 +754,7 @@ async def handle_organization_mutation(context: KnowledgeJobExecutionContext) ->
                 child_job_ids.append(submission.job.id)
 
         async def submit_delete(source_id: int, expected_version: int) -> KnowledgeJobSubmissionResult:
+            """提交带整理持有信息的知识删除并收集清理作业编号。"""
             submission = await knowledge_job_manager.submit_delete(
                 db,
                 uid=job.uid,
@@ -798,6 +817,7 @@ def create_default_knowledge_job_executor(
     *,
     session_factory: SessionFactory = AsyncSessionLocal,
 ) -> KnowledgeJobExecutor:
+    """注册知识发布、清理、迁移、维护与整理处理器并构造执行器。"""
     return KnowledgeJobExecutor(
         {
             KnowledgeJobOperation.MANAGED_CREATE: handle_managed_publication,

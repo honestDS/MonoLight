@@ -1,3 +1,7 @@
+"""
+按正文内容和分词版本复用检索语料，统一生成聊天与集合缓存所需的更新数据。
+"""
+
 import hashlib
 from collections.abc import Mapping
 from typing import Any
@@ -12,6 +16,7 @@ def build_token_payloads(
     chunks: list[RetrievalChunk],
     cached: Mapping[str, ChatHistorySearchToken | CollectionSearchToken],
 ) -> tuple[list[list[str]], list[dict[str, Any]]]:
+    """逐片段复用有效分词或重新分词，返回有序语料及待保存缓存项。"""
     corpus: list[list[str]] = []
     entries: list[dict[str, Any]] = []
 

@@ -13,6 +13,7 @@ class NotificationBatch:
     notifications: tuple[Notification, ...]
 
     def resource_ids(self, topic: str, resource_type: str) -> set[int] | None:
+        """从同主题同类型通知提取正整数资源标识，或返回全量核对标记。"""
         if self.full_scan:
             return None
         resource_ids: set[int] = set()
@@ -32,6 +33,7 @@ class NotificationBatch:
 
 class NotificationInbox:
     def __init__(self) -> None:
+        """初始化有界通知收件箱并触发首次全量核对。"""
         self._event = asyncio.Event()
         self._notifications: dict[
             tuple[str, str | None, str | None, int | None, str | None, str | None, str | None],
@@ -41,6 +43,7 @@ class NotificationInbox:
         self._event.set()
 
     def wake(self, notification: Notification | None = None) -> None:
+        """按主题范围和资源合并通知，或标记全量核对后唤醒消费者。"""
         if notification is None:
             self._full_scan = True
             self._notifications.clear()
@@ -77,6 +80,7 @@ class NotificationInbox:
         self._event.set()
 
     def take(self) -> NotificationBatch:
+        """取出当前通知批次并重置收集与唤醒状态。"""
         batch = NotificationBatch(
             full_scan=self._full_scan,
             notifications=tuple(self._notifications.values()),
@@ -87,6 +91,7 @@ class NotificationInbox:
         return batch
 
     async def wait(self, timeout: float) -> bool:
+        """在指定时间内等待唤醒并返回触发结果。"""
         try:
             await asyncio.wait_for(self._event.wait(), max(0, timeout))
         except TimeoutError:

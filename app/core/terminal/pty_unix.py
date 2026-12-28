@@ -32,6 +32,7 @@ class LinuxPtyDriver(PtyDriver):
     """Drive one subprocess attached to a Linux pseudo-terminal."""
 
     def __init__(self, config: PtyProcessConfig) -> None:
+        """初始化 Linux PTY 的进程、文件描述符、输出任务及并发控制状态。"""
         super().__init__(config)
         self._master_fd: int | None = None
         self._process: subprocess.Popen[bytes] | None = None
@@ -216,6 +217,7 @@ class LinuxPtyDriver(PtyDriver):
         return self._exit_code
 
     async def _drain_output(self) -> None:
+        """接入终端可读事件并持续收集输出，输出结束后等待根进程完成。"""
         master_fd = self._master_fd
         if master_fd is None:
             self._drain_done.set()
@@ -226,6 +228,7 @@ class LinuxPtyDriver(PtyDriver):
         reader_added = False
 
         def on_readable() -> None:
+            """将当前可读字节追加到输出缓存并记录流结束或读取情况。"""
             if readable.done():
                 return
             try:
@@ -258,6 +261,7 @@ class LinuxPtyDriver(PtyDriver):
             self._drain_done.set()
 
     async def _finish_after_eof(self) -> None:
+        """在输出流结束后等待根进程退出并保存退出码。"""
         process = self._process
         if process is None:
             return
@@ -270,6 +274,7 @@ class LinuxPtyDriver(PtyDriver):
             await asyncio.sleep(0.01)
 
     async def _close_impl(self, force: bool) -> None:
+        """按关闭策略结束进程组，等待进程与输出任务并释放主端描述符。"""
         if not self._eof:
             if force:
                 self._signal_process_group(self._pgid, signal_module.SIGKILL)
@@ -285,6 +290,7 @@ class LinuxPtyDriver(PtyDriver):
         self._close_master_fd()
 
     async def _run_forced_cleanup(self) -> None:
+        """等待独立的强制清理任务执行完成。"""
         cleanup_task = asyncio.create_task(self._force_cleanup())
         while True:
             try:
@@ -294,6 +300,7 @@ class LinuxPtyDriver(PtyDriver):
             return
 
     async def _force_cleanup(self) -> None:
+        """强制结束进程组并等待进程与输出任务，随后释放主端描述符。"""
         if not self._eof:
             self._signal_process_group(self._pgid, signal_module.SIGKILL)
         await self._wait_for_process_exit()
@@ -303,6 +310,7 @@ class LinuxPtyDriver(PtyDriver):
             self._close_master_fd()
 
     async def _wait_for_drain(self, timeout: float) -> bool:
+        """在给定时限内等待输出收集结束并返回完成情况。"""
         try:
             await asyncio.wait_for(
                 asyncio.shield(self._drain_done.wait()),
@@ -313,11 +321,13 @@ class LinuxPtyDriver(PtyDriver):
         return True
 
     async def _wait_for_drain_completion(self) -> None:
+        """等待已启动的输出收集任务结束。"""
         drain_task = self._drain_task
         if drain_task is not None:
             await drain_task
 
     async def _wait_for_process_exit(self) -> None:
+        """等待根进程退出并保存退出码。"""
         process = self._process
         if process is None:
             return
@@ -330,10 +340,12 @@ class LinuxPtyDriver(PtyDriver):
             await asyncio.sleep(0.01)
 
     async def _wait_for_writable(self, master_fd: int) -> None:
+        """接入主端可写事件并等待写入继续时机。"""
         loop = asyncio.get_running_loop()
         writable = loop.create_future()
 
         def on_writable() -> None:
+            """完成可写等待并唤醒写入流程。"""
             if not writable.done():
                 writable.set_result(None)
 
@@ -344,11 +356,13 @@ class LinuxPtyDriver(PtyDriver):
             loop.remove_writer(master_fd)
 
     def _require_started(self) -> None:
+        """核验终端驱动已持有启动的进程。"""
         if not self._started or self._process is None:
             raise RuntimeError(t(ERR_TERMINAL_PTY_NOT_STARTED))
 
     @staticmethod
     def _set_winsize(fd: int, columns: int, rows: int) -> None:
+        """向 PTY 描述符应用指定行列尺寸。"""
         fcntl.ioctl(
             fd,
             termios.TIOCSWINSZ,
@@ -357,6 +371,7 @@ class LinuxPtyDriver(PtyDriver):
 
     @staticmethod
     def _signal_process_group(pgid: int | None, signal_number: int) -> None:
+        """向指定终端进程组发送关闭信号。"""
         if pgid is None:
             return
         try:
@@ -365,6 +380,7 @@ class LinuxPtyDriver(PtyDriver):
             return
 
     def _close_master_fd(self) -> None:
+        """释放并清除 PTY 主端文件描述符。"""
         master_fd = self._master_fd
         self._master_fd = None
         if master_fd is None:

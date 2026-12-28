@@ -1,3 +1,10 @@
+"""
+数据库启动引导模块。
+
+负责数据库建表、系统初始设置与默认配置，以及一次性迁移的调度，
+并调用各领域 CRUD 和技能市场初始化入口；本模块不承载正常请求业务。
+"""
+
 import ast
 import importlib.util
 import logging
@@ -41,6 +48,7 @@ MIGRATION_FILE_SUFFIX = ".py"
 
 
 def build_default_profile_configs() -> dict:
+    # 以 ProfileConfig 生成完整默认配置字典。
     default_config_obj = ProfileConfig(
         channel={},
         security={},
@@ -51,6 +59,7 @@ def build_default_profile_configs() -> dict:
 
 
 async def ensure_default_profile_for_user(session: AsyncSession, uid: str | None) -> None:
+    # 为存在且没有任何 Profile 的用户确保默认提示词和默认 Profile。
     if not uid:
         return
 
@@ -77,6 +86,7 @@ async def ensure_default_profile_for_user(session: AsyncSession, uid: str | None
 
 
 async def _initialize_setup_state_and_get_admin_uid(session: AsyncSession) -> str | None:
+    # 初始化首次设置状态并返回经确认且仍有管理员权限的用户标识。
     superuser = await user_crud.get_superuser(session)
     admin_uid = superuser.uid if superuser else None
     status, confirmed_admin_uid = await system_setting_crud.initialize_setup_state(session, admin_uid=admin_uid)
@@ -90,6 +100,7 @@ async def _initialize_setup_state_and_get_admin_uid(session: AsyncSession) -> st
 
 
 async def ensure_migration_record_table(session: AsyncSession, *, commit: bool = True) -> None:
+    # 按 SQLite/MySQL 方言创建迁移记录表并按需提交。
     dialect_name = session.get_bind().dialect.name
     if dialect_name == "mysql":
         id_definition = "INTEGER PRIMARY KEY AUTO_INCREMENT"
@@ -114,6 +125,7 @@ async def ensure_migration_record_table(session: AsyncSession, *, commit: bool =
 
 
 async def has_migration_executed(session: AsyncSession, migration_id: str) -> bool:
+    # 查询指定迁移是否有执行记录。
     result = await session.execute(
         text(f"SELECT 1 FROM {MIGRATION_RECORD_TABLE} WHERE migration_id = :migration_id LIMIT 1"),
         {"migration_id": migration_id},
@@ -122,11 +134,13 @@ async def has_migration_executed(session: AsyncSession, migration_id: str) -> bo
 
 
 async def get_executed_migration_ids(session: AsyncSession) -> set[str]:
+    # 读取全部已登记迁移标识。
     result = await session.execute(text(f"SELECT migration_id FROM {MIGRATION_RECORD_TABLE}"))
     return set(result.scalars().all())
 
 
 async def mark_migration_executed(session: AsyncSession, migration_id: str, script_name: str) -> None:
+    # 写入迁移完成记录，提交由调用方控制。
     await session.execute(
         text(
             f"""
@@ -139,6 +153,7 @@ async def mark_migration_executed(session: AsyncSession, migration_id: str, scri
 
 
 def load_migration_module(script_path: Path) -> ModuleType:
+    # 动态加载并执行指定迁移模块顶层代码。
     module_name = f"monoligh_migration_{script_path.stem}"
     spec = importlib.util.spec_from_file_location(module_name, script_path)
     if spec is None or spec.loader is None:
@@ -149,6 +164,7 @@ def load_migration_module(script_path: Path) -> ModuleType:
 
 
 def read_migration_metadata(script_path: Path) -> tuple[Path, str]:
+    # 通过语法树静态校验迁移标识和 migrate 入口，返回路径及标识而不导入执行脚本。
     try:
         source = script_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(script_path))
@@ -182,18 +198,21 @@ def read_migration_metadata(script_path: Path) -> tuple[Path, str]:
 
 
 def iter_migration_scripts() -> list[Path]:
+    # 按文件名字典序列出迁移脚本。
     if not MIGRATION_SCRIPTS_DIR.exists():
         return []
     return sorted(path for path in MIGRATION_SCRIPTS_DIR.iterdir() if path.is_file() and path.name.startswith(MIGRATION_FILE_PREFIX) and path.name.endswith(MIGRATION_FILE_SUFFIX))
 
 
 async def _is_fresh_deployment(session: AsyncSession) -> bool:
+    # 依据初始化状态与管理员记录判断全新部署。
     setup_status = await system_setting_crud.get_setup_status(session)
     superuser = await user_crud.get_superuser(session)
     return setup_status is None and superuser is None
 
 
 async def _mark_all_migrations_executed(session: AsyncSession, migration_metadata: list[tuple[Path, str]]) -> None:
+    # 为全新部署批量登记迁移并提交记录。
     dialect_name = session.get_bind().dialect.name
     if dialect_name == "mysql":
         insert_prefix = "INSERT IGNORE"
@@ -216,6 +235,7 @@ async def _mark_all_migrations_executed(session: AsyncSession, migration_metadat
 
 
 async def run_once_migration_scripts(session: AsyncSession) -> None:
+    # 全新部署登记历史迁移，其余部署按顺序运行未执行迁移并逐项提交。
     migration_metadata = [read_migration_metadata(script_path) for script_path in iter_migration_scripts()]
     if await _is_fresh_deployment(session):
         await ensure_migration_record_table(session, commit=False)
@@ -244,6 +264,7 @@ async def run_once_migration_scripts(session: AsyncSession) -> None:
 
 
 async def create_database_tables() -> None:
+    # 先检查 SQLite 并建表，SQLite 时记录运行库信息。
     await prepare_sqlite_database(engine)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
@@ -252,12 +273,14 @@ async def create_database_tables() -> None:
 
 
 async def init_database_schema(session: AsyncSession) -> None:
+    # 协调建表、迁移和技能市场初始化。
     await create_database_tables()
     await run_once_migration_scripts(session)
     await initialize_skill_marketplace(session)
 
 
 async def init_system_data(session: AsyncSession):
+    # 协调数据库初始化、系统默认设置与确认管理员的默认 Profile 并提交。
     # 1. 基础表初始化与迁移
     await init_database_schema(session)
     confirmed_admin_uid = await _initialize_setup_state_and_get_admin_uid(session)

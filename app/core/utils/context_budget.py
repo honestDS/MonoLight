@@ -1,3 +1,7 @@
+"""
+估算模型请求的消息与工具 Token 占用，计算输入容量、输出预留和总结触发位置，并为调用流程提供预算判定。
+"""
+
 import json
 from dataclasses import dataclass
 
@@ -36,10 +40,12 @@ class ContextRequestUsage:
 
     @property
     def exceeds_hard_window(self) -> bool:
+        """判断请求输入是否超过预留输出和余量后的上下文容量。"""
         return self.required_input_tokens > self.budget.context_window_tokens - self.budget.output_tokens - self.budget.safety_margin_tokens
 
     @property
     def reaches_summary_threshold(self) -> bool:
+        """判断当前输入量是否达到配置的总结触发位置。"""
         return self.required_input_tokens >= self.summary_trigger_tokens
 
 
@@ -49,6 +55,7 @@ def calculate_context_input_capacity_tokens(
     max_tokens: int,
     safety_margin_tokens: int = CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
 ) -> int:
+    """从上下文容量中扣除输出预留与余量，计算输入可用 Token 数。"""
     context_window_tokens = max(1, context_window_k * CONTEXT_WINDOW_TOKENS_PER_K)
     return context_window_tokens - max(max_tokens, 0) - max(safety_margin_tokens, 0)
 
@@ -86,6 +93,7 @@ def ensure_configured_request_capacity_available(
     max_tokens: int,
     safety_margin_tokens: int = CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS,
 ) -> None:
+    """核验配置在预留输出与余量后仍具有输入容量。"""
     if (
         calculate_context_input_capacity_tokens(
             context_window_k=context_window_k,
@@ -103,6 +111,7 @@ def count_message_tokens(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> tuple[int, int]:
+    """按模型估算消息用量，并分别汇总系统消息与其余消息的 Token 数。"""
     system_tokens = 0
     non_system_tokens = 0
     for message in messages:
@@ -130,6 +139,7 @@ def measure_context_request_usage(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> ContextRequestUsage:
+    """汇总消息、工具与额外输入的估算用量，并计算容量及总结触发判定所需信息。"""
     system_tokens, non_system_tokens = count_message_tokens(
         messages,
         model_id=model_id,
@@ -171,6 +181,7 @@ def build_context_request_budget(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> ContextRequestBudget:
+    """预留输出、工具、余量与系统消息占用，构建请求输入预算。"""
     context_window_tokens = max(1, context_window_k * CONTEXT_WINDOW_TOKENS_PER_K)
     output_tokens = max(max_tokens, 0)
     tools_tokens = (

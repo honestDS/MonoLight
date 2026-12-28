@@ -1,3 +1,7 @@
+"""
+构建 Profile 删除影响预览与确认标识，协调关联会话、平台绑定、独立工作及托管知识集合清理，并更新聊天检索缓存。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -30,6 +34,7 @@ logger = get_logger(__name__)
 
 
 def _preview_items(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """生成影响项总数、限量预览及其余数量。"""
     return {
         "count": len(items),
         "items": items[:_PREVIEW_ITEM_LIMIT],
@@ -38,6 +43,7 @@ def _preview_items(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _build_confirmation_token(payload: dict[str, Any]) -> str:
+    """为排序后的删除影响数据生成确认标识。"""
     serialized = json.dumps(
         payload,
         ensure_ascii=False,
@@ -53,6 +59,7 @@ async def build_profile_deletion_impact(
     *,
     profile: Profile,
 ) -> dict[str, Any]:
+    """汇总配置关联的会话消息、定时任务、平台与知识库影响并生成确认数据。"""
     if profile.id is None or profile.uid is None:
         raise ValueError(t(ERR_PROFILE_DELETE_PERSISTED_OWNER_REQUIRED))
 
@@ -147,6 +154,7 @@ async def execute_profile_deletion(
     profile: Profile,
     impact: dict[str, Any],
 ) -> None:
+    """按已复核影响清理配置关联数据、登记托管集合清理并刷新检索缓存，由调用方提交事务。"""
     if profile.id is None or profile.uid is None:
         raise ValueError(t(ERR_PROFILE_DELETE_PERSISTED_OWNER_REQUIRED))
 

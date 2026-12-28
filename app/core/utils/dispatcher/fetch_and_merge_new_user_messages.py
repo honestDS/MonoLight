@@ -1,3 +1,7 @@
+"""
+读取会话中待处理的用户消息，合并正文和附件，提交处理标记并保留全部来源消息编号。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ERR_CONTEXT_SUMMARY_MESSAGE_ID_REQUIRED

@@ -15,10 +15,12 @@ __all__ = ["resolve_action_actor"]
 
 
 def _is_positive_int(value: Any) -> bool:
+    # 判断编号是否为正整数，并排除布尔值。
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _parse_source_id(value: Any) -> int | None:
+    # 将来源编号解析为正整数，无法解析时返回空值。
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -33,6 +35,7 @@ def _parse_source_id(value: Any) -> int | None:
 
 
 def _work_actor_uid(work: SessionReplyWorkItem) -> str | None:
+    # 读取回复工作快照中记录的操作账号。
     state = work.execution_state if isinstance(work.execution_state, dict) else {}
     value = state.get("actor_uid")
     if not isinstance(value, str) or not value.strip():
@@ -41,6 +44,7 @@ def _work_actor_uid(work: SessionReplyWorkItem) -> str | None:
 
 
 def _agent_parent_work_id(work: SessionReplyWorkItem) -> int | None:
+    # 读取独立代理工作快照中的有效父工作编号。
     if work.work_type != SessionReplyWorkType.AGENT_WORK:
         return None
     state = work.execution_state if isinstance(work.execution_state, dict) else {}
@@ -57,6 +61,7 @@ async def _audit_parent_work_id(
     db: AsyncSession,
     work: SessionReplyWorkItem,
 ) -> tuple[int | None, bool]:
+    # 从确认执行关联的审计记录获取父工作编号，并核对账号与会话归属。
     if work.work_type != SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION:
         return None, True
     if work.source_type != SessionReplySourceType.AUDIT_RECORD:
@@ -74,6 +79,7 @@ async def _audit_parent_work_id(
 
 
 def _same_work_scope(work: SessionReplyWorkItem, reference: SessionReplyWorkItem) -> bool:
+    # 核对两项工作是否属于同一用户、会话和 Profile。
     return work.uid == reference.uid and work.session_id == reference.session_id and work.profile_id == reference.profile_id
 
 
@@ -83,6 +89,7 @@ async def resolve_action_actor(
     uid: str,
     actor_uid: str | None = None,
 ) -> User | None:
+    # 优先采用显式操作账号，否则沿同一范围的父工作查找账号，来源链结束时查询所属用户。
     if actor_uid is not None:
         return await user_crud.get_by_uid(db, actor_uid)
 

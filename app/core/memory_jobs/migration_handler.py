@@ -1,3 +1,8 @@
+"""
+执行记忆嵌入模型迁移的快照构建、增量追平、目标验证与集合切换，
+切换时同步 Profile 记忆选择和托管知识迁移，并清理旧集合。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -81,6 +86,7 @@ async def _migration_revision_matches(
     payload: dict[str, Any],
     job_id: int,
 ) -> Any:
+    """复核持久化迁移修订的作业归属及源目标配置。"""
     target = payload["target"]
     async with context.session_factory() as db:
         revision = await memory_embedding_revision_crud.get_by_revision(
@@ -113,6 +119,7 @@ async def _prepare_migration(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> None:
+    """校验源目标运行态，冻结记录边界并初始化目标集合和构建阶段。"""
     job_id = require_job_id(context.job)
     source = payload["from"]
     target = payload["target"]
@@ -211,6 +218,7 @@ async def _build_migration(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> None:
+    """按冻结边界分批写入目标嵌入集合并保存进度。"""
     job_id = require_job_id(context.job)
     target = payload["target"]
     while True:
@@ -271,6 +279,7 @@ async def _apply_migration_delta(
     delta: Any,
     config: dict[str, Any],
 ) -> None:
+    """根据变更类型更新目标记录向量或清理对应条目。"""
     if not positive_int(delta.memory_id):
         raise deterministic(ERR_MEMORY_JOB_TARGET_STATE_CONFLICT)
     try:
@@ -313,6 +322,7 @@ async def _apply_migration_delta(
 
 
 def _validate_delta_batch(deltas: list[Any], applied: int, high: int) -> None:
+    """校验待追平批次数量、连续序号与处理状态。"""
     expected_count = min(BATCH_SIZE, high - applied)
     if len(deltas) != expected_count:
         raise retryable(ERR_MEMORY_JOB_TARGET_STATE_CONFLICT)
@@ -330,6 +340,7 @@ async def _catch_up_migration(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> None:
+    """顺序应用增量并推进已处理位置，确认追平后进入验证阶段。"""
     job_id = require_job_id(context.job)
     stable_observations = 0
     observed_high: int | None = None
@@ -412,6 +423,7 @@ async def _migration_validation(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> ValidationSnapshot:
+    """对照当前记忆核对目标集合及样例召回，返回验证快照。"""
     target = payload["target"]
     store = await read_store(context)
     if store is None:
@@ -433,6 +445,7 @@ async def _switch_migration(
     payload: dict[str, Any],
     validation: ValidationSnapshot,
 ) -> MemoryJobExecutionResult:
+    """复核增量和记录快照，在同一事务中切换生效嵌入、保存修订并同步 Profile 及托管知识迁移。"""
     source = payload["from"]
     target = payload["target"]
     job_id = require_job_id(context.job)
@@ -572,6 +585,7 @@ async def _switch_migration(
 
 
 async def handle_embedding_migration(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """按保存的迁移阶段接续构建、追平、验证和切换，并协调取消清理与重试提示。"""
     try:
         payload = validate_migration_payload(await context.checkpoint())
         store = await read_store(context)

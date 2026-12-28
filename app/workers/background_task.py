@@ -1,3 +1,9 @@
+"""
+承载通用后台任务角色及其独立调试启动入口。
+
+在角色租约内恢复历史任务，运行任务管理器及公共清理协程；默认由 general 合并进程复用。
+"""
+
 import asyncio
 import os
 
@@ -35,6 +41,7 @@ async def run_owned_background_task_worker(
     inbox: NotificationInbox,
     startup_ready: asyncio.Event | None = None,
 ) -> None:
+    # 在已持有租约期间完成任务恢复，运行任务管理与清理协程并在退出时收尾。
     await run_startup_cleanup(
         owned_stop_event,
         worker_name="background_task",
@@ -66,6 +73,7 @@ async def run_owned_background_task_worker(
 
 
 async def run_background_task_worker() -> None:
+    # 为独立后台任务进程建立通知订阅并通过租约选举运行角色。
     stop_event = asyncio.Event()
     install_shutdown_signal_handlers(stop_event)
 
@@ -86,6 +94,7 @@ async def run_background_task_worker() -> None:
     async with notifications:
 
         async def _run_owned(owned_stop_event: asyncio.Event) -> None:
+            # 将独立进程的通知收件箱传给已获租约的后台任务角色。
             await run_owned_background_task_worker(
                 owned_stop_event,
                 inbox=inbox,
@@ -99,6 +108,7 @@ async def run_background_task_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行独立后台任务进程入口。
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

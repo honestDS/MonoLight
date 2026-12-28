@@ -1,3 +1,8 @@
+"""定义知识库、文档、托管知识、迁移、整理和查询测试的请求响应数据结构与字段校验。
+
+业务操作与持久化由对应服务负责。
+"""
+
 from datetime import datetime
 from typing import Annotated, Any
 
@@ -35,6 +40,7 @@ class KnowledgeBaseResponse(KnowledgeBaseCore):
 
     @model_validator(mode="after")
     def migrate_legacy_fields(self) -> "KnowledgeBaseResponse":
+        # 职责：在缺少当前集合信息时，用基础配置补齐响应中的嵌入和索引状态。
         if not self.active_collection_name and self.collection_name:
             self.active_embedding_channel_id = self.embedding_channel_id
             self.active_embedding_model_id = self.embedding_model_id

@@ -1,3 +1,7 @@
+"""
+提供当前用户与会话范围的间隔及日历定时任务管理，校验归属后保存、分页查询或删除任务，并返回后续执行时间。
+"""
+
 import json
 from typing import Any
 
@@ -141,6 +145,7 @@ class _DeleteArguments(BaseModel):
 
 
 def _failure(operation: str, error: str, details: list[dict[str, Any]] | None = None) -> str:
+    """将定时任务操作、业务提示和参数校验详情组装为工具结果。"""
     result: dict[str, Any] = {
         "status": "failed",
         "operation": operation,
@@ -155,6 +160,7 @@ class ManageScheduledTasksExecutor(BaseExecutor):
     requires_audit = True
 
     async def execute(self, operation: str, **arguments: Any) -> str:
+        """校验参数及会话归属后处理任务管理操作，并为新任务返回执行时间预览。"""
         if operation == "create":
             arguments_model = _CreateArguments
         elif operation == "list":

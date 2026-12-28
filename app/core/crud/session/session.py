@@ -1,3 +1,8 @@
+"""
+会话数据访问层负责会话归属、平台绑定、配置引用、阅读进度、上下文摘要版本与请求用量数据访问。
+会话业务选择由领域层承接。
+"""
+
 from typing import Any
 
 from sqlalchemy import and_, case, delete, exists, func, or_, update
@@ -29,6 +34,7 @@ from app.models.subagent import SessionSubagentBoardRevision
 
 # Match resolve_profile_for_session's selection order; only sessions with a subagent need this comparison signal.
 def _subagent_board_profile_id_expression():
+    # 为已有子代理看板的会话计算当前生效配置，供版本比对。
     override_profile_id = (
         select(Profile.id)
         .where(
@@ -73,6 +79,7 @@ def _subagent_board_profile_id_expression():
 
 class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
     async def get_user_activity(self, db: AsyncSession, *, uid: str, is_admin: bool = False) -> list[Any]:
+        # 聚合用户与管理员会话活动、回复与后台运行状态、结果阅读进度及看板版本。
         last_active = func.coalesce(ChatSession.last_message_at, ChatSession.created_at).label("last_active")
         active_reply_work = (
             select(1)
@@ -169,6 +176,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         uid: str,
         profile_id: int,
     ) -> list[ChatSession]:
+        # 查询当前与覆盖配置引用的会话记录。
         result = await db.execute(
             select(ChatSession)
             .where(
@@ -189,6 +197,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         profile_ids: set[int],
         excluded_uid: str,
     ) -> int:
+        # 为指定用户范围之外的会话解除两类配置引用并刷新状态。
         if not profile_ids:
             return 0
 
@@ -212,6 +221,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         return (profile_result.rowcount or 0) + (profile_override_result.rowcount or 0)
 
     async def get_by_session_id(self, db: AsyncSession, session_id: str) -> ChatSession | None:
+        # 按会话 ID 查询会话归属记录。
         result = await db.execute(select(ChatSession).where(ChatSession.session_id == session_id))
         return result.scalars().first()
 
@@ -224,6 +234,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         message_platform_user_id: str,
         source: str,
     ) -> ChatSession | None:
+        # 查询平台用户的最新会话记录。
         result = await db.execute(
             select(ChatSession)
             .where(
@@ -246,6 +257,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         message_platform_id: int,
         message_platform_user_id: str,
     ) -> bool:
+        # 判定平台用户的活动交互工作状态。
         result = await db.execute(
             select(SessionReplyWorkItem.id)
             .join(
@@ -283,6 +295,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         message_platform_user_id: str,
         source: str,
     ) -> bool:
+        # 复核平台归属与当前绑定条件，写入平台绑定并刷新会话状态。
         platform_exists = select(MessagePlatform.id).where(
             MessagePlatform.id == message_platform_id,
             MessagePlatform.uid == uid,
@@ -322,6 +335,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         message_platform_id: int,
         settings: dict[str, Any],
     ) -> int:
+        # 更新用户平台绑定或关联解析出的会话设置并刷新会话状态。
         if not settings:
             return 0
 
@@ -371,6 +385,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         case_insensitive: bool = False,
         lock_for_update: bool = False,
     ) -> list[ChatSession]:
+        # 按会话 ID 批量查询，支持大小写匹配与加锁。
         if not session_ids:
             return []
 
@@ -385,6 +400,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         return list(result.scalars().all())
 
     async def get_by_session_id_for_update(self, db: AsyncSession, *, session_id: str, uid: str) -> ChatSession | None:
+        # 按会话归属占用锁定并重载会话记录。
         if db.get_bind().dialect.name == "sqlite":
             await db.execute(
                 update(ChatSession)
@@ -415,6 +431,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         message_id: int,
         commit: bool = True,
     ) -> bool:
+        # 校验消息归属并向前推进会话阅读进度。
         message_exists = (
             select(1)
             .where(
@@ -447,10 +464,12 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         return (result.rowcount or 0) == 1
 
     async def has_profile_override(self, db: AsyncSession, profile_id: int) -> bool:
+        # 查询配置覆盖引用的会话状态。
         result = await db.execute(select(ChatSession.session_id).where(ChatSession.profile_override_id == profile_id).limit(1))
         return result.scalar() is not None
 
     async def create_or_update_title(self, db: AsyncSession, session_id: str, uid: str, title: str) -> ChatSession:
+        # 按会话 ID 更新或创建会话标题并提交。
         session = await self.get_by_session_id(db, session_id)
         if session:
             session.title = title
@@ -474,6 +493,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         summary: str,
         message_id: int,
     ) -> bool:
+        # 校验消息边界与摘要、正文版本，保存摘要并推进版本、刷新持久化状态。
         stmt = update(ChatSession).where(ChatSession.session_id == session_id).where(ChatSession.uid == uid).where(ChatSession.context_summary_revision == expected_revision).where(ChatSession.context_content_revision == expected_content_revision)
         if expected_message_id is None:
             stmt = stmt.where(ChatSession.context_summary_message_id.is_(None))
@@ -497,6 +517,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         uid: str,
         commit: bool = True,
     ) -> bool:
+        # 推进正文与摘要版本并重置摘要，按参数提交或刷新。
         result = await db.execute(
             update(ChatSession)
             .where(
@@ -527,6 +548,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         commit: bool = True,
         update_context: bool = True,
     ) -> bool:
+        # 校验主对话用量，合并累计缓存与输出统计，按工作与事件顺序保存主对话请求数据。
         if not isinstance(metadata, dict):
             return False
 
@@ -687,6 +709,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         return (result.rowcount or 0) == 1
 
     async def delete_by_uid(self, db: AsyncSession, *, uid: str) -> int:
+        # 清理用户会话及摘要、消息、事件、计划、回复工作并刷新持久化状态，由调用方提交。
         await db.execute(delete(ContextSummaryFragment).where(ContextSummaryFragment.uid == uid))
         await db.execute(delete(ContextSummaryStage).where(ContextSummaryStage.uid == uid))
         await db.execute(delete(Message).where(Message.uid == uid))
@@ -706,6 +729,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         is_admin: bool = False,
         commit: bool = True,
     ) -> int:
+        # 按用户与管理员范围删除会话，并按参数提交。
         conditions = [ChatSession.session_id == session_id]
         if not is_admin:
             conditions.append(ChatSession.uid == uid)
@@ -715,6 +739,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         return result.rowcount or 0
 
     async def upsert_profile(self, db: AsyncSession, *, session_id: str, uid: str, profile_id: int, source: str = "http", stream_requested: bool | None = None) -> ChatSession | None:
+        # 锁定归属配置，更新同归属会话或按配置新建会话并刷新会话状态。
         profile = await profile_crud.lock_for_runtime_use(
             db,
             profile_id=profile_id,

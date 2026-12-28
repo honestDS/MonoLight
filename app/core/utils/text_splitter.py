@@ -1,3 +1,7 @@
+"""
+按段落与句子边界切分文本，控制分块大小、重叠和总量，并保留用于还原连续片段的字符范围。
+"""
+
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -19,6 +23,7 @@ class _SplitChunk:
 
 class TextSplitter:
     def __init__(self, chunk_size: int, chunk_overlap: int):
+        """校验分块大小与重叠关系并保存切分配置。"""
         if chunk_overlap >= chunk_size:
             raise ParameterException(ERR_KB_CHUNK_OVERLAP_ERROR)
         self.chunk_size = chunk_size
@@ -31,10 +36,12 @@ class TextSplitter:
         max_chunks: int | None = None,
         max_total_chars: int | None = None,
     ) -> list[str]:
+        """按分块数量和累计字符预算切分文本并返回正文列表。"""
         _, chunks = self._split_with_spans(text, max_chunks, max_total_chars)
         return [chunk.content for chunk in chunks]
 
     def reconstruct_chunk_range(self, text: str, start_index: int, end_index: int) -> str | None:
+        """根据分块编号还原规范文本中的连续内容。"""
         normalized_text, chunks = self._split_with_spans(text)
         if start_index < 0 or end_index < start_index or end_index >= len(chunks):
             return None
@@ -46,6 +53,7 @@ class TextSplitter:
         max_chunks: int | None = None,
         max_total_chars: int | None = None,
     ) -> tuple[str, list[_SplitChunk]]:
+        """整理段落、生成带字符范围的分块并校验数量与累计大小。"""
         normalized_text = text.replace("\r\n", "\n").strip()
         if not normalized_text:
             return "", []
@@ -69,6 +77,7 @@ class TextSplitter:
         total_chars = 0
 
         def add_chunk(chunk: _SplitChunk) -> None:
+            """校验本次分块的数量及累计字符预算后收录内容。"""
             nonlocal total_chars
             if not chunk.content:
                 return
@@ -117,6 +126,7 @@ class TextSplitter:
         return normalized_text, chunks
 
     def _split_long_text_with_spans(self, text: str, base_start: int) -> Iterator[_SplitChunk]:
+        """按句子边界和重叠设置拆分长段落并交付字符范围。"""
         start = 0
         text_length = len(text)
         step = self.chunk_size - self.chunk_overlap
@@ -138,9 +148,11 @@ class TextSplitter:
             start = next_start if next_start > start else start + step
 
     def _split_long_text(self, text: str) -> list[str]:
+        """按长文本切分规则返回正文分块列表。"""
         return [chunk.content for chunk in self._split_long_text_with_spans(text, 0)]
 
     def _find_sentence_boundary(self, text: str, start: int, hard_end: int) -> int:
+        """在分块后段查找句子分隔位置以确定切分边界。"""
         if hard_end >= len(text):
             return hard_end
 

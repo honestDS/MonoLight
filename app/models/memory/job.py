@@ -1,3 +1,8 @@
+"""
+定义长期记忆变更作业的操作类型、状态和持久化记录，保存请求内容、版本要求、执行结果、重试及租约信息。
+作业提交、领取和执行由记忆作业服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

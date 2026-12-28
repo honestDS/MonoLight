@@ -1,3 +1,7 @@
+"""
+记忆作业消费器负责在通知唤醒与到期等待之间协调作业领取、并发执行、租期续期、过期恢复、重试和结束状态。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -60,6 +64,7 @@ _AUTO_ORGANIZATION_TRIGGER_OPERATIONS = frozenset(
 
 
 def retry_delay_seconds(attempt_count: int) -> int:
+    """根据尝试次数计算有上限的递增重试间隔。"""
     if isinstance(attempt_count, bool) or not isinstance(attempt_count, int):
         raise TypeError(t(ERR_MEMORY_JOB_FIELD_INVALID, field="attempt_count"))
     if attempt_count < 0:
@@ -79,12 +84,14 @@ class _RunningJob:
 
 
 def _validate_positive_number(value: Any, *, field: str) -> Real:
+    """校验消费器使用的正数时间参数。"""
     if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value) or value <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field=field))
     return value
 
 
 def _validate_positive_integer(value: Any, *, field: str) -> int:
+    """校验消费并发等正整数参数。"""
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field=field))
     return value
@@ -94,6 +101,7 @@ async def _finalize_channel_model_deletions_if_organization(
     db: Any,
     job: LongTermMemoryMutationJob,
 ) -> None:
+    """为整理作业协调待删除渠道和模型的清理收尾。"""
     if job.operation == LongTermMemoryMutationOperation.ORGANIZE:
         from app.core.channel.model_protection import finalize_pending_channel_model_deletions_for_organization_job
 
@@ -133,6 +141,7 @@ class MemoryJobConsumer:
         recovery_retry_delay_seconds: Real = MEMORY_JOB_RECOVERY_RETRY_DELAY_SECONDS,
         shutdown_retry_delay_seconds: Real = MEMORY_JOB_SHUTDOWN_RETRY_DELAY_SECONDS,
     ) -> None:
+        """校验调度参数并初始化执行器、通知收件箱及运行作业登记。"""
         self._poll_interval_seconds = _validate_positive_number(poll_interval_seconds, field="poll_interval_seconds")
         self._lease_seconds = _validate_positive_number(lease_seconds, field="lease_seconds")
         self._renew_interval_seconds = _validate_positive_number(renew_interval_seconds, field="renew_interval_seconds")
@@ -160,6 +169,7 @@ class MemoryJobConsumer:
         self._last_lease_renewal_at = 0.0
 
     def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task[None]:
+        """复用活动循环或初始化通知唤醒并启动消费循环。"""
         if self._task is not None and not self._task.done():
             return self._task
         self._stop_event.clear()
@@ -175,6 +185,7 @@ class MemoryJobConsumer:
         return self._task
 
     async def stop(self) -> None:
+        """协调结束消费循环和运行作业并释放进程内登记。"""
         self._stop_event.set()
         loop_task = self._task
         if loop_task is not None and not loop_task.done():
@@ -195,6 +206,7 @@ class MemoryJobConsumer:
             self._task = None
 
     async def run_once(self) -> int:
+        """按到期时间恢复过期作业、续期运行作业并领取可执行项。"""
         now = asyncio.get_running_loop().time()
         if now - self._last_recovery_at >= self._recovery_interval_seconds:
             self._last_recovery_at = now
@@ -205,6 +217,7 @@ class MemoryJobConsumer:
         return await self._claim_available_jobs()
 
     async def _run(self) -> None:
+        """结合通知与最近调度时间运行消费循环。"""
         loop = asyncio.get_running_loop()
         while not self._stop_event.is_set():
             self._inbox.take()
@@ -227,6 +240,7 @@ class MemoryJobConsumer:
                 self._inbox.wake()
 
     async def _recover_expired(self) -> None:
+        """回收过期执行占用并同步维护、暂存向量和渠道模型清理。"""
         try:
             async with self._session_factory() as db:
                 recovery = await memory_job_crud.recover_expired(
@@ -255,6 +269,7 @@ class MemoryJobConsumer:
             self._log_database_exception(None, None, None, exc)
 
     async def _renew_running_jobs(self) -> None:
+        """逐项续期并在执行资格变化时协调本地任务结束。"""
         for job_id, entry in tuple(self._running.items()):
             if entry.task.done():
                 continue
@@ -277,11 +292,13 @@ class MemoryJobConsumer:
                 self._cancel_running_job(job_id, entry)
 
     def _cancel_running_job(self, job_id: int, entry: _RunningJob) -> None:
+        """按登记身份取消对应执行任务。"""
         current = self._running.get(job_id)
         if current is entry and not entry.task.done():
             entry.task.cancel()
 
     async def _claim_available_jobs(self) -> int:
+        """根据可用并发和支持操作领取到期作业并登记执行任务。"""
         self._next_available_at = float("inf")
         available_slots = self._max_concurrency - sum(not entry.task.done() for entry in self._running.values())
         if available_slots <= 0:
@@ -345,6 +362,7 @@ class MemoryJobConsumer:
         return claimed_count
 
     async def _run_claimed(self, claimed_job: LongTermMemoryMutationJob, worker_id: str) -> None:
+        """协调已领取作业执行、结束状态、重试及发布后自动整理。"""
         try:
             try:
                 execution_result = await self._executor.execute_claimed(claimed_job, worker_id)
@@ -409,6 +427,7 @@ class MemoryJobConsumer:
         error: str,
         result: dict[str, Any] | None,
     ) -> None:
+        """保存执行结束信息并协调取消收尾。"""
         marked = await self._mark_failed(job, worker_id, error=error, result=result)
         if not marked:
             await self._mark_cancelled(job, worker_id)
@@ -421,6 +440,7 @@ class MemoryJobConsumer:
         error: str,
         result: dict[str, Any] | None,
     ) -> None:
+        """按尝试次数安排延迟重试或执行结束收尾。"""
         if job.attempt_count >= job.max_attempts:
             await self._handle_failure(job, worker_id, error=error, result=result)
             return
@@ -440,6 +460,7 @@ class MemoryJobConsumer:
         worker_id: str,
         result: dict[str, Any] | None,
     ) -> bool:
+        """保存完成结果并协调整理作业渠道模型清理。"""
         async with self._session_factory() as db:
             changed = await memory_job_crud.mark_succeeded(
                 db,
@@ -462,6 +483,7 @@ class MemoryJobConsumer:
         error: str,
         result: dict[str, Any] | None,
     ) -> bool:
+        """保存作业结束状态与执行提示并同步维护、向量和渠道模型清理。"""
         async with self._session_factory() as db:
             changed = await memory_job_crud.mark_failed(
                 db,
@@ -489,6 +511,7 @@ class MemoryJobConsumer:
             return changed
 
     async def _mark_cancelled(self, job: LongTermMemoryMutationJob, worker_id: str) -> bool:
+        """保存作业取消状态并同步维护、向量和渠道模型清理。"""
         async with self._session_factory() as db:
             changed = await memory_job_crud.mark_cancelled(
                 db,
@@ -521,6 +544,7 @@ class MemoryJobConsumer:
         error: str,
         delay_seconds: int,
     ) -> bool:
+        """释放当前领取并保存下一次可执行时间。"""
         async with self._session_factory() as db:
             return await memory_job_crud.release_for_retry(
                 db,
@@ -532,6 +556,7 @@ class MemoryJobConsumer:
             )
 
     async def _release_claim_for_shutdown(self, job: LongTermMemoryMutationJob, worker_id: str) -> None:
+        """保护关停期间的作业占用释放并等待收尾完成。"""
         release_task = asyncio.create_task(self._release_claim(job, worker_id))
         try:
             await asyncio.shield(release_task)
@@ -547,6 +572,7 @@ class MemoryJobConsumer:
             self._log_database_exception(job.uid, job.id, worker_id, exc)
 
     async def _release_claim(self, job: LongTermMemoryMutationJob, worker_id: str) -> None:
+        """将关停作业交回队列并按保存状态协调资源收尾。"""
         async with self._session_factory() as db:
             changed = await memory_job_crud.release_claim_for_shutdown(
                 db,
@@ -578,6 +604,7 @@ class MemoryJobConsumer:
             await db.commit()
 
     def _on_task_done(self, job_id: int, task: asyncio.Task[None]) -> None:
+        """收集执行日志、移除对应登记并唤醒消费循环。"""
         try:
             task_exception = task.exception()
         except asyncio.CancelledError:
@@ -603,6 +630,7 @@ class MemoryJobConsumer:
         exc: BaseException,
         message: str,
     ) -> None:
+        """记录带作业身份、操作和尝试次数的执行日志。"""
         log_fields = {
             "uid": job.uid,
             "job_id": job.id,
@@ -623,6 +651,7 @@ class MemoryJobConsumer:
         worker_id: str | None,
         exc: BaseException,
     ) -> None:
+        """记录带用户、作业和工作进程身份的数据库操作日志。"""
         logger.bind(
             uid=uid,
             job_id=job_id,
@@ -632,6 +661,7 @@ class MemoryJobConsumer:
 
     @staticmethod
     def _log_loop_exception(exc: BaseException) -> None:
+        """记录消费循环运行提示。"""
         logger.bind(exception_type=type(exc).__name__).error(t("LOG_MEMORY_JOB_LOOP_FAILED"))
 
 
@@ -639,6 +669,7 @@ def create_memory_job_consumer(
     executor: MemoryJobExecutor | None = None,
     **kwargs: Any,
 ) -> MemoryJobConsumer:
+    """选择默认或传入执行器并创建消费器。"""
     if executor is None:
         from app.core.memory_jobs.handlers import (
             create_default_memory_job_executor,

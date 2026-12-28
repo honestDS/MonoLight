@@ -1,3 +1,7 @@
+"""
+冻结前台工作实际处理的用户输入，按操作者与确认边界合并连续消息，并同步请求标识、展示设置和检索窗口。
+"""
+
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -37,6 +41,7 @@ class SessionReplyFreeze:
         work: SessionReplyWorkItem,
         worker_id: str,
     ) -> tuple[str | list[MessagePart], list[str], list[int]]:
+        """载入已冻结输入或合并同一操作者的连续输入，保存工作边界并提交。"""
         if work.input_message_ids:
             return await self._load_frozen_input(db, work.input_message_ids)
 
@@ -151,6 +156,7 @@ class SessionReplyFreeze:
         work_id: int,
         worker_id: str,
     ) -> UserInputBatch | None:
+        """在当前工作占用有效时吸收后续连续输入，并返回合并后的用户消息批次。"""
         work = await session_reply_work_item_crud.get(db, work_id)
         if (
             work is None
@@ -293,6 +299,7 @@ class SessionReplyFreeze:
 
     @staticmethod
     def _reorder_messages_by_ids(messages: list[Message], message_ids: list[int]) -> list[Message] | None:
+        """核对消息集合完整性并按指定标识顺序还原列表。"""
         if len(set(message_ids)) != len(message_ids):
             return None
         messages_by_id = {message.id: message for message in messages if message.id is not None}
@@ -305,6 +312,7 @@ class SessionReplyFreeze:
         db: AsyncSession,
         message_ids: list[int],
     ) -> tuple[str | list[MessagePart], list[str], list[int]]:
+        """读取冻结消息并还原正文、附件与原始消息顺序。"""
         result = await db.execute(select(Message).where(Message.id.in_(message_ids)))
         messages = self._reorder_messages_by_ids(list(result.scalars().all()), message_ids)
         if messages is None:
@@ -314,6 +322,7 @@ class SessionReplyFreeze:
 
     @staticmethod
     def _merge_messages(messages: list[Message]) -> tuple[str | list[MessagePart], list[str], list[int]]:
+        """合并消息正文、整理附件并返回来源消息标识。"""
         contents = [decode_message_content(message.content, message.content_format) or "" for message in messages]
         attachments: list[str] = []
         seen: set[str] = set()

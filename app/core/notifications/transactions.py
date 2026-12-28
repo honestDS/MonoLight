@@ -30,6 +30,7 @@ type _TransactionBuffers = dict[SessionTransaction, _PendingNotifications]
 
 
 def _notification_key(notification: Notification) -> _NotificationKey:
+    """根据主题、用户会话范围和资源生成通知合并键。"""
     scope = notification.scope
     resource = notification.resource
     resource_type = None
@@ -100,6 +101,7 @@ class TransactionNotificationPublisher:
         bind: Engine | None = None,
         session_class: type[Session] = Session,
     ) -> None:
+        """绑定通知客户端和数据库范围，初始化事务监听与合并发布队列。"""
         self._client = client
         self._bind = bind
         self._session_class = session_class
@@ -149,6 +151,7 @@ class TransactionNotificationPublisher:
             self._clear_queue()
 
     def _remove_listeners(self) -> None:
+        """移除提交及事务结束监听并更新登记状态。"""
         if not self._listeners_registered:
             return
         event.remove(self._session_class, "after_commit", self._after_commit_listener)
@@ -160,11 +163,13 @@ class TransactionNotificationPublisher:
         self._listeners_registered = False
 
     def _matches_bind(self, session: Session) -> bool:
+        """判断数据库会话是否属于当前发布器负责的连接。"""
         if self._bind is None:
             return True
         return session.get_bind() is self._bind
 
     def _handle_after_commit(self, session: Session) -> None:
+        """将已提交子事务通知合并到父事务，或将外层提交通知交给发布队列。"""
         if not self._matches_bind(session):
             return
         transaction = session.get_nested_transaction() or session.get_transaction()
@@ -189,6 +194,7 @@ class TransactionNotificationPublisher:
             parent_pending[key] = notification
 
     def _handle_after_transaction_end(self, session: Session, transaction: SessionTransaction) -> None:
+        """清理结束事务的通知缓冲并释放会话缓存。"""
         if not self._matches_bind(session):
             return
         buffers = cast(_TransactionBuffers, session.info.get(_SESSION_NOTIFICATION_BUFFERS_KEY, {}))
@@ -204,6 +210,7 @@ class TransactionNotificationPublisher:
         self,
         notifications: _PendingNotifications,
     ) -> None:
+        """按合并键保留最新通知并登记待发布项。"""
         for key, notification in notifications.items():
             if key in self._pending_notifications:
                 self._pending_notifications[key] = notification
@@ -212,6 +219,7 @@ class TransactionNotificationPublisher:
             self._queue.put_nowait(key)
 
     async def _publish_loop(self) -> None:
+        """通过复用连接依次发布已提交通知并完成队列记账。"""
         publish: Callable[[Notification], Awaitable[PublishedFrame]] | None = None
         async with AsyncExitStack() as publisher_stack:
             while True:
@@ -243,6 +251,7 @@ class TransactionNotificationPublisher:
                     self._queue.task_done()
 
     def _clear_queue(self) -> None:
+        """清空待发布队列与合并缓存并完成计数收尾。"""
         while True:
             try:
                 self._queue.get_nowait()

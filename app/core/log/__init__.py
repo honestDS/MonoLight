@@ -1,3 +1,7 @@
+"""
+统一配置控制台、进程日志文件与数据库日志写入，提供日志语言、代理身份上下文及文件轮转锁协作。
+"""
+
 import asyncio
 import errno
 import json
@@ -35,27 +39,33 @@ from app.core.utils.time import get_local_time
 
 
 def get_profile_log_locale(profile: object | None) -> str:
+    """返回配置相关日志统一采用的默认语言。"""
     return DEFAULT_LOCALE
 
 
 def set_system_log_locale(locale: str | None) -> Token[str | None]:
+    """设置系统日志语言并返回恢复令牌。"""
     return set_current_log_locale(locale or DEFAULT_LOCALE)
 
 
 def reset_system_log_locale(token: Token[str | None]) -> None:
+    """按令牌恢复系统日志语言。"""
     reset_current_log_locale(token)
 
 
 def set_profile_log_locale(profile: object | None) -> Token[str | None]:
+    """设置配置相关日志的默认语言上下文。"""
     return set_current_log_locale(get_profile_log_locale(profile))
 
 
 def reset_profile_log_locale(token: Token[str | None]) -> None:
+    """按令牌恢复配置相关日志语言。"""
     reset_current_log_locale(token)
 
 
 @contextmanager
 def profile_log_locale(profile: object | None) -> Iterator[None]:
+    """为当前操作设置配置日志语言并在结束后恢复。"""
     token = set_current_log_locale(get_profile_log_locale(profile))
     try:
         yield
@@ -65,6 +75,7 @@ def profile_log_locale(profile: object | None) -> Iterator[None]:
 
 @contextmanager
 def agent_log_context(subagent_name: str | None = None, **extra) -> Iterator[None]:
+    """为当前操作绑定主代理或子代理身份及附加日志字段。"""
     is_subagent = subagent_name is not None
     context = {
         **extra,
@@ -77,12 +88,14 @@ def agent_log_context(subagent_name: str | None = None, **extra) -> Iterator[Non
 
 
 def _add_agent_log_prefix(record: dict) -> None:
+    """按绑定代理标签补充日志消息前缀。"""
     agent_label = record["extra"].get("agent_label")
     if agent_label:
         record["message"] = f"[{agent_label}] {record['message']}"
 
 
 def _acquire_windows_log_file_rotation_lock(fd: int, *, blocking: bool) -> bool:
+    """在 Windows 平台按等待选项获取日志目录轮转锁。"""
     import msvcrt
 
     while True:
@@ -99,6 +112,7 @@ def _acquire_windows_log_file_rotation_lock(fd: int, *, blocking: bool) -> bool:
 
 
 def _acquire_log_file_rotation_lock(fd: int, *, blocking: bool) -> bool:
+    """按系统平台与等待选项获取日志轮转锁。"""
     if os.name == "nt":
         return _acquire_windows_log_file_rotation_lock(fd, blocking=blocking)
 
@@ -118,6 +132,7 @@ def _acquire_log_file_rotation_lock(fd: int, *, blocking: bool) -> bool:
 
 
 def _release_log_file_rotation_lock(fd: int) -> None:
+    """按系统平台释放日志轮转锁。"""
     if os.name == "nt":
         import msvcrt
 
@@ -145,6 +160,7 @@ def log_file_rotation_lock(log_dir: Path, *, blocking: bool) -> Iterator[bool]:
 
 
 def _open_locked_log_file(path: str, flags: int) -> int:
+    """打开日志写入文件并按平台协调文件占用与清理期间的路径一致性。"""
     if os.name == "nt":
         # Windows 使用系统文件占用保护，不额外加锁。
         return os.open(path, flags, mode=LOG_FILE_CREATE_MODE)
@@ -172,6 +188,7 @@ def _open_locked_log_file(path: str, flags: int) -> int:
 
 
 def build_process_log_path(log_path: str, process_id: int | None = None) -> str:
+    """按进程编号生成独立日志文件路径。"""
     path = Path(log_path)
     pid = process_id if process_id is not None else os.getpid()
     return str(path.with_name(f"{path.stem}.{pid}{path.suffix}"))
@@ -179,6 +196,7 @@ def build_process_log_path(log_path: str, process_id: int | None = None) -> str:
 
 class _RotationLockedFileSink(FileSink):
     def __init__(self, path: str, *, compression: str | None = None):
+        """创建带目录轮转协调的日志文件写入器。"""
         self._log_dir = Path(path).parent
         self.name = path
         super().__init__(
@@ -190,6 +208,7 @@ class _RotationLockedFileSink(FileSink):
         )
 
     def _terminate_file(self, *, is_rotating: bool = False) -> None:
+        """按轮转要求在目录锁内完成旧文件收尾及新文件接续。"""
         if not is_rotating:
             super()._terminate_file(is_rotating=False)
             return
@@ -205,6 +224,7 @@ class LogManager:
 
     @staticmethod
     def _format_db_log_message(message: str, exception) -> str:
+        """将异常堆栈附加到数据库日志正文。"""
         if exception is None:
             return message
         exception_text = "".join(traceback.format_exception(exception.type, exception.value, exception.traceback))
@@ -225,11 +245,13 @@ class LogManager:
 
     @classmethod
     def setup(cls, log_path: str = str(DEFAULT_LOG_FILE_PATH), level: str = "INFO"):
+        """配置控制台、按进程划分的文件与数据库写入入口，并接入标准日志。"""
         if cls._configured:
             return
 
         # 异步数据库写入器
         async def db_sink(message):
+            """将日志正文、归属与附加信息组装为数据库日志并写入独立会话。"""
             try:
                 from app.core.crud.system.log import system_log_crud
                 from app.models.system_log import SystemLogCreate
@@ -275,6 +297,7 @@ class LogManager:
 
         # 封装异步函数供 loguru 使用 (DB)
         def db_sink_wrapper(message):
+            """将日志写入交由当前事件循环调度。"""
             try:
                 try:
                     loop = asyncio.get_running_loop()
@@ -342,6 +365,7 @@ class LogManager:
         # 拦截标准 logging
         class InterceptHandler(logging.Handler):
             def emit(self, record):
+                """将标准日志级别、调用来源和异常信息转交统一日志入口。"""
                 try:
                     level = logger.level(record.levelname).name
                 except ValueError:
@@ -378,6 +402,7 @@ class LogManager:
 
 
 def get_logger(name: str):
+    """返回绑定模块名称并附加代理标签处理的日志对象。"""
     return logger.bind(name=name).patch(_add_agent_log_prefix)
 
 

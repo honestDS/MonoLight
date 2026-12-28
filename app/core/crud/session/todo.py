@@ -1,3 +1,8 @@
+"""
+负责用户会话待办计划的读取、按版本更新与会话清理，提供会话存在标记、计划和写入结果。
+计划输入校验由工具层承接。
+"""
+
 from dataclasses import dataclass
 
 from sqlalchemy import delete, update
@@ -24,6 +29,7 @@ class CRUDSessionTodoPlan:
         uid: str,
         session_id: str,
     ) -> SessionTodoPlan | None:
+        # 按用户会话重新加载当前待办计划。
         result = await db.execute(
             select(SessionTodoPlan)
             .where(
@@ -41,6 +47,7 @@ class CRUDSessionTodoPlan:
         uid: str,
         session_id: str,
     ) -> tuple[bool, SessionTodoPlan | None]:
+        # 核对用户会话归属并返回会话存在标记与当前计划。
         session_result = await db.execute(
             select(ChatSession).where(
                 ChatSession.uid == uid,
@@ -60,6 +67,7 @@ class CRUDSessionTodoPlan:
         is_admin: bool = False,
         commit: bool = True,
     ) -> int:
+        # 按用户或管理员范围清理会话计划，依参数提交并返回清理数量。
         conditions = [SessionTodoPlan.session_id == session_id]
         if not is_admin:
             conditions.append(SessionTodoPlan.uid == uid)
@@ -79,6 +87,7 @@ class CRUDSessionTodoPlan:
         replace_existing: bool = False,
         commit: bool = True,
     ) -> SessionTodoWriteResult:
+        # 占用用户归属会话并校验计划版本，按 replace_existing 控制整体替换与进度延续，成功保存时推进版本、提交或刷新并返回会话、计划和写入结果。
         await db.execute(
             update(ChatSession)
             .where(

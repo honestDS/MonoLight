@@ -1,3 +1,8 @@
+"""
+提供由后端配置选定的网页搜索与抓取客户端。
+封装 Firecrawl 请求、连接收尾和公共异常转换，供工具入口复用。
+"""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
@@ -21,6 +26,7 @@ if TYPE_CHECKING:
 
 class FirecrawlWebClient:
     def __init__(self, api_key: str | None, uid: str = "default"):
+        # 校验必填密钥并保存调用身份和日志器。
         if not api_key:
             raise ApiKeyException(ERR_TOOL_FIRECRAWL_API_KEY_MISSING)
 
@@ -29,6 +35,7 @@ class FirecrawlWebClient:
         self.logger = get_logger(self.__class__.__name__)
 
     async def search(self, query: str) -> Any:
+        # 记录搜索请求并返回 Firecrawl 搜索结果。
         self.logger.bind(uid=self.uid, query=query).info(t("LOG_FIRECRAWL_SEARCHING", limit=10, options={}))
         return await self._request("search", query=query)
 
@@ -40,11 +47,13 @@ class FirecrawlWebClient:
         mobile: bool = False,
         wait_for: int = 0,
     ) -> Any:
+        # 记录抓取选项并请求指定格式的网页内容。
         options = {"only_main_content": only_main_content, "mobile": mobile, "wait_for": wait_for}
         self.logger.bind(uid=self.uid, url=url).info(t("LOG_FIRECRAWL_SCRAPING", formats=formats, options=options))
         return await self._request("scrape", url=url, formats=formats, **options)
 
     async def _request(self, operation: Literal["search", "scrape"], **params: Any) -> Any:
+        # 执行搜索或抓取、转换返回数据并关闭 HTTP 客户端，将网络和认证错误转换为公共异常。
         try:
             app = AsyncFirecrawl(api_key=self.api_key)
             try:

@@ -1,3 +1,7 @@
+"""
+在隔离子进程中筛选文件、分批建立规范化快照并执行正则检索，按匹配数和响应大小预算返回位置及正文。
+"""
+
 import fnmatch
 import json
 import re
@@ -24,10 +28,12 @@ from app.core.utils.file_tool_stream import iter_normalized_chunks
 
 
 def _json_size(value: object) -> int:
+    """计算数据按 UTF-8 JSON 序列化后的字节数。"""
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
 def _text_json_bytes(text: str) -> int:
+    """分块累计正文经 JSON 转义后的字节数。"""
     total = 0
     for offset in range(0, len(text), FILE_TOOL_GREP_JSON_CHUNK_CHARS):
         chunk_end = offset + FILE_TOOL_GREP_JSON_CHUNK_CHARS
@@ -36,6 +42,7 @@ def _text_json_bytes(text: str) -> int:
 
 
 def _matches_patterns(path: Path, root: Path, patterns: list[str] | None) -> bool:
+    """判断相对路径或文件名是否符合给定通配规则。"""
     if not patterns:
         return True
     relative = path.relative_to(root).as_posix() if path != root else path.name
@@ -50,6 +57,7 @@ def _iter_files(
     exclude: list[str] | None,
     internal_root: Path,
 ):
+    """根据递归、包含和排除规则交付待搜索的常规文件。"""
     if not target.exists():
         raise FileNotFoundError(t(ERR_FILE_NOT_FOUND))
     if target.is_file():
@@ -72,6 +80,7 @@ def _iter_files(
 
 
 def _write_snapshot(candidate: Path, snapshot: Path) -> int | None:
+    """将候选文件的规范化 UTF-8 文本写入快照并返回字节数。"""
     written_bytes = 0
     try:
         with closing(iter_normalized_chunks(candidate)) as chunks, snapshot.open("wb") as destination:
@@ -84,6 +93,7 @@ def _write_snapshot(candidate: Path, snapshot: Path) -> int | None:
 
 
 def _clear_batch(batch: list[tuple[Path, Path]], snapshot_paths: list[Path]) -> None:
+    """删除当前批次快照并清空批次跟踪。"""
     try:
         for snapshot in snapshot_paths:
             snapshot.unlink(missing_ok=True)
@@ -93,6 +103,7 @@ def _clear_batch(batch: list[tuple[Path, Path]], snapshot_paths: list[Path]) -> 
 
 
 def _iter_snapshot_batches(candidates: Iterator[Path], workspace: Path) -> Iterator[list[tuple[Path, Path]]]:
+    """按文件数量与字节预算分批建立快照，并在批次结束时清理。"""
     batch: list[tuple[Path, Path]] = []
     snapshot_paths: list[Path] = []
     batch_bytes = 0
@@ -164,6 +175,7 @@ def _process_batch(
     max_results: int,
     has_previous_matches: bool,
 ) -> tuple[list[dict], int, bool, int]:
+    """检索一批快照并按剩余结果及正文预算组装匹配信息。"""
     snapshots = [snapshot for _, snapshot in batch]
 
     matches: list[dict] = []
@@ -225,10 +237,12 @@ def _process_batch(
 
 
 def _failed(error: str) -> dict:
+    """组装搜索操作的处理提示。"""
     return {"status": "failed", "operation": "grep", "error": error}
 
 
 def _search(request: dict) -> dict:
+    """解析检索选项并汇总各批次匹配和扫描统计。"""
     target = Path(request["target"])
     pattern = request["pattern"]
     recursive = request.get("recursive", True)
@@ -310,6 +324,7 @@ def _search(request: dict) -> dict:
 
 
 def run_search(request: dict) -> dict:
+    """在指定语言上下文中执行检索并转换处理提示。"""
     locale_token = set_current_locale(request.get("locale"))
     try:
         return _search(request)
@@ -326,6 +341,7 @@ def run_search(request: dict) -> dict:
 
 
 def _truncate_error(payload: dict, error: str) -> str:
+    """按整体响应预算裁剪搜索提示文本。"""
     truncated_payload = {**payload, "error": "", "error_truncated": True}
     shell_bytes = _json_size(truncated_payload)
     max_error_chars = max(0, (FILE_TOOL_GREP_MAX_OUTPUT_BYTES - shell_bytes) // 6)
@@ -334,6 +350,7 @@ def _truncate_error(payload: dict, error: str) -> str:
 
 
 def _dump_failed(payload: dict) -> str:
+    """序列化搜索提示并在需要时按响应预算裁剪。"""
     error = str(payload.get("error", ""))
     error_length = len(error)
     serialized = None
@@ -345,6 +362,7 @@ def _dump_failed(payload: dict) -> str:
 
 
 def _dump(payload: dict) -> str:
+    """序列化搜索结果并核验整体输出字节数。"""
     if payload.get("status") == "failed" and payload.get("operation") == "grep":
         return _dump_failed(payload)
 
@@ -356,6 +374,7 @@ def _dump(payload: dict) -> str:
 
 
 def _main() -> None:
+    """从标准输入读取请求并向标准输出交付搜索结果。"""
     request = json.load(sys.stdin.buffer)
     result = run_search(request)
     sys.stdout.buffer.write(_dump(result).encode("utf-8"))

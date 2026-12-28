@@ -1,3 +1,8 @@
+"""
+定义后台工具任务的统一结果结构，承载执行状态、摘要、正文、产物与错误信息。
+结果生成和交付由后台任务及工具执行服务负责。
+"""
+
 from typing import Any
 
 from pydantic import BaseModel, Field

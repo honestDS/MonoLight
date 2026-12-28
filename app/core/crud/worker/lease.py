@@ -1,3 +1,8 @@
+"""
+负责后台进程角色运行租约的数据访问，通过数据库时间领取、续期与释放。
+角色运行由工作进程层承接。
+"""
+
 from sqlalchemy import delete, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +20,7 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         db: AsyncSession,
         worker_name: str,
     ) -> WorkerLease | None:
+        # 按角色名称读取运行租约。
         result = await db.execute(select(WorkerLease).where(WorkerLease.worker_name == worker_name))
         return result.scalars().first()
 
@@ -26,6 +32,7 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         owner_id: str,
         lease_seconds: int,
     ) -> bool:
+        # 以持有者身份或到期条件更新租约，按需创建并提交，返回领取结果。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         lease_until = now + lease_seconds
@@ -87,6 +94,7 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         owner_id: str,
         lease_seconds: int,
     ) -> bool:
+        # 在当前持有者的有效租约条件下续期并提交，返回更新结果。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         result = await db.execute(
@@ -112,6 +120,7 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         worker_name: str,
         owner_id: str,
     ) -> bool:
+        # 按角色名称与持有者删除租约并提交，返回释放结果。
         result = await db.execute(
             delete(WorkerLease)
             .where(

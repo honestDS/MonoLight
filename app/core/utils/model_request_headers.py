@@ -21,10 +21,12 @@ _RESERVED_HEADER_NAMES = frozenset(
 
 
 def _invalid_model_custom_headers() -> ValueError:
+    """构建模型自定义请求头的校验提示。"""
     return ValueError(t(ERR_CHANNEL_MODEL_CUSTOM_HEADERS_INVALID))
 
 
 def _normalize_header_value(value: object, *, max_length: int) -> str:
+    """校验请求头值的可用字符和长度，并整理首尾空白。"""
     if not isinstance(value, str):
         raise _invalid_model_custom_headers()
     if any(not 32 <= ord(character) <= 126 for character in value):

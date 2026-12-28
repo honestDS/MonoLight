@@ -1,3 +1,7 @@
+"""
+校验可投递本地文件的目录、类型和大小，签发与核验用户下载凭证，并依据文件及用户清理记录回收凭证。
+"""
+
 import asyncio
 import base64
 import errno
@@ -67,23 +71,28 @@ SENSITIVE_FILENAMES = {
 
 
 def get_file_download_cleanup_journal() -> FileDownloadCleanupJournal:
+    """取得下载凭证目录对应的文件清理记录入口。"""
     return FileDownloadCleanupJournal(FILE_TOKEN_DIR)
 
 
 def _sign_payload(payload: str) -> str:
+    """生成下载凭证载荷的消息认证摘要。"""
     key = _get_encryption_key()
     return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _token_payload_error() -> ValueError:
+    """构建凭证数据校验提示。"""
     return ValueError(t(ERR_FILE_TOKEN_PAYLOAD_INVALID))
 
 
 def _is_token_secret(secret: Any) -> bool:
+    """判断凭证密钥是否符合可用字符范围。"""
     return isinstance(secret, str) and bool(secret) and secret.isascii() and all(character in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for character in secret)
 
 
 def _validate_token_data(data: Any, *, require_id: bool) -> dict[str, str]:
+    """校验凭证中的用户、绝对路径和文件标识。"""
     if not isinstance(data, dict):
         raise _token_payload_error()
     if require_id and set(data) != _TOKEN_DATA_KEYS:
@@ -113,6 +122,7 @@ def _validate_token_data(data: Any, *, require_id: bool) -> dict[str, str]:
 
 
 def _normalize_token_data(data: Any, *, require_id: bool) -> tuple[dict[str, str], os.stat_result]:
+    """校验源文件并返回规范路径、凭证数据与文件状态。"""
     normalized_data = _validate_token_data(data, require_id=require_id)
     try:
         path = Path(normalized_data["path"]).resolve(strict=False)
@@ -134,15 +144,18 @@ def _normalize_token_data(data: Any, *, require_id: bool) -> tuple[dict[str, str
 
 
 def _binding_key(data: dict[str, str]) -> str:
+    """依据用户、文件路径和标识生成稳定的凭证绑定键。"""
     normalized_payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return uuid.uuid5(uuid.NAMESPACE_URL, normalized_payload).hex
 
 
 def _is_token_binding_key(binding_key: Any) -> bool:
+    """判断绑定键是否符合凭证记录命名规则。"""
     return isinstance(binding_key, str) and len(binding_key) == 32 and all(character in "0123456789abcdef" for character in binding_key) and binding_key[12] == "5" and binding_key[16] in "89ab"
 
 
 def _token_record_path(binding_key: str) -> Path:
+    """校验绑定键并定位对应凭证记录文件。"""
     if not _is_token_binding_key(binding_key):
         raise ValueError(t(ERR_FILE_TOKEN_INVALID))
 
@@ -157,6 +170,7 @@ def _token_record_path(binding_key: str) -> Path:
 
 
 def _read_token_record_from_path(record_path: Path, binding_key: str) -> tuple[dict[str, str], str, os.stat_result]:
+    """读取凭证记录并核验数据、密钥及绑定关系。"""
     with record_path.open("r", encoding="utf-8") as record_file:
         record_stat = os.fstat(record_file.fileno())
         record = json.load(record_file)
@@ -173,6 +187,7 @@ def _read_token_record_from_path(record_path: Path, binding_key: str) -> tuple[d
 
 
 def _read_token_record(binding_key: str) -> tuple[dict[str, str], str, os.stat_result]:
+    """读取指定绑定键对应的凭证数据、密钥和文件状态。"""
     record_path = _token_record_path(binding_key)
     try:
         return _read_token_record_from_path(record_path, binding_key)
@@ -183,6 +198,7 @@ def _read_token_record(binding_key: str) -> tuple[dict[str, str], str, os.stat_r
 
 
 def _source_file_missing(path: Path) -> bool:
+    """判断凭证对应的源文件是否已移除。"""
     try:
         path.stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -191,6 +207,7 @@ def _source_file_missing(path: Path) -> bool:
 
 
 def _source_file_is_same(path: Path, initial_stat: os.stat_result) -> bool:
+    """判断当前源文件是否仍与签发时的文件身份一致。"""
     try:
         current_stat = path.stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -199,6 +216,7 @@ def _source_file_is_same(path: Path, initial_stat: os.stat_result) -> bool:
 
 
 def _raise_if_source_file_invalid(path: Path, initial_stat: os.stat_result) -> None:
+    """复核源文件仍对应签发时记录的常规文件。"""
     if not _source_file_is_same(path, initial_stat):
         raise FileNotFoundError(t(ERR_FILE_NOT_FOUND))
 
@@ -209,6 +227,7 @@ def _remove_new_token_if_source_invalid(
     temp_path: Path,
     record_path: Path,
 ) -> None:
+    """复核签发后的源文件身份并按归属回收本次新建的凭证记录。"""
     if _source_file_is_same(source_path, initial_source_stat):
         return
 
@@ -223,6 +242,7 @@ def _remove_new_token_if_source_invalid(
 
 
 def _record_snapshot_matches(record_path: Path, initial_stat: os.stat_result) -> bool:
+    """比较凭证记录的文件身份、修改时间和大小是否保持一致。"""
     current_stat = record_path.lstat()
     return os.path.samestat(initial_stat, current_stat) and initial_stat.st_mtime_ns == current_stat.st_mtime_ns and initial_stat.st_size == current_stat.st_size
 
@@ -238,6 +258,7 @@ def _should_delete_token(
     missing_under: Collection[Path],
     records_before: float | None,
 ) -> bool:
+    """依据用户范围、文件清理时刻和源文件状态确定凭证回收范围。"""
     source_path = Path(data["path"])
     path_cutoff = removal_cutoffs.get(source_path) if removal_cutoffs is not None else None
     if path_cutoff is not None and modified_at_ns <= path_cutoff:
@@ -267,6 +288,7 @@ def cleanup_file_download_tokens(
     existing_uids: Collection[str] | None = None,
     records_before: float | None = None,
 ) -> int:
+    """扫描并回收匹配范围的下载凭证，在完成扫描后确认已处理的文件清理记录。"""
     journal = get_file_download_cleanup_journal()
     pending_ids: list[int] = []
     removal_cutoffs: dict[Path, int] = {}
@@ -347,6 +369,7 @@ def cleanup_file_download_tokens(
 
 
 def _encode_token(data: dict[str, Any]) -> str:
+    """校验源文件及清理记录后创建或复用持久化凭证并返回下载令牌。"""
     normalized_data, source_stat = _normalize_token_data(data, require_id=True)
     source_path = Path(normalized_data["path"])
     binding_key = _binding_key(normalized_data)
@@ -392,11 +415,13 @@ def _encode_token(data: dict[str, Any]) -> str:
 
 
 def _check_token_owner(data: dict[str, str], uid: str | None, is_admin: bool) -> None:
+    """按当前账号及管理员身份核验凭证所属用户。"""
     if uid is not None and not is_admin and data["uid"] != uid:
         raise ValueError(t(ERR_UNAUTHORIZED))
 
 
 def resolve_file_token(token: str, *, uid: str | None = None, is_admin: bool = False) -> Path:
+    """校验凭证版本、签名或密钥及账号归属后返回可下载文件路径。"""
     if not isinstance(token, str):
         raise ValueError(t(ERR_FILE_TOKEN_INVALID))
     parts = token.split(".")
@@ -441,6 +466,7 @@ def resolve_file_token(token: str, *, uid: str | None = None, is_admin: bool = F
 
 
 def _is_sensitive_path(path: Path) -> bool:
+    """判断路径是否属于凭证与系统元数据保护范围。"""
     filename = path.name.lower()
     parts = {part.lower() for part in path.parts}
 
@@ -450,10 +476,12 @@ def _is_sensitive_path(path: Path) -> bool:
 
 
 def _is_previewable(mime_type: str) -> bool:
+    """根据媒体类型判断文件是否适合直接预览。"""
     return mime_type.startswith(("image/", "audio/", "video/")) or mime_type in {"application/pdf", "text/plain"}
 
 
 def _normalize_files(files: Any) -> list[dict[str, Any]] | None:
+    """将单个文件对象或文件对象列表统一为列表。"""
     if isinstance(files, dict):
         return [files]
     if isinstance(files, list) and all(isinstance(item, dict) for item in files):
@@ -462,6 +490,7 @@ def _normalize_files(files: Any) -> list[dict[str, Any]] | None:
 
 
 def _normalize_blocked_extensions(extensions: list[str] | None = None) -> set[str]:
+    """将扩展名配置整理为带点的小写集合。"""
     blocked_extensions = set()
     for extension in extensions or []:
         if not isinstance(extension, str):
@@ -479,12 +508,15 @@ class SendFileToUserExecutor(BaseExecutor):
     requires_audit = False
 
     def _get_tool_config(self) -> Any:
+        """读取当前 Profile 的工具配置。"""
         return getattr(self.cfg, "tool", None)
 
     def _get_allowed_operation_dirs(self) -> list[str]:
+        """读取文件投递允许使用的目录范围。"""
         return get_allowed_operation_dirs(self.cfg)
 
     def _get_limit_config(self) -> tuple[int, int, int, set[str]]:
+        """汇总文件数量、单文件与总大小及扩展名规则。"""
         tool_config = self._get_tool_config()
         max_count = getattr(tool_config, "file_send_max_count", DEFAULT_MAX_FILE_COUNT) if tool_config else DEFAULT_MAX_FILE_COUNT
         max_single_size_mb = getattr(tool_config, "file_send_max_single_size_mb", DEFAULT_MAX_SINGLE_FILE_SIZE_MB) if tool_config else DEFAULT_MAX_SINGLE_FILE_SIZE_MB
@@ -499,6 +531,7 @@ class SendFileToUserExecutor(BaseExecutor):
         )
 
     async def execute(self, files: Any) -> str:
+        """校验待发送文件并签发下载凭证，汇总可交付文件信息和逐项处理提示。"""
         normalized_files = _normalize_files(files)
         allowed_dirs = self._get_allowed_operation_dirs()
         if normalized_files is None:

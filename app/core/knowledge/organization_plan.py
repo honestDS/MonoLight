@@ -1,3 +1,7 @@
+"""
+按模型预算分组执行知识整理计划阶段，协调摘要压缩、模型调用、片段保存和阶段恢复。
+"""
+
 from __future__ import annotations
 
 import json
@@ -64,6 +68,7 @@ class _StageExecutionResult:
 
 
 def _fragment_audit_result(plan: KnowledgeOrganizationPlan) -> str:
+    """将计划动作与目标知识键转为日志记录文本。"""
     items: list[dict[str, Any]] = []
     for item in plan.items:
         raw = item.model_dump(mode="json")
@@ -83,6 +88,7 @@ def _log_stage_split(
     expected_count: int,
     model: KnowledgeOrganizationModelConfig,
 ) -> None:
+    """在关联作业时记录整理阶段切片数量与模型信息。"""
     if organization_job_id is None:
         return
     logger.bind(
@@ -114,6 +120,7 @@ def _log_fragment_result(
     expected_count: int,
     result: KnowledgeOrganizationFragmentResult,
 ) -> None:
+    """在关联作业时记录片段序号与整理计划结果。"""
     if organization_job_id is None:
         return
     audit_result = _fragment_audit_result(result.plan)
@@ -142,6 +149,7 @@ async def _default_model_caller(
     *,
     scope: tuple[KnowledgeOrganizationScopeItem, ...],
 ) -> KnowledgeOrganizationPlan:
+    """校验候选请求预算、调用模型并记录用量，解析并核对整理计划。"""
     payload = canonical_json_dumps([organization_scope._scope_payload(item) for item in scope])
     if estimate_tokens(payload) > model.input_budget_tokens:
         raise KnowledgeOrganizationContextExceededError()
@@ -201,6 +209,7 @@ async def _execute_plan_stage_with_known_groups(
     single_scope: tuple[KnowledgeOrganizationScopeItem, ...] | None = None,
     organization_job_id: int | None = None,
 ) -> tuple[_StageExecutionResult, int]:
+    """为已确定分组创建或恢复阶段，并发生成计划、按序保存片段及复核归约效果。"""
     if expected_count <= 0:
         raise KnowledgeOrganizationExecutionError()
 
@@ -245,6 +254,7 @@ async def _execute_plan_stage_with_known_groups(
         first_index = await organization_stages._stage_resume_index(session_factory, stage=stage)
 
         async def inputs() -> AsyncIterator[KnowledgeOrganizationFragmentInput]:
+            """从保存进度读取单组、初始暂存分组或下层阶段分组。"""
             if single_scope is not None:
                 if first_index == 0:
                     yield KnowledgeOrganizationFragmentInput(fragment_index=0, scope=single_scope, input_tokens=organization_scope._scope_tokens(single_scope))
@@ -266,6 +276,7 @@ async def _execute_plan_stage_with_known_groups(
         input_token_total = 0
 
         async def process(fragment: KnowledgeOrganizationFragmentInput) -> KnowledgeOrganizationFragmentResult:
+            """压缩候选并调用模型，校验组合计划并汇总输入输出 Token 数。"""
             nonlocal input_token_total, analysis_stage_count
             prepared_scope, added_analysis_stages = await organization_analysis._prepare_scope_for_model(
                 session_factory,
@@ -296,6 +307,7 @@ async def _execute_plan_stage_with_known_groups(
             if first_index < expected_count:
 
                 async def persist(result: KnowledgeOrganizationFragmentResult) -> None:
+                    """保存计划片段并记录整理结果。"""
                     await organization_stages._write_plan_fragment(session_factory, stage=stage, result=result)
                     _log_fragment_result(
                         snapshot=snapshot,
@@ -356,6 +368,7 @@ async def _execute_plan_stage_for_model(
     single_scope: tuple[KnowledgeOrganizationScopeItem, ...] | None = None,
     organization_job_id: int | None = None,
 ) -> tuple[_StageExecutionResult, int]:
+    """按单组、初始快照或下层结果准备阶段输入与分组数量，协调阶段执行和暂存释放。"""
     if single_scope is not None:
         return await _execute_plan_stage_with_known_groups(
             session_factory,

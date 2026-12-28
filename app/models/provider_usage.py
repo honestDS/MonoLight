@@ -1,3 +1,8 @@
+"""
+定义模型与外部能力请求的用量分类、请求明细和每日汇总。
+保存调用来源快照及各计量项的上报次数，供统一用量统计使用。
+"""
+
 from datetime import date, datetime
 from enum import StrEnum
 
@@ -30,6 +35,7 @@ class ProviderUsageType(StrEnum):
 
     @property
     def contributes_to_session_totals(self) -> bool:
+        # 判断是否为计入会话累计用量的主对话请求。
         return self is ProviderUsageType.MAIN_DIALOGUE
 
 

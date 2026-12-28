@@ -1,3 +1,7 @@
+"""
+解析文本文件操作的目标路径，并按操作要求核验工作区与授权目录范围。
+"""
+
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from app.core.constants import ERR_FILE_PATH_OUTSIDE_ALLOWED_DIRS
@@ -6,6 +10,7 @@ from app.core.utils.operation_directories import normalize_allowed_operation_dir
 
 
 def is_within(path: Path, root: Path) -> bool:
+    """判断目标路径是否属于给定目录范围。"""
     try:
         path.relative_to(root)
         return True
@@ -20,6 +25,7 @@ def resolve_file_tool_target_path(
     *,
     enforce_allowed_dirs: bool = True,
 ) -> Path:
+    """依据工作目录解析实际目标路径，并按本次操作要求校验允许目录。"""
     if not isinstance(path, str) or not path.strip():
         raise ValueError(t(ERR_FILE_PATH_OUTSIDE_ALLOWED_DIRS))
 

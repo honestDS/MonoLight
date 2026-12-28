@@ -1,3 +1,7 @@
+"""
+协调用户知识库手动嵌入迁移、索引修复及托管知识库随记忆修订的模型迁移提交。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -49,6 +53,7 @@ async def _load_owned_knowledge_base(
     uid: str,
     knowledge_base_id: int,
 ) -> KnowledgeBase:
+    """按用户归属加载持久化知识库。"""
     knowledge_base = await knowledge_base_crud.get(db, knowledge_base_id)
     if knowledge_base is None or knowledge_base.uid != uid or knowledge_base.id is None:
         raise ResourceNotFoundException(ERR_KB_NOT_FOUND)
@@ -62,6 +67,7 @@ async def _load_migration_runtime_config(
     *,
     lock_for_reference_write: bool = False,
 ):
+    """加载目标嵌入运行配置并将配置校验反馈转为业务参数提示。"""
     try:
         return await load_embedding_runtime_config(
             db,
@@ -79,6 +85,7 @@ def _build_user_migration_dedupe_key(
     *,
     target_signature: str,
 ) -> str:
+    """按知识库当前修订、目标配置和上次结束任务构造迁移去重键。"""
     base = f"user-kb-migration:{knowledge_base.id}:{knowledge_base.active_embedding_revision}:{target_signature}"
     if knowledge_base.migration_status in _TERMINAL_RETRY_MIGRATION_STATUSES and knowledge_base.migration_job_id is not None:
         return f"{base}:after:{knowledge_base.migration_job_id}"
@@ -93,6 +100,7 @@ async def submit_user_knowledge_base_embedding_migration(
     target_channel_id: int,
     target_model_id: str,
 ) -> KnowledgeJob:
+    """探测目标模型维度并复核当前配置，为用户知识库准备迁移任务并提交。"""
     knowledge_base = await _load_owned_knowledge_base(
         db,
         uid=uid,
@@ -175,6 +183,7 @@ async def submit_knowledge_base_repairs(
     dedupe_key: str,
     knowledge_base_id: int | None = None,
 ) -> list[KnowledgeBase]:
+    """按用户或指定知识库复用去重任务、校验当前作业状态，并以生效嵌入配置提交索引重建迁移。"""
     try:
         if knowledge_base_id is None:
             knowledge_bases = await knowledge_base_crud.get_all_by_uid(
@@ -273,6 +282,7 @@ async def submit_managed_knowledge_base_migrations_for_memory_revision(
     memory_revision: int,
     commit: bool = True,
 ) -> list[KnowledgeJob]:
+    """为用户托管知识库按记忆修订提交目标嵌入迁移，返回作业列表并按选项提交。"""
     jobs: list[KnowledgeJob] = []
     knowledge_bases = await knowledge_base_crud.lock_managed_by_uid(
         db,

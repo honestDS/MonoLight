@@ -1,3 +1,7 @@
+"""
+依据有效执行占用保存记忆作业结果和处理诊断，统一登记结束时间、回收占用并安排提交后通知。
+"""
+
 from typing import Any
 
 from sqlalchemy import update
@@ -32,6 +36,7 @@ class CRUDLongTermMemoryMutationJobTerminal:
         result: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> bool:
+        # 核对执行占用后保存已完成的作业结果并收尾关联引用
         return await self._mark_terminal(
             db,
             uid=uid,
@@ -55,6 +60,7 @@ class CRUDLongTermMemoryMutationJobTerminal:
         result: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> bool:
+        # 登记处理诊断与结束信息并释放关联记录占用
         return await self._mark_terminal(
             db,
             uid=uid,
@@ -77,6 +83,7 @@ class CRUDLongTermMemoryMutationJobTerminal:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 响应作业结束请求，保存结束状态并完成关联记录收尾
         return await self._mark_terminal(
             db,
             uid=uid,
@@ -100,6 +107,7 @@ class CRUDLongTermMemoryMutationJobTerminal:
         result: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> bool:
+        # 匹配用户领取者及有效期后保存作业结论，回收执行和变更占用并安排提交通知
         owner = _resolve_owner(owner, worker_id)
         now = await get_database_time(db)
         job_result = await db.execute(

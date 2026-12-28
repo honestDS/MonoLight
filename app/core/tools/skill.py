@@ -1,3 +1,7 @@
+"""
+提供共享技能的分页列表及包内目录浏览，向模型交付目录结构和资源路径。
+"""
+
 import json
 
 from app.core import paths
@@ -73,6 +77,7 @@ class SkillExecutor(BaseExecutor):
     requires_audit = False
 
     def __init__(self, project_root: str, uid: str = "default"):
+        """接入工具身份并绑定共享技能根目录。"""
         super().__init__(project_root, uid)
         self.skills_root = paths.SKILLS_DIR
 
@@ -84,6 +89,7 @@ class SkillExecutor(BaseExecutor):
         offset: int = 0,
         limit: int = SKILL_PAGE_DEFAULT_LIMIT,
     ) -> str:
+        """按操作分页列出技能或浏览指定包内目录，并返回结构化结果。"""
         try:
             if operation not in ("list", "browse"):
                 result = {

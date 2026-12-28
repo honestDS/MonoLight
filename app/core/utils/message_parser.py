@@ -1,3 +1,7 @@
+"""
+将持久化消息还原为内部对话协议，整理模型可见正文与后台结果，并按会话、工作和来源消息匹配补写的工具回执。
+"""
+
 import json
 from dataclasses import dataclass, field
 
@@ -17,10 +21,12 @@ from app.models.message import (
 
 
 def _is_valid_message_id(message_id: object) -> bool:
+    """判断消息标识是否为正整数。"""
     return isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0
 
 
 def _parse_json_object(content: str | None) -> dict[str, object] | None:
+    """解析消息中的 JSON 对象供后续类型校验使用。"""
     try:
         payload = json.loads(content or "")
     except (TypeError, ValueError):
@@ -29,6 +35,7 @@ def _parse_json_object(content: str | None) -> dict[str, object] | None:
 
 
 def _parse_tool_call_ids(message: Message) -> tuple[str, ...]:
+    """从助手工具调用记录中提取有效调用标识。"""
     if message.role != MessageRole.ASSISTANT or message.type != MessageType.TOOL_CALL:
         return ()
     payload = _parse_json_object(message.content)
@@ -39,6 +46,7 @@ def _parse_tool_call_ids(message: Message) -> tuple[str, ...]:
 
 
 def _parse_tool_result_shell(message: Message) -> tuple[dict[str, object], str, int | None, bool] | None:
+    """读取工具回执的结构、调用标识及显式来源消息关联。"""
     if message.role != MessageRole.TOOL or message.type != MessageType.TOOL_RESULT:
         return None
     payload = _parse_json_object(message.content)
@@ -55,6 +63,7 @@ def _parse_tool_result_shell(message: Message) -> tuple[dict[str, object], str, 
 
 
 def is_tool_result_covered_by_summary(message: Message, summary_message_id: int | None) -> bool:
+    """依据显式来源消息判断工具回执是否已纳入摘要范围。"""
     if not _is_valid_message_id(summary_message_id):
         return False
     parsed_shell = _parse_tool_result_shell(message)
@@ -79,9 +88,11 @@ class StoredToolCallState:
     latest: dict[tuple[int, str], int] = field(default_factory=dict)
 
     def _in_scope(self, message: Message) -> bool:
+        """判断消息是否属于当前用户、会话及回复工作。"""
         return message.session_id == self.session_id and message.uid == self.uid and message.work_id == self.work_id
 
     def observe(self, message: Message) -> None:
+        """跟踪范围内的工具调用与已配对回执。"""
         if not self._in_scope(message):
             return
 
@@ -108,6 +119,7 @@ class StoredToolCallState:
             self.pending.pop(key, None)
 
     def accept_late_tool_result(self, message: Message) -> tuple[int, InternalMessage] | None:
+        """核验补写回执与待配对调用的来源关系，并返回原调用消息标识及内部回执。"""
         if not self._in_scope(message) or not message.is_processed:
             return None
 
@@ -139,6 +151,7 @@ class StoredToolCallState:
 
 
 def _parse_background_task_result_message(msg: Message, content: str) -> list[InternalMessage]:
+    """按后台结果类别整理可供模型续接的正文与执行引导。"""
     try:
         payload = json.loads(content)
     except (json.JSONDecodeError, TypeError):

@@ -1,3 +1,9 @@
+"""提供 OpenAI 风格协议的通用基础能力。
+
+负责音频内容读取与编码、模型列表、错误与结束原因规范化，以及 JSON/SSE 传输。
+具体的对话载荷构造与响应转换由协议子类负责。
+"""
+
 import asyncio
 import base64
 import codecs
@@ -33,6 +39,7 @@ logger = get_logger(__name__)
 class BaseOpenAITransformer(BaseTransformer):
     @classmethod
     async def _materialize_audio_messages(cls, messages: list[InternalMessage]) -> list[InternalMessage]:
+        # 在线程中读取缺少编码数据的本地音频，构造含 Base64 的消息副本。
         materialized_messages: list[InternalMessage] = []
         for message in messages:
             if not isinstance(message.content, list):
@@ -68,10 +75,12 @@ class BaseOpenAITransformer(BaseTransformer):
 
     @staticmethod
     def _is_timeout_exception(exc: Exception) -> bool:
+        # 识别网络及异步超时异常。
         return isinstance(exc, (asyncio.TimeoutError, TimeoutError, socket.timeout, aiohttp.ServerTimeoutError))
 
     @staticmethod
     def _decode_json_payload(payload: Any) -> Any:
+        # 尝试解析 JSON 字符串，无法解析时保留原值。
         if not isinstance(payload, str):
             return payload
         try:
@@ -87,6 +96,7 @@ class BaseOpenAITransformer(BaseTransformer):
         message: str,
         status: int | None,
     ) -> LLMException:
+        # 构建包含上游错误详情和可选状态码的模型异常。
         kwargs: dict[str, Any] = {"detail": provider_error}
         if status is not None:
             kwargs["status"] = status
@@ -100,6 +110,7 @@ class BaseOpenAITransformer(BaseTransformer):
         message: str = ERR_LLM_API_RESPONSE_ERROR,
         status: int | None = None,
     ) -> None:
+        # 优先识别公共上游拒绝原因，否则抛出协议模型异常。
         rejection = build_upstream_rejection(status=status, detail=provider_error)
         if rejection is not None:
             raise rejection
@@ -111,10 +122,12 @@ class BaseOpenAITransformer(BaseTransformer):
 
     @staticmethod
     def _nonnegative_token_count(value: Any) -> int | None:
+        # 提取非布尔的非负整数 Token 计数。
         return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
     @classmethod
     def _normalize_finish_reason(cls, raw_reason: Any) -> tuple[str | None, dict[str, Any] | None]:
+        # 统一上游结束原因并保留原始值。
         if raw_reason is None:
             return None, None
 
@@ -158,6 +171,7 @@ class BaseOpenAITransformer(BaseTransformer):
         http_proxy: str | None = None,
         **kwargs,
     ) -> list[dict[str, Any]]:
+        # 查询 OpenAI 风格模型列表并提取有效模型条目。
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -212,6 +226,7 @@ class BaseOpenAITransformer(BaseTransformer):
         model_id: str,
         base_url: str,
     ) -> dict[str, Any]:
+        # 经公共请求准备发送 JSON，解析对象响应并转换上游/网络错误。
         try:
             serialized_payload = await prepare_llm_json_request(payload)
             proxy_kwargs = build_aiohttp_proxy_kwargs(http_proxy)
@@ -251,6 +266,7 @@ class BaseOpenAITransformer(BaseTransformer):
         base_url: str,
         normalize_event: Callable[[Any], tuple[dict[str, Any] | None, bool]],
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 解码 OpenAI 风格 SSE 数据行，通过回调规范化事件并按有效输出续期超时。
         loop = asyncio.get_event_loop()
         try:
             serialized_payload = await prepare_llm_json_request(payload)

@@ -48,6 +48,7 @@ TOKEN_TTL = timedelta(minutes=10)
 
 
 def _profile_digest(profile: Profile) -> str:
+    """生成选择确认所需的 Profile 身份与配置摘要。"""
     payload = {
         "id": profile.id,
         "uid": profile.uid,
@@ -60,10 +61,12 @@ def _profile_digest(profile: Profile) -> str:
 
 
 def _memory_configs(profile: Profile) -> ProfileConfig:
+    """校验并读取 Profile 配置。"""
     return ProfileConfig.model_validate(profile.configs or {})
 
 
 def _migration_is_active(store: LongTermMemoryStore | None) -> bool:
+    """依据仓库作业与状态判断迁移是否进行中。"""
     if store is None or store.migration_job_id is None:
         return False
     return store.migration_status not in {
@@ -75,6 +78,7 @@ def _migration_is_active(store: LongTermMemoryStore | None) -> bool:
 
 
 def _is_memory_confirmation_unique_integrity_error(exc: IntegrityError) -> bool:
+    """识别嵌入确认涉及的仓库与修订唯一约束校验结果。"""
     return is_unique_constraint_violation(
         exc,
         constraint_names=(
@@ -96,6 +100,7 @@ async def _preview_embedding_selection(
     embedding_channel_id: int,
     embedding_model_id: str,
 ) -> dict[str, Any]:
+    """校验 Profile 归属，探测模型维度并持久化带配置快照及期限的选择凭证，返回预览。"""
     profile = await profile_crud.get_snapshot(db, profile_id)
     if profile is None or profile.uid != uid:
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)
@@ -167,6 +172,7 @@ async def preview_embedding_selection(
     embedding_channel_id: int,
     embedding_model_id: str,
 ) -> dict[str, Any]:
+    """承接嵌入选择预览并统一处理事务收尾。"""
     try:
         return await _preview_embedding_selection(
             db,
@@ -185,6 +191,7 @@ def _profile_configs_with_active_memory(
     memory: LongTermMemoryConfig,
     store: LongTermMemoryStore,
 ) -> dict[str, Any]:
+    """合并记忆设置并同步当前生效的嵌入选择。"""
     configs = ProfileConfig.model_validate(profile.configs or {}).model_dump()
     current_memory = configs["memory"]
     memory_data = memory.model_dump(exclude_unset=True)
@@ -207,6 +214,7 @@ async def _confirm_embedding_selection(
     memory: LongTermMemoryConfig,
     embedding_selection_signature: str,
 ) -> tuple[Profile, LongTermMemoryStore]:
+    """复核并消费选择凭证，按当前运行态激活首次嵌入、复用现有选择或提交迁移作业，同步 Profile 并提交事务。"""
     profile = await profile_crud.get_snapshot(db, profile_id)
     if profile is None or profile.uid != uid:
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)
@@ -453,6 +461,7 @@ async def confirm_embedding_selection(
     memory: LongTermMemoryConfig,
     embedding_selection_signature: str,
 ) -> tuple[Profile, LongTermMemoryStore]:
+    """承接嵌入选择确认，统一处理事务收尾及并发选择校验提示。"""
     try:
         return await _confirm_embedding_selection(
             db,
@@ -472,6 +481,7 @@ async def confirm_embedding_selection(
 
 
 def build_memory_runtime(profile: Profile, store: LongTermMemoryStore | None) -> ProfileMemoryRuntime:
+    """将 Profile 开关与仓库嵌入迁移状态组装为运行信息。"""
     memory_config = _memory_configs(profile).memory
     if store is None:
         return ProfileMemoryRuntime(enabled=memory_config.enabled)
@@ -493,6 +503,7 @@ def build_memory_runtime(profile: Profile, store: LongTermMemoryStore | None) ->
 
 
 def normalize_profile_memory_config(configs: dict[str, Any], store: LongTermMemoryStore | None) -> dict[str, Any]:
+    """按当前生效嵌入校验并统一 Profile 记忆选择。"""
     profile_config = ProfileConfig.model_validate(configs)
     memory = profile_config.memory
     if store is None or store.active_embedding_revision == 0:
@@ -526,8 +537,10 @@ def normalize_profile_memory_config(configs: dict[str, Any], store: LongTermMemo
 
 
 def normalize_profile_memory_for_update(profile: Profile, configs: dict[str, Any], store: LongTermMemoryStore | None) -> dict[str, Any]:
+    """按仓库运行态规范化待更新 Profile 配置。"""
     return normalize_profile_memory_config(configs, store)
 
 
 def normalize_profile_memory_for_create(configs: dict[str, Any], store: LongTermMemoryStore | None) -> dict[str, Any]:
+    """按仓库运行态规范化待创建 Profile 配置。"""
     return normalize_profile_memory_config(configs, store)

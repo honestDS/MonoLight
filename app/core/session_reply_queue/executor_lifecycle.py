@@ -1,3 +1,7 @@
+"""
+按回复工作类型组织执行与结果交付，协调外部等待、独立消息展示及结束收尾，并同步子代理和后台任务状态。
+"""
+
 import asyncio
 import time
 from collections.abc import Callable
@@ -71,6 +75,7 @@ __all__ = [
 
 
 async def _resume_pending_external_results(work: SessionReplyWorkItem) -> None:
+    """收集当前工作关联的后台及终端观察任务，尝试续接已有外部结果。"""
     try:
         async with AsyncSessionLocal() as db:
             pending_results = await background_task_crud.list_pending_terminal_watch_results(
@@ -114,6 +119,7 @@ async def _resume_pending_external_results(work: SessionReplyWorkItem) -> None:
 
 
 async def _promote_independent_work_message(db, work: SessionReplyWorkItem, message_id: int | None) -> bool:
+    """按结果目标及确认消息类型决定独立工作消息是否归入主会话。"""
     message_work_id = await session_reply_work_item_crud.get_message_work_id(db, work)
     if message_work_id is None:
         return False
@@ -380,6 +386,7 @@ async def fail_session_reply_work(
     *,
     user_error: str | None = None,
 ) -> None:
+    """保存用户提示，结束当前工作并协调后台状态、子代理结果和工具回执收尾。"""
     async with AsyncSessionLocal() as db:
         work = await session_reply_work_item_crud.get(db, work_id)
         if work is None or work.status != SessionReplyWorkStatus.RUNNING or work.locked_by != worker_id:
@@ -477,8 +484,10 @@ async def fail_session_reply_work(
 
 
 def retry_delay_seconds(attempt_count: int) -> int:
+    """按尝试次数计算带上限的重试等待秒数。"""
     return min(300, 2 ** max(0, attempt_count - 1))
 
 
 def lease_deadline() -> int:
+    """返回当前整秒时间戳，供租约判断使用。"""
     return int(time.time())

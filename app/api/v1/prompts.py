@@ -1,3 +1,8 @@
+"""
+按账号权限管理提示词的查询、创建、修改和删除接口。
+校验提示词归属与名称，协调被 Profile 引用时的归属限制和替换确认。
+"""
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -50,12 +55,14 @@ router = APIRouter(
 
 
 async def check_admin_privilege(current_user=Depends(get_current_user)):
+    # 校验当前账号是否具备管理员权限。
     if not getattr(current_user, "is_superuser", False):
         raise ForbiddenException(ERR_ONLY_ADMIN_ALLOWED)
     return current_user
 
 
 def _is_prompt_name_integrity_error(exc: IntegrityError) -> bool:
+    # 识别提示词所属用户与名称组合重复的数据库异常。
     return is_unique_constraint_violation(
         exc,
         constraint_names=("uq_prompt_uid_name",),
@@ -70,6 +77,7 @@ async def list_prompts(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 按当前账号可见范围分页查询提示词，并补充所属用户名。
     skip = (page - 1) * size
     if getattr(current_user, "is_superuser", False):
         prompts = await prompt_crud.get_multi(db, skip=skip, limit=size)
@@ -103,6 +111,7 @@ async def create_prompt(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验目标用户和名称唯一性后创建提示词。
     is_superuser = getattr(current_user, "is_superuser", False)
     if not is_superuser and data.uid is not None and data.uid != current_user.uid:
         raise ForbiddenException(ERR_SESSION_NO_PERMISSION)
@@ -139,6 +148,7 @@ async def update_prompt(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 复核访问权限、归属和 Profile 引用后更新提示词。
     try:
         is_superuser = getattr(current_user, "is_superuser", False)
         owner = None
@@ -204,6 +214,7 @@ async def delete_prompt(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验删除权限，按需确认并替换 Profile 引用后删除提示词。
     try:
         prompt_ids = {prompt_id}
         if replacement_prompt_id is not None:

@@ -1,3 +1,7 @@
+"""
+本模块提供用户管理、登录认证、密码修改及管理员权限相关的英文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_USER_CREATED": "User added successfully",
     "MSG_USER_UPDATED": "User info updated successfully",

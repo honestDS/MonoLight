@@ -1,3 +1,7 @@
+"""
+按作业类型调度记忆处理器，复核领取身份与取消状态，并统一执行结果和调用提示契约。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
@@ -31,6 +35,7 @@ type SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 class MemoryJobExecutionError(RuntimeError):
     def __init__(self, safe_message: str, result: dict[str, Any] | None = None) -> None:
+        """校验并保存可公开执行提示及结构化结果。"""
         if not isinstance(safe_message, str):
             raise TypeError(t(ERR_MEMORY_JOB_FIELD_INVALID, field="safe_message"))
         if result is not None and not isinstance(result, dict):
@@ -67,6 +72,7 @@ class MemoryJobExecutionContext:
     session_factory: SessionFactory = AsyncSessionLocal
 
     async def checkpoint(self) -> LongTermMemoryMutationJob:
+        """按工作身份复核当前有效领取和作业取消请求，返回作业快照。"""
         if self.job.id is None or not self.job.uid or not self.worker_id:
             raise MemoryJobLeaseLostError(t(ERR_MEMORY_JOB_LEASE_UNAVAILABLE))
 
@@ -107,6 +113,7 @@ class MemoryJobExecutor:
         handlers: Mapping[LongTermMemoryMutationOperation | str, Handler] | None = None,
         session_factory: SessionFactory = AsyncSessionLocal,
     ) -> None:
+        """校验并冻结操作处理器映射及数据库会话工厂。"""
         normalized: dict[LongTermMemoryMutationOperation, Handler] = {}
         if handlers is not None:
             for raw_operation, handler in handlers.items():
@@ -122,13 +129,16 @@ class MemoryJobExecutor:
 
     @property
     def handlers(self) -> Mapping[LongTermMemoryMutationOperation, Handler]:
+        """返回只读操作处理器映射。"""
         return self._handlers
 
     @property
     def enabled_operations(self) -> frozenset[LongTermMemoryMutationOperation]:
+        """返回当前执行器支持的作业类型。"""
         return frozenset(self._handlers)
 
     async def execute_claimed(self, job: LongTermMemoryMutationJob, worker_id: str) -> MemoryJobExecutionResult:
+        """校验领取身份并调用对应处理器，复核执行资格或已保存完成状态后返回统一结果。"""
         if job.id is None:
             raise MemoryJobDeterministicError(t(ERR_MEMORY_JOB_FIELD_REQUIRED, field="id"))
         if not isinstance(job.uid, str):

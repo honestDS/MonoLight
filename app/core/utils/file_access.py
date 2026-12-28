@@ -1,3 +1,7 @@
+"""
+核验 Web 消息引用的附件与文件片段属于当前用户的临时目录，并向调用方交付通过访问检查的本地文件路径。
+"""
+
 import asyncio
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -13,10 +17,12 @@ from app.core.tools.send_file_to_user import _is_sensitive_path
 
 
 def _is_safe_directory_name(value: object) -> bool:
+    """判断用户标识是否符合单层目录名称要求。"""
     return isinstance(value, str) and bool(value) and "\x00" not in value and value not in {".", ".."} and PurePosixPath(value).name == value and PureWindowsPath(value).name == value
 
 
 def _normalize_allowed_root(normalized_temp_root: Path, directory_name: str) -> Path:
+    """解析用户目录并核验其位于指定临时根目录下。"""
     allowed_root = normalized_temp_root / directory_name
     try:
         normalized_allowed_root = allowed_root.resolve(strict=False)
@@ -33,6 +39,7 @@ def _resolve_user_temp_file_sync(
     uid: str,
     temp_root: Path,
 ) -> Path:
+    """校验用户文件的目录归属、访问范围和文件类型并返回实际路径。"""
     if not _is_safe_directory_name(uid):
         raise ParameterException(ERR_FILE_ARGUMENT_INVALID)
     if not isinstance(path, str) or not path.strip() or "\x00" in path:
@@ -59,6 +66,7 @@ def _resolve_user_temp_file_sync(
 
 
 def _is_within_root(path: Path, root: Path) -> bool:
+    """判断目标路径是否属于指定根目录范围。"""
     return path == root or root in path.parents
 
 
@@ -68,6 +76,7 @@ async def resolve_user_temp_file(
     uid: str,
     temp_root: Path | None = None,
 ) -> Path:
+    """在线程中解析并校验当前用户可访问的临时文件。"""
     temp_root = TEMP_DIR if temp_root is None else temp_root
     return await asyncio.to_thread(
         _resolve_user_temp_file_sync,
@@ -84,6 +93,7 @@ async def validate_web_message_files(
     uid: str,
     temp_root: Path | None = None,
 ) -> None:
+    """收集消息附件及文件、音频片段路径，逐项校验当前用户的访问范围。"""
     paths: list[object] = []
     for attachment in attachments or []:
         if attachment not in paths:

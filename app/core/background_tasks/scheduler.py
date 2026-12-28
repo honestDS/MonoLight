@@ -1,3 +1,7 @@
+"""
+负责到期定时任务的通知唤醒、周期补查及独立工作入队。执行时解析当前会话配置并推进任务计划，实际模型回复由回复队列负责。
+"""
+
 import asyncio
 
 from sqlalchemy import update
@@ -33,6 +37,7 @@ SCHEDULED_TASK_FETCH_LIMIT = 100
 
 class ScheduledTaskScheduler:
     def __init__(self) -> None:
+        # 初始化调度循环、在途任务集合与通知队列。
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
         self._active_dispatch_tasks: set[asyncio.Task] = set()
@@ -40,6 +45,7 @@ class ScheduledTaskScheduler:
         self._inbox = NotificationInbox()
 
     def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task:
+        # 启动或复用调度循环并触发首次扫描。
         if self._task and not self._task.done():
             return self._task
         self._stop_event.clear()
@@ -49,6 +55,7 @@ class ScheduledTaskScheduler:
         return self._task
 
     async def stop(self) -> None:
+        # 停止调度循环并取消尚未完成的派发工作。
         self._stop_event.set()
         for task in self._active_dispatch_tasks:
             task.cancel()
@@ -59,6 +66,7 @@ class ScheduledTaskScheduler:
             await asyncio.gather(*self._active_dispatch_tasks, return_exceptions=True)
 
     async def _run_loop(self) -> None:
+        # 结合任务通知、最近到期时间和补查周期派发任务并等待下一次唤醒。
         loop = asyncio.get_running_loop()
         next_reconcile_at = 0.0
         next_due_at = 0.0
@@ -94,6 +102,7 @@ class ScheduledTaskScheduler:
                 await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
 
     async def dispatch_due_tasks(self, *, task_ids: set[int] | None = None) -> None:
+        # 查询到期且未在本进程派发的任务，为各任务启动派发协程。
         async with AsyncSessionLocal() as db:
             scheduled_tasks = await scheduled_task_crud.list_due(
                 db,
@@ -110,11 +119,13 @@ class ScheduledTaskScheduler:
             task.add_done_callback(lambda completed_task, task_id=scheduled_task.id: self._dispatch_finished(task_id, completed_task))
 
     def _dispatch_finished(self, task_id: int, task: asyncio.Task) -> None:
+        # 移除结束的派发占用并唤醒调度循环。
         self._active_dispatch_tasks.discard(task)
         self._inflight_task_ids.discard(task_id)
         self._inbox.wake()
 
     async def _dispatch_one(self, scheduled_task_id: int) -> None:
+        # 加载指定定时任务并在数据库会话内处理派发。
         async with AsyncSessionLocal() as db:
             scheduled_task = await scheduled_task_crud.get(db, scheduled_task_id)
             if scheduled_task is None:
@@ -122,6 +133,7 @@ class ScheduledTaskScheduler:
             await self._dispatch_one_with_db(db, scheduled_task)
 
     async def _run_dispatch(self, scheduled_task_id: int) -> None:
+        # 执行单个派发，记录异常并等待调度重试间隔。
         try:
             await self._dispatch_one(scheduled_task_id)
         except Exception:
@@ -129,6 +141,7 @@ class ScheduledTaskScheduler:
             await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
 
     async def _dispatch_one_with_db(self, db, scheduled_task: ScheduledTask) -> None:
+        # 校验会话与当前配置，领取本次触发并更新计划，保存触发消息和独立入队工作。
         log = logger.bind(
             uid=scheduled_task.uid,
             session_id=scheduled_task.session_id,

@@ -1,3 +1,8 @@
+"""
+集中定义跨模块共用的业务限额、协议标识、消息键与工具规则。
+配置读取、消息翻译和业务流程由各调用模块负责。
+"""
+
 # 通用常量
 CONTEXT_WINDOW_TOKENS_PER_K = 1000
 CONTEXT_REQUEST_SAFETY_MARGIN_TOKENS = 256

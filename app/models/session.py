@@ -1,3 +1,8 @@
+"""
+定义会话归属、配置选择和上下文状态的持久化结构。
+保存平台来源、展示选项、摘要版本、模型请求信息和已读进度，并声明会话关联键。
+"""
+
 from datetime import datetime
 from typing import Any
 

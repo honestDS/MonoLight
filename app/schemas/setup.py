@@ -1,3 +1,8 @@
+"""
+本模块定义首次初始化的管理员、聊天渠道、模型和 Profile 输入及完成结果，复用公共校验。
+初始化数据写入和令牌签发由初始化服务负责。
+"""
+
 from typing import Annotated
 
 from pydantic import (
@@ -68,6 +73,7 @@ class SetupModelInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_chat_model_fields(self) -> "SetupModelInput":
+        # 规范化聊天模型标识与协议，并复用渠道模型条目的完整校验。
         self.model_id, self.protocol = validate_chat_model(self.model_id, self.protocol)
         ChannelModelItem(**self.model_dump(), usage=ModelUsage.CHAT)
         return self
@@ -85,6 +91,7 @@ class SetupChannelInput(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def normalize_legacy_model_input(cls, value: object) -> object:
+        # 将平铺模型字段整理成单项 model_ids 输入，保留已有模型列表。
         if not isinstance(value, dict) or "model_ids" in value:
             return value
 
@@ -94,20 +101,24 @@ class SetupChannelInput(BaseModel):
     @field_validator("base_url")
     @classmethod
     def validate_base_url_field(cls, value: str) -> str:
+        # 校验初始化聊天渠道必填 HTTP/HTTPS 地址。
         return validate_base_url(value, model_ids=[{"model_id": "setup"}])
 
     @field_validator("api_key")
     @classmethod
     def validate_api_key_field(cls, value: str) -> str:
+        # 校验必填渠道密钥并保留有效原文（不加密）。
         return validate_channel_api_key(value)
 
     @field_validator("http_proxy")
     @classmethod
     def normalize_http_proxy_field(cls, value: str | None) -> str | None:
+        # 校验并规范化可选 HTTP 代理。
         return normalize_http_proxy(value)
 
     @model_validator(mode="after")
     def validate_unique_model_ids(self) -> "SetupChannelInput":
+        # 检查初始化渠道内模型标识重复并返回当前配置。
         model_ids: set[str] = set()
         for model in self.model_ids:
             if model.model_id in model_ids:

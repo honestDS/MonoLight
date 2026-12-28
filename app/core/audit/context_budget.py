@@ -1,3 +1,8 @@
+"""
+负责审计模型请求的输入预算与文件参数、取证正文裁剪。
+只调整模型可见的请求副本或取证结果，不负责风险判断或业务工具执行。
+"""
+
 import copy
 import hashlib
 import json
@@ -36,6 +41,7 @@ AUDIT_SHELL_TOOL_SCHEMA["function"]["parameters"]["required"].append("tool_call_
 
 
 def get_audit_tool_schemas() -> list[dict[str, Any]]:
+    # 返回审计工作流允许使用的取证工具定义。
     return tools.filter_tools_for_workflow(
         [AUDIT_READ_TEXT_FILE_TOOL_SCHEMA, AUDIT_SHELL_TOOL_SCHEMA],
         TOOL_WORKFLOW_AUDIT,
@@ -43,6 +49,7 @@ def get_audit_tool_schemas() -> list[dict[str, Any]]:
 
 
 def max_input_tokens(chat_params: dict[str, Any]) -> int:
+    # 扣除输出上限和安全余量，计算审计请求可用的输入 Token 数。
     try:
         context_window_k = max(1, int(chat_params["context_window_k"]))
     except (KeyError, TypeError, ValueError):
@@ -70,10 +77,12 @@ def fit_file_tool_payload_to_context(
     model_id: str | None = None,
     protocol: str = "openai",
 ) -> dict[str, Any]:
+    # 按请求预算裁剪文件工具参数和取证正文，保留原始大小与校验信息。
     adapted_payload = copy.deepcopy(payload)
     input_limit = max_input_tokens(chat_params)
 
     def request_context_tokens(candidate_payload: dict[str, Any]) -> int:
+        # 估算含系统提示、工具定义和候选载荷的请求 Token 数。
         messages = [
             InternalMessage(role=MessageRole.SYSTEM, content=system_prompt),
             InternalMessage(role=MessageRole.USER, content=json.dumps(candidate_payload, ensure_ascii=False)),
@@ -134,6 +143,7 @@ def fit_file_tool_payload_to_context(
         return adapted_payload
 
     def payload_with_content_limit(content_limit: int) -> dict[str, Any]:
+        # 按统一正文额度构建候选载荷并记录裁剪状态及追溯信息。
         candidate_payload = copy.deepcopy(adapted_payload)
         candidate_calls = candidate_payload.get("tool_calls", [])
         for index, field_name, original_content, original_size, original_sha256 in content_fields:
@@ -196,6 +206,7 @@ def read_token_budget(
     model_id: str | None = None,
     protocol: str = "openai",
 ) -> tuple[int, int]:
+    # 返回当前请求剩余的输入 Token 额度与已用估算值。
     request_context_tokens = estimate_request_context_tokens(
         messages,
         get_audit_tool_schemas(),
@@ -209,6 +220,7 @@ def build_read_tool_message(
     tool_call_id: str,
     read_result: dict[str, Any],
 ) -> InternalMessage:
+    # 将取证结果序列化为对应工具调用的内部回执消息。
     return InternalMessage(
         role=MessageRole.TOOL,
         tool_call_id=tool_call_id,
@@ -225,6 +237,7 @@ def fit_read_result_to_context(
     model_id: str | None = None,
     protocol: str = "openai",
 ) -> dict[str, Any]:
+    # 按完整请求预算裁剪单次取证正文并更新读取大小和截断标记。
     content = read_result.get("content")
     if not isinstance(content, str):
         return read_result

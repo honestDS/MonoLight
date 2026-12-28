@@ -1,3 +1,7 @@
+"""
+集中导出知识作业提交、消费、执行及嵌入迁移入口，提供执行上下文、结果和业务异常类型。
+"""
+
 from app.core.knowledge_jobs.consumer import KnowledgeJobConsumer, create_knowledge_job_consumer
 from app.core.knowledge_jobs.executor import (
     KnowledgeJobCancelledError,

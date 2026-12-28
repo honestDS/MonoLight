@@ -1,3 +1,8 @@
+"""
+协调已完成摘要阶段的分组合并、逐层归约和再次精炼，
+管理阶段记录并校验实际压缩效果。
+"""
+
 import hashlib
 import json
 from dataclasses import dataclass
@@ -69,6 +74,7 @@ class CompletedSummaryResult:
 
 
 def merge_fragment_prompt(fragment: SummaryFragmentInput) -> str:
+    """组装已完成摘要片段的合并请求。"""
     return build_context_summary_prompt(
         summary_fragments=json.loads(fragment.content)["summary_fragments"],
     )
@@ -82,6 +88,7 @@ def build_reduction_stage_identity(
     refinement_index: int,
     max_group_tokens: int | None = None,
 ) -> tuple[str, str]:
+    """根据下层阶段、模型和分组参数生成归约阶段标识。"""
     model_payload = json.dumps(
         {
             "channel_id": model.channel_id,
@@ -121,6 +128,7 @@ async def measure_completed_stage_tokens(
     *,
     model: ContextSummaryModelSnapshot,
 ) -> int:
+    """按所选模型统计已完成阶段的摘要正文用量。"""
     total_tokens = 0
     async for fragment in iter_completed_lower_stage_fragments(
         work_dedupe_key=stage.work_dedupe_key,
@@ -134,6 +142,7 @@ async def measure_completed_stage_tokens(
 
 
 async def measure_running_stage_tokens(stage: ContextSummaryStage) -> int:
+    """汇总当前阶段已保存片段的用量。"""
     async with AsyncSessionLocal() as fragment_db:
         result = await fragment_db.execute(
             select(func.coalesce(func.sum(ContextSummaryFragment.token_count), 0)).where(
@@ -146,6 +155,7 @@ async def measure_running_stage_tokens(stage: ContextSummaryStage) -> int:
 
 
 async def read_single_completed_summary(stage: ContextSummaryStage) -> str:
+    """校验最终阶段由单个完整片段组成并读取其正文。"""
     fragments = iter_completed_lower_stage_fragments(
         work_dedupe_key=stage.work_dedupe_key,
         lower_stage_key=stage.stage_key,
@@ -168,6 +178,7 @@ async def create_reduction_stage(
     refinement_index: int,
     max_group_tokens: int | None = None,
 ) -> ContextSummaryStage:
+    """创建或复用关联下层摘要的归约阶段并复核阶段配置。"""
     stage_key, model_key = build_reduction_stage_identity(
         lower_stage=lower_stage,
         model=model,
@@ -225,6 +236,7 @@ async def execute_reduction_stage(
     concurrency: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> ContextSummaryStage:
+    """按模型容量分组合并下层摘要、保存结果并校验缩减后标记阶段完成。"""
     from app.core.utils.context_summary.stage import (
         call_fixed_summary_model,
         invalidate_summary_stage,
@@ -305,6 +317,7 @@ async def execute_reduction_stage(
     )
 
     async def process_group(group: SummaryFragmentInput) -> SummaryFragmentResult:
+        """复核任务资格和输入预算并生成单组摘要。"""
         await ensure_context_summary_work_valid(work_validity_checker)
         prompt = merge_fragment_prompt(group)
         if not model.accepts_prompt_tokens(estimate_context_summary_prompt_tokens(model, prompt)):
@@ -374,6 +387,7 @@ async def reduce_completed_summary_stage_result(
     safety_margin_tokens: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> CompletedSummaryResult:
+    """逐层选择渠道合并摘要直至形成单片结果并返回阶段。"""
     lower_stage = initial_stage
     refinement_index = 0
 
@@ -435,6 +449,7 @@ async def execute_refinement_stage(
     refinement_index: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> ContextSummaryStage:
+    """对单片摘要执行再次精炼并保存通过缩减检查的阶段。"""
     from app.core.utils.context_summary.stage import (
         call_fixed_summary_model,
         invalidate_summary_stage,
@@ -524,6 +539,7 @@ async def refine_completed_summary_stage(
     refinement_index: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> CompletedSummaryResult:
+    """按渠道优先级精炼已完成阶段并返回摘要及阶段信息。"""
     excluded_priorities: set[int] = set()
     last_model_error: LLMRequestRejectedException | ContextSummaryOutputBudgetError | None = None
     while True:
@@ -575,6 +591,7 @@ async def reduce_completed_summary_stage(
     safety_margin_tokens: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> str:
+    """通过逐层归约入口取得最终摘要正文。"""
     result = await reduce_completed_summary_stage_result(
         db,
         profile=profile,

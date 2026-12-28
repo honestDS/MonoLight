@@ -1,3 +1,8 @@
+"""说明 SQLite 连接参数与版本校验、数据库完整性检查及启动恢复协调职责。
+
+本模块负责注册 SQLite 连接初始化配置、执行完整性校验，并在启动阶段协调损坏数据库的释放、恢复与复查；实际的损坏文件恢复由 sqlite_recovery 模块执行。
+"""
+
 import asyncio
 import sqlite3
 from contextlib import closing
@@ -18,6 +23,7 @@ class SQLiteIntegrityError(RuntimeError):
 
 
 def _file_database_path(database_engine: AsyncEngine) -> Path | None:
+    # 识别普通磁盘 SQLite 库路径，并排除内存库和 URI 连接。
     database = database_engine.url.database
     if database_engine.dialect.name != "sqlite" or not database or database == ":memory:" or database.startswith("file:") or database_engine.url.query.get("uri") in (True, "true", "1"):
         return None
@@ -25,6 +31,7 @@ def _file_database_path(database_engine: AsyncEngine) -> Path | None:
 
 
 def _check_sqlite_file_integrity(path: Path) -> None:
+    # 以只查询方式检查现有文件完整性，保留 WAL 并在损坏时抛出专用异常。
     try:
         with closing(
             sqlite3.connect(
@@ -50,6 +57,7 @@ def _check_sqlite_file_integrity(path: Path) -> None:
 
 
 def configure_sqlite_engine(database_engine: AsyncEngine) -> None:
+    # 为 SQLite 引擎注册连接初始化事件。
     if database_engine.dialect.name != "sqlite":
         return
 
@@ -57,6 +65,7 @@ def configure_sqlite_engine(database_engine: AsyncEngine) -> None:
 
     @event.listens_for(database_engine.sync_engine, "connect")
     def _configure_sqlite_connection(dbapi_connection, _connection_record) -> None:
+        # 校验 SQLite 版本与来源，并配置 WAL、同步、等待和外键选项。
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("SELECT sqlite_version(), sqlite_source_id()")
@@ -71,6 +80,7 @@ def configure_sqlite_engine(database_engine: AsyncEngine) -> None:
 
 
 async def check_sqlite_integrity(database_engine: AsyncEngine) -> None:
+    # 通过异步引擎检查 SQLite 完整性，并将损坏结果转换为专用异常。
     if database_engine.dialect.name != "sqlite":
         return
 
@@ -93,6 +103,7 @@ async def check_sqlite_integrity(database_engine: AsyncEngine) -> None:
 
 
 async def prepare_sqlite_database(database_engine: AsyncEngine) -> None:
+    # 启动前校验 SQLite，磁盘文件损坏时释放连接、调用恢复并复查。
     path = _file_database_path(database_engine)
     try:
         if path is None or not await asyncio.to_thread(path.is_file):

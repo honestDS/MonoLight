@@ -1,3 +1,7 @@
+"""
+统一校验间隔与日历定时规则、明确时区和执行方式，并计算供调度与预览使用的后续执行时间。
+"""
+
 import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,6 +20,7 @@ _HASH_EXPRESSION = re.compile(r"^(?:h|r)(?:\(\d+-\d+\))?(?:/\d+)?$")
 
 
 def normalize_cron_expression(expression: str) -> str:
+    """校验固定五字段日历规则并统一空白及字母形式。"""
     if not isinstance(expression, str) or len(expression) > 255:
         raise ParameterException(message=ERR_SCHEDULED_TASK_CRON_INVALID)
 
@@ -40,6 +45,7 @@ def validate_schedule(
     timezone: str | None,
     run_once: bool = False,
 ) -> str | None:
+    """校验间隔或日历规则及其时区和单次执行要求，返回规范日历表达。"""
     has_interval = interval_seconds is not None
     has_cron = cron_expression is not None
     if has_interval == has_cron:
@@ -88,6 +94,7 @@ def get_next_run_times(
     after: datetime | None = None,
     count: int = 3,
 ) -> list[datetime]:
+    """从指定基准时间计算间隔或日历规则对应的后续执行时间。"""
     normalized = validate_schedule(
         interval_seconds=interval_seconds,
         cron_expression=cron_expression,

@@ -1,3 +1,8 @@
+"""
+整理计划的更新或合并分组提交子作业，复核父作业、源记录版本、目标唯一性和仓库修订，
+并在分组事务中保存来源占用。
+"""
+
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -47,6 +52,7 @@ class MemoryJobOrganizationChild:
         policy_version: int,
         commit: bool = False,
     ) -> LongTermMemoryMutationJob | None:
+        """复核整理分组的快照及目标占用，创建或复用一致子作业并占用来源记录，返回可继续发布的作业。"""
         from app.core.memory.errors import MemoryConflictError, MemoryValidationError
         from app.core.memory.identifiers import (
             build_memory_active_mutation_key,

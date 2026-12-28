@@ -1,3 +1,7 @@
+"""
+保存终端运行状态、进程身份与审计结果，汇总观察订阅及控制命令的结束结果，并协调租约释放和会话清理。
+"""
+
 import asyncio
 from typing import Any
 
@@ -48,6 +52,7 @@ def _build_output_waiter_results(
     latest_offset: int,
     oldest_available_offset: int,
 ) -> dict[str, dict[str, Any]]:
+    """按各等待工作的字节位置切分原始输出并保留对应工作身份。"""
     if not isinstance(waiters, dict):
         return {}
 
@@ -83,6 +88,7 @@ class TerminalSessionRuntimeState:
         exit_code: int | None = None,
         failure_reason: str | None = None,
     ) -> None:
+        """按当前租约保存运行快照，并协调审计结束、观察结果与确认展示。"""
         if self._status is status and status in TERMINAL_SESSION_FINAL_STATUSES:
             return
 
@@ -145,6 +151,7 @@ class TerminalSessionRuntimeState:
                     )
 
     async def _persist_runtime_loss(self, db, *, failure_reason: str | None) -> None:
+        """按驱动持有情况保存终端运行结束的观察结果。"""
         from app.core.background_tasks.terminal_watch_coordinator import (
             persist_terminal_completion,
             persist_terminal_loss,
@@ -180,6 +187,7 @@ class TerminalSessionRuntimeState:
         )
 
     async def _finalize_after_run(self, *, process_closed: bool = True) -> None:
+        """根据执行归属和进程关闭情况保存收尾结果、释放领取记录或清理会话。"""
         if self._status not in TERMINAL_SESSION_FINAL_STATUSES and not self._lease_lost_confirmed:
             try:
                 await self._update_runtime_snapshot(
@@ -235,6 +243,7 @@ class TerminalSessionRuntimeState:
         exit_code: int | None,
         failure_reason: str | None,
     ) -> dict[str, Any]:
+        """汇总保留输出、各观察订阅条件及等待工作对应的终端结束内容。"""
         watches = await background_task_crud.list_terminal_watches(
             db,
             uid=terminal_session.uid,
@@ -382,6 +391,7 @@ class TerminalSessionRuntimeState:
         return content
 
     async def _persist_completion_and_cleanup(self, *, process_closed: bool = True) -> None:
+        """保存终端与待交付命令的完成结果，并在进程已关闭时清理会话。"""
         if self._lease_lost_confirmed or self._status not in TERMINAL_SESSION_FINAL_STATUSES:
             return
 
@@ -477,6 +487,7 @@ class TerminalSessionRuntimeState:
             await db.commit()
 
     def _get_output_buffer(self) -> TerminalOutputBufferState:
+        """从当前驱动或保存的会话记录读取输出范围。"""
         driver = self._driver
         if driver is None:
             return TerminalOutputBufferState(
@@ -489,6 +500,7 @@ class TerminalSessionRuntimeState:
         return driver.resource_snapshot().output_buffer
 
     async def _await_wait_task(self) -> None:
+        """等待已启动的进程等待任务完成。"""
         wait_task = self._wait_task
         if wait_task is None:
             return

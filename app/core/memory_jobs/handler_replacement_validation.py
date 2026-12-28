@@ -1,3 +1,8 @@
+"""
+校验容量替换作业的发布数据、候选记录、仓库快照和实时容量，
+复核发布期间生效嵌入的一致性。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -46,6 +51,7 @@ __all__ = []
 
 
 def _validate_replacement_candidate_payload(value: Any) -> _MemoryReplacementCandidateSnapshot:
+    """校验候选标识、版本、向量及记录快照并构建候选对象。"""
     if not isinstance(value, dict) or set(value) != _REPLACEMENT_CANDIDATE_FIELDS:
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
     memory_id = _require_positive_int(value.get("memory_id"), message_key=ERR_MEMORY_JOB_PAYLOAD_INVALID)
@@ -71,6 +77,7 @@ def _validate_replacement_candidate_payload(value: Any) -> _MemoryReplacementCan
 
 
 def _validate_replacement_store_payload(value: Any) -> _MemoryReplacementStoreSnapshot:
+    """校验替换时生效嵌入、满容量及索引状态并构建仓库快照。"""
     if not isinstance(value, dict) or set(value) != _REPLACEMENT_STORE_FIELDS:
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
 
@@ -143,6 +150,7 @@ def _validate_replacement_store_payload(value: Any) -> _MemoryReplacementStoreSn
 def _validate_replacement_payload(
     job: LongTermMemoryMutationJob,
 ) -> tuple[dict[str, Any], _MemoryReplacementCandidateSnapshot, _MemoryReplacementStoreSnapshot]:
+    """统一校验新发布内容、来源及替换候选和仓库数据。"""
     payload = _payload(job)
     if set(payload) != _REPLACEMENT_PAYLOAD_FIELDS:
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
@@ -170,6 +178,7 @@ def _validate_replacement_candidate_record(
     job_id: int,
     candidate: _MemoryReplacementCandidateSnapshot,
 ) -> None:
+    """复核候选记录归属、版本、索引、固定状态及作业占用与快照一致。"""
     if (
         record is None
         or record.uid != uid
@@ -194,6 +203,7 @@ def _validate_replacement_candidate_record(
 
 
 def _enum_value(value: Any) -> Any:
+    """统一枚举值表示。"""
     return getattr(value, "value", value)
 
 
@@ -201,6 +211,7 @@ def _validate_replacement_store_snapshot(
     store: Any,
     expected: _MemoryReplacementStoreSnapshot,
 ) -> None:
+    """比较当前仓库配置及状态与提交快照，提供再次执行所需提示。"""
     _validate_active_store(store)
     try:
         actual_index_status = LongTermMemoryIndexStatus(store.index_status).value
@@ -247,6 +258,7 @@ async def _validate_replacement_capacity(
     uid: str,
     store: _MemoryReplacementStoreSnapshot,
 ) -> None:
+    """复核实时记忆占用是否满足满容量替换条件。"""
     capacity = await load_memory_capacity_snapshot(db, uid, store.max_active_records)
     if capacity.is_over_limit:
         raise _deterministic(ERR_MEMORY_OVER_LIMIT)
@@ -257,6 +269,7 @@ async def _validate_replacement_capacity(
 
 
 def _validate_active_store(store: Any) -> tuple[int, str, int, str, int, str, int]:
+    """校验生效嵌入及容量配置并返回运行字段。"""
     channel_id = getattr(store, "active_embedding_channel_id", None)
     model_id = getattr(store, "active_embedding_model_id", None)
     dimensions = getattr(store, "active_embedding_dimensions", None)
@@ -294,6 +307,7 @@ def _validate_active_store(store: Any) -> tuple[int, str, int, str, int, str, in
 
 
 def _store_matches_snapshot(store: Any, snapshot: _MemoryPublicationSnapshot) -> None:
+    """校验当前生效嵌入与发布快照一致。"""
     values = (
         getattr(store, "active_embedding_channel_id", None),
         getattr(store, "active_embedding_model_id", None),

@@ -1,3 +1,8 @@
+"""
+定义知识库嵌入迁移的增量记录，保存来源、变更顺序、操作类型和应用状态。
+迁移期间的增量登记与应用由知识领域及知识作业服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 

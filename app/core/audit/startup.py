@@ -1,3 +1,8 @@
+"""
+负责启动时处理过期待确认记录和中断的审计准备、执行状态。
+同步相关后台任务与确认消息，返回各类恢复记录的数量。
+"""
+
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +24,7 @@ class AuditStartupRecoveryResult:
 
 
 async def recover_audit_state(db: AsyncSession) -> AuditStartupRecoveryResult:
+    # 恢复过期和中断的审计状态，同步后台任务与确认消息，并汇总处理数量。
     expired_records = [(record.id, record.language) for record in await audit_crud.list_expired_pending_confirmations(db) if record.id is not None]
     preparing_records = [record.id for record in await audit_crud.list_records_by_status(db, AuditRecordStatus.PREPARING) if record.id is not None]
     interrupted_records = [(record.id, record.uid, record.session_id, record.language) for record in await audit_crud.list_records_by_status(db, AuditRecordStatus.EXECUTING) if record.id is not None]

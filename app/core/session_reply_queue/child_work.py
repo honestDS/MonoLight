@@ -1,3 +1,7 @@
+"""
+为前台工作提供子代理创建、续接消息、结果查询、取消与共享看板操作，维护父子工作身份及轮次上下文，并协调结果交付。
+"""
+
 import hashlib
 from copy import deepcopy
 from typing import Any
@@ -80,6 +84,7 @@ async def _load_claimed_work(
     profile_id: int,
     lock_claim: bool = True,
 ) -> SessionReplyWorkItem:
+    """读取当前执行上下文对应工作并核对归属，按需锁定执行权。"""
     db_info = getattr(db, "info", None)
     claim_info = db_info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY) if isinstance(db_info, dict) else None
     if not isinstance(claim_info, tuple) or len(claim_info) != 2 or not isinstance(claim_info[0], int) or isinstance(claim_info[0], bool) or claim_info[0] <= 0 or not isinstance(claim_info[1], str) or not claim_info[1].strip():
@@ -106,6 +111,7 @@ async def _load_parent(
     session_id: str,
     profile_id: int,
 ) -> SessionReplyWorkItem:
+    """核对当前工作为可派发子代理的前台父工作。"""
     parent = await _load_claimed_work(
         db,
         uid=uid,
@@ -126,6 +132,7 @@ async def _get_scoped_subagent(
     profile_id: int,
     touch: bool = True,
 ):
+    """在用户、会话与配置范围内锁定子代理并按需更新访问时间。"""
     subagent = await subagent_crud.get_scoped(
         db,
         subagent_id=subagent_id,
@@ -149,6 +156,7 @@ async def post_subagent_board(
     stage: str,
     content: str,
 ) -> dict[str, Any]:
+    """核对子代理活动轮次后保存阶段帖子，并尝试通知父工作。"""
     try:
         work = await _load_claimed_work(
             db,
@@ -216,6 +224,7 @@ async def read_subagent_board(
     profile_id: int,
     subagent_id: str,
 ) -> dict[str, Any]:
+    """核对父工作访问范围并返回指定子代理共享看板帖子。"""
     try:
         await _load_parent(
             db,
@@ -257,6 +266,7 @@ async def read_subagent_board(
 
 
 def build_subagent_queued_result(call: SubagentToolCall) -> dict[str, Any]:
+    """生成包含子代理和轮次标识的排队回执。"""
     return {
         "subagent_id": call.subagent_id,
         "work_id": call.child_work_id,
@@ -265,6 +275,7 @@ def build_subagent_queued_result(call: SubagentToolCall) -> dict[str, Any]:
 
 
 def _log_subagent_message(subagent: Subagent, call: SubagentToolCall, message: str) -> None:
+    """在子代理工作日志上下文中记录父代理发送的指令。"""
     with agent_log_context(
         subagent_name=subagent.name,
         uid=subagent.uid,
@@ -283,6 +294,7 @@ async def _existing_submission(
     session_id: str,
     profile_id: int,
 ) -> dict[str, Any]:
+    """核对子代理归属并返回已有调用的排队回执。"""
     await _get_scoped_subagent(
         db,
         subagent_id=call.subagent_id,
@@ -299,6 +311,7 @@ async def _load_previous_round_context(
     *,
     previous_work: SessionReplyWorkItem,
 ) -> tuple[dict[str, Any], list[Message]]:
+    """恢复前轮检查点或专属历史，补入结果与待处理消息并返回续接材料。"""
     previous_checkpoint = await session_reply_work_item_crud.get_checkpoint(db, previous_work.id)
     checkpoint = deepcopy(previous_checkpoint) if isinstance(previous_checkpoint, dict) else {}
     checkpoint_messages = checkpoint.get("messages")
@@ -365,6 +378,7 @@ async def _start_subagent_round(
     arguments: dict[str, Any],
     previous_work: SessionReplyWorkItem | None = None,
 ) -> SubagentToolCall:
+    """创建子代理轮次、独立工作和指令消息，继承可信身份并按需恢复前轮上下文。"""
     locked_profile = await profile_crud.lock_for_runtime_use(
         db,
         profile_id=profile_id,
@@ -503,6 +517,7 @@ async def create_subagent(
     name: str,
     message: str,
 ) -> dict[str, Any]:
+    """按原调用复用提交，或创建子代理首轮工作并返回排队回执。"""
     parent = await _load_parent(
         db,
         uid=uid,
@@ -554,6 +569,7 @@ async def send_subagent_message(
     subagent_id: str,
     message: str,
 ) -> dict[str, Any]:
+    """向活动轮次追加指令或承接前轮启动新轮次，并协调父工作汇报关联。"""
     try:
         parent = await _load_parent(
             db,
@@ -670,6 +686,7 @@ async def cancel_subagent(
     subagent_id: str,
     work_id: int | None = None,
 ) -> dict[str, Any]:
+    """结束指定子代理轮次，协调确认、后台任务和终端清理，并交付最终结果。"""
     try:
         await _load_parent(
             db,
@@ -793,6 +810,7 @@ async def list_subagents(
     session_id: str,
     profile_id: int,
 ) -> dict[str, Any]:
+    """核对父工作范围后列出当前活动子代理及轮次状态。"""
     await _load_parent(
         db,
         uid=uid,
@@ -833,6 +851,7 @@ async def query_subagent_result(
     subagent_id: str,
     work_id: int | None = None,
 ) -> dict[str, Any]:
+    """核对访问范围并返回指定或最新已完成轮次结果。"""
     await _load_parent(
         db,
         uid=uid,

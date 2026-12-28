@@ -1,3 +1,7 @@
+"""
+负责 OpenAI Responses 请求与内部消息的双向转换，处理文本、思考元数据、工具调用及生成图像，协调流式增量与完成快照，并复用协议基类完成传输。
+"""
+
 import json
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -24,6 +28,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _extract_provider_error(cls, provider_error: Any) -> dict[str, Any]:
+        # 从响应或事件的嵌套结构提取上游错误。
         payload = cls._decode_json_payload(provider_error)
         if not isinstance(payload, dict):
             return {}
@@ -45,6 +50,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         message: str,
         status: int | None,
     ) -> LLMException:
+        # 识别上下文超限并构造专用或共用协议异常。
         error = cls._extract_provider_error(provider_error)
         code = error.get("code")
         if isinstance(code, str) and code.strip().lower() == cls._CONTEXT_LENGTH_ERROR_CODE:
@@ -77,6 +83,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 读取音频内容并构造非流式请求后规范化用量。
         headers = build_model_request_headers(api_key, custom_headers)
         request_messages = await self._materialize_audio_messages(messages)
         payload = self._request_payload(
@@ -120,6 +127,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 维护本次流的增量与补发标记并输出规范化事件。
         headers = build_model_request_headers(api_key, custom_headers)
         request_messages = await self._materialize_audio_messages(messages)
         payload = self._request_payload(
@@ -147,6 +155,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         image_output_ids: set[str] = set()
 
         def normalize_event(event: Any) -> tuple[dict[str, Any] | None, bool]:
+            # 将当前流的跟踪集合传入事件转换器。
             return self._normalize_stream_event(
                 event,
                 argument_delta_indexes=argument_delta_indexes,
@@ -174,6 +183,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def to_provider(cls, internal_messages: list[InternalMessage], **kwargs) -> list[dict[str, Any]]:
+        # 按目标来源筛选协议附加信息，转换思考条目、消息、工具调用和工具结果。
         source = build_provider_source(
             channel_id=kwargs.get("channel_id"),
             model_id=kwargs.get("model_id"),
@@ -225,6 +235,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _reasoning_content_from_output(cls, output: Any) -> str | None:
+        # 优先提取思考原文，缺少时回退到思考摘要。
         if not isinstance(output, list):
             return None
         summary_parts: list[str] = []
@@ -243,6 +254,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _responses_generated_images(cls, output: Any) -> list[InternalGeneratedImage]:
+        # 提取完成图像，校验标识、内容字段和输出格式并按标识去重。
         if not isinstance(output, list):
             return []
 
@@ -277,6 +289,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def from_provider(cls, provider_response: Any) -> InternalMessage:
+        # 将输出条目解析为内部正文、思考、拒绝、工具和图像消息。
         output = provider_response.get("output") if isinstance(provider_response, dict) else None
         if not isinstance(output, list):
             raise LLMException(ERR_LLM_EMPTY_RESPONSE)
@@ -340,6 +353,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def to_internal_response(cls, provider_response: Any, default_model: str, **kwargs: Any) -> InternalResponse:
+        # 处理响应错误并封装模型、消息、用量和结束信息。
         if not isinstance(provider_response, dict):
             return super().to_internal_response(provider_response, default_model, **kwargs)
         if provider_response.get("status") == "failed" or provider_response.get("error"):
@@ -359,6 +373,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _responses_tool_call_provider_metadata(cls, item: dict[str, Any]) -> dict[str, Any] | None:
+        # 提取工具调用中供后续请求回传的附加协议字段。
         metadata = {key: value for key, value in item.items() if key not in {"call_id", "name", "arguments"}}
         if not metadata:
             return None
@@ -366,6 +381,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _responses_output_metadata(cls, output: Any) -> list[dict[str, Any]]:
+        # 提取输出附加信息，移除正文、拒绝正文和图像结果并保留思考条目。
         if not isinstance(output, list):
             return []
 
@@ -404,6 +420,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _responses_message_provider_metadata(cls, output: Any) -> dict[str, Any] | None:
+        # 以协议标记包装输出附加信息，空信息返回 None。
         output_metadata = cls._responses_output_metadata(output)
         if not output_metadata:
             return None
@@ -414,6 +431,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _responses_provider_metadata(cls, response: dict[str, Any]) -> dict[str, Any] | None:
+        # 提取统一字段之外的响应附加信息。
         response_metadata = {key: value for key, value in response.items() if key not in {"output", "model", "usage", "status", "incomplete_details", "error"}}
         if not response_metadata:
             return None
@@ -428,6 +446,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         response: dict[str, Any],
         message: InternalMessage | None = None,
     ) -> tuple[str | None, dict[str, Any] | None]:
+        # 结合响应状态、工具和拒绝确定结束原因并保留详情。
         status = response.get("status")
         incomplete_details = response.get("incomplete_details")
         error = response.get("error")
@@ -465,6 +484,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @staticmethod
     def _responses_output_has_refusal(output: Any) -> bool:
+        # 检查输出消息是否含有非空拒绝文本。
         if not isinstance(output, list):
             return False
         for item in output:
@@ -477,6 +497,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _raise_response_error(cls, response: dict[str, Any]) -> None:
+        # 优先处理上下文超限，再转换响应失败异常。
         provider_error = cls._extract_provider_error(response)
         provider_code = provider_error.get("code")
         if isinstance(provider_code, str) and provider_code.strip().lower() == cls._CONTEXT_LENGTH_ERROR_CODE:
@@ -493,6 +514,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         messages: list[InternalMessage],
         tools: list[dict[str, Any]] | None,
     ) -> dict[str, Any]:
+        # 构造本地估算使用的 Responses 输入及工具载荷。
         payload: dict[str, Any] = {"input": cls.to_provider(messages, model_id=model_id, channel_id=channel_id)}
         if tools:
             payload["tools"] = cls._convert_tools(tools)
@@ -514,6 +536,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         reasoning_effort: Any = None,
         cache_key: str | None = None,
     ) -> dict[str, Any]:
+        # 组装输入、输出上限、思考、工具和缓存参数，并关闭上游响应存储。
         payload: dict[str, Any] = {
             "model": model_id,
             "input": cls.to_provider(messages, model_id=model_id, channel_id=channel_id),
@@ -541,6 +564,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @staticmethod
     def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # 将聊天函数工具转换为 Responses 结构并保留其他工具类型。
         converted: list[dict[str, Any]] = []
         for tool in tools:
             function = tool.get("function") if isinstance(tool, dict) else None
@@ -560,6 +584,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _content_as_input(cls, content: Any) -> Any:
+        # 将文本、图像、音频和文件内容转换为 Responses 输入部分。
         if not isinstance(content, list):
             return content
         converted: list[dict[str, Any]] = []
@@ -599,6 +624,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _content_as_text(cls, content: Any) -> str:
+        # 将工具内容转换为纯文本或紧凑序列化文本。
         if isinstance(content, str):
             return content
         if content is None:
@@ -624,6 +650,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @staticmethod
     def _stringify(value: Any) -> str:
+        # 将值转换为紧凑 JSON 文本，失败时使用字符串表示。
         if isinstance(value, str):
             return value
         try:
@@ -633,6 +660,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _normalize_responses_usage(cls, usage: Any) -> dict[str, Any]:
+        # 将输入、输出、总量和缓存 Token 规范化为有效计数并保留其他用量信息。
         normalized = dict(usage) if isinstance(usage, dict) else {}
         input_details = normalized.get("input_tokens_details")
         cached_tokens = input_details.get("cached_tokens") if isinstance(input_details, dict) else None
@@ -648,6 +676,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _terminal_message_snapshot(cls, output: Any) -> InternalMessage | None:
+        # 从完成输出构造正文与拒绝内容的助手消息快照。
         if not isinstance(output, list):
             return None
         text_parts: list[str] = []
@@ -694,6 +723,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
         reasoning_fallback_indexes: set[tuple[str, int | str | None, int | str | None]] | None = None,
         image_output_ids: set[str] | None = None,
     ) -> tuple[dict[str, Any] | None, bool]:
+        # 转换各类流事件，跟踪增量与补发状态并返回有效输出标记。
         if not isinstance(event, dict):
             return None, False
         text_delta_indexes = text_delta_indexes if text_delta_indexes is not None else set()
@@ -888,6 +918,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @staticmethod
     def _output_index(event: dict[str, Any]) -> int | str | None:
+        # 规范化输出项索引用于状态定位。
         output_index = event.get("output_index")
         if isinstance(output_index, bool):
             return str(output_index)
@@ -897,6 +928,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @staticmethod
     def _tool_call_identity(event: dict[str, Any], item: dict[str, Any] | None = None) -> str | None:
+        # 按协议优先级选择条目标识和调用标识。
         for value in (
             item.get("id") if item is not None else None,
             event.get("item_id"),
@@ -911,6 +943,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _argument_event_key(cls, event: dict[str, Any], item: dict[str, Any] | None = None) -> tuple[str, int | str | None]:
+        # 优先用工具身份，否则用输出索引构造参数片段键。
         tool_call_id = cls._tool_call_identity(event, item)
         if tool_call_id is not None:
             return "id", tool_call_id
@@ -918,6 +951,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _content_part_index(cls, event: dict[str, Any]) -> tuple[int | str | None, int | str | None]:
+        # 组合输出项与内容索引定位文本部分。
         content_index = event.get("content_index")
         if isinstance(content_index, bool):
             content_index = str(content_index)
@@ -927,6 +961,7 @@ class OpenAIResponsesTransformer(BaseOpenAITransformer):
 
     @classmethod
     def _raise_event_error(cls, event: dict[str, Any]) -> None:
+        # 将流失败事件转换为上下文超限或模型连接异常。
         provider_error = cls._extract_provider_error(event)
         provider_code = provider_error.get("code")
         if isinstance(provider_code, str) and provider_code.strip().lower() == cls._CONTEXT_LENGTH_ERROR_CODE:

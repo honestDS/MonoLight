@@ -1,3 +1,7 @@
+"""
+整理后台工具执行值与有界摘要，并构建统一的后台任务处理结果。
+"""
+
 import json
 from typing import Any
 
@@ -10,6 +14,7 @@ def normalize_execution_value(
     value: Any,
     active_container_ids: set[int] | None = None,
 ) -> Any:
+    """递归转换执行值为可序列化数据，并标识循环引用。"""
     active_ids = active_container_ids if active_container_ids is not None else set()
     if isinstance(value, str):
         return value
@@ -41,6 +46,7 @@ def serialize_execution_summary(
     *,
     max_chars: int = 1000,
 ) -> str:
+    """序列化执行值并按字符预算保留摘要。"""
     if isinstance(value, str):
         try:
             parsed = json.loads(value)
@@ -63,6 +69,7 @@ def serialize_execution_summary(
 
 
 def build_background_task_success_result(tool_name: str, content: Any) -> dict[str, Any]:
+    """组装工具执行成功的统一后台任务结果。"""
     return BackgroundTaskResult(
         status="succeeded",
         tool_name=tool_name,
@@ -72,6 +79,7 @@ def build_background_task_success_result(tool_name: str, content: Any) -> dict[s
 
 
 def build_background_task_failure_result(tool_name: str, error: str) -> dict[str, Any]:
+    """组装包含工具名称和处理原因的后台任务结果。"""
     return BackgroundTaskResult(
         status="failed",
         tool_name=tool_name,

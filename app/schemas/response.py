@@ -1,3 +1,8 @@
+"""
+定义统一接口响应、分页、文件投递信息和模型对话返回结构，并提供按当前语言构建响应的辅助入口。
+实际 HTTP 发送和业务执行由上层处理。
+"""
+
 from enum import StrEnum
 from typing import Any, TypeVar
 
@@ -26,6 +31,7 @@ class StandardResponse[T](BaseModel):
 
     @classmethod
     def success(cls, data: Any = None, message: str = "MSG_GENERIC_SUCCESS", params: dict[str, Any] | None = None, **kwargs):
+        # 职责说明：合并翻译参数并构建携带数据的成功响应。
         merged_params = dict(params or {})
         if kwargs:
             merged_params.update(kwargs)
@@ -33,6 +39,7 @@ class StandardResponse[T](BaseModel):
 
     @classmethod
     def error(cls, code: int = 500, message: str = "ERR_GENERIC_ERROR", data: Any = None, params: dict[str, Any] | None = None, **kwargs):
+        # 职责说明：合并翻译参数并构建指定业务码的错误响应。
         merged_params = dict(params or {})
         if kwargs:
             merged_params.update(kwargs)
@@ -40,6 +47,7 @@ class StandardResponse[T](BaseModel):
 
     @classmethod
     def from_exception(cls, exc: BaseBusinessException):
+        # 职责说明：将业务异常的代码、本地化消息和数据转换为统一响应。
         return cls(code=exc.code, message=exc.render_message(), data=exc.data)
 
 

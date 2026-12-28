@@ -1,3 +1,8 @@
+"""
+协调对话前置召回流程，按用户输入边界复用记录或经辅助模型生成单次召回调用，
+组合渠道续接、输出校验及工具执行，返回召回状态与消息供主对话承接。
+"""
+
 import uuid
 
 from app.core.constants import LOG_MEMORY_RECALL_CHANNEL_FAILED
@@ -40,6 +45,7 @@ logger = get_logger(__name__)
 
 
 def _log_failure(context: MemoryRecallContext, error_type: str) -> None:
+    # 职责说明：记录召回预检查的处理状态、用户会话及输入边界标识。
     logger.bind(
         uid=context.uid,
         session_id=context.session_id,
@@ -50,12 +56,14 @@ def _log_failure(context: MemoryRecallContext, error_type: str) -> None:
 
 
 def _valid_entry_context(context: MemoryRecallContext) -> bool:
+    # 职责说明：校验配置与当前用户输入边界。
     return get_profile_id(context) is not None and isinstance(context.current_user_boundary_message_id, int) and not isinstance(context.current_user_boundary_message_id, bool) and context.current_user_boundary_message_id > 0
 
 
 async def run_memory_recall_precheck(
     context: MemoryRecallContext,
 ) -> MemoryRecallPrecheckResult:
+    # 职责说明：按输入边界复用记录或生成召回调用，协调辅助渠道和预算、回复结构校验及纠正、公共工具执行，返回消息和处理状态。
     if not _valid_entry_context(context):
         _log_failure(context, "invalid_context")
         return build_result(context, "failed", "invalid_context")

@@ -1,3 +1,8 @@
+"""
+负责后台任务提交、请求上下文与审计关联，以及通知驱动的执行和回传调度。
+数据库领取、实际执行和回复交付由各专用模块提供。
+"""
+
 import asyncio
 from collections import defaultdict
 from time import monotonic
@@ -49,11 +54,13 @@ BACKGROUND_TASK_REPLY_MAX_CONCURRENCY = 4
 
 
 def _serialize_request_message(message: InternalMessage) -> dict[str, Any]:
+    # 保留用户请求消息的身份、角色、正文和附件，生成来源快照。
     serialized = message.model_dump(mode="json", exclude_none=True)
     return {key: serialized[key] for key in ("id", "role", "content", "attachments") if key in serialized}
 
 
 def _notification_resource_id(notification: Notification, resource_type: str) -> int | None:
+    # 从指定资源类型的通知中解析有效编号。
     resource = notification.resource
     if resource is None or resource.type != resource_type:
         return None
@@ -82,6 +89,7 @@ class BackgroundTaskSubmission:
         messages: list[InternalMessage] | None = None,
         context_summary_boundary_message_id: int | None = None,
     ) -> BackgroundTask:
+        # 保存请求来源与上下文，校验原回复及审计关联后提交普通任务或终端观察。
         audit_record_id = None
         audit_execution_record_id = None
         submission_messages = messages or []
@@ -238,6 +246,7 @@ class BackgroundTaskSubmission:
 
 class BackgroundTaskManager(BackgroundTaskSubmission):
     def __init__(self) -> None:
+        # 初始化本进程的执行、观察、回传占用与通知控制对象。
         self._running_by_profile: dict[int, set[asyncio.Task]] = defaultdict(set)
         self._running_observers: set[asyncio.Task] = set()
         self._running_replies: set[asyncio.Task] = set()
@@ -250,6 +259,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
         self._control_inboxes: dict[int, NotificationInbox] = {}
 
     def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task:
+        # 建立或复用本进程调度协程并唤醒通知队列。
         if self._task and not self._task.done():
             return self._task
         self._stop_event.clear()
@@ -259,6 +269,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
         return self._task
 
     async def stop(self) -> None:
+        # 停止调度并取消本进程的执行、观察和回传任务，清理控制通知。
         self._stop_event.set()
         if self._task:
             self._task.cancel()
@@ -285,6 +296,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
         self._control_inboxes.clear()
 
     async def dispatch_pending_tasks(self, profile_ids: set[int] | None = None) -> None:
+        # 按指定或分页取得的配置调度待执行任务。
         if profile_ids is not None and not profile_ids:
             return
         if profile_ids is not None:
@@ -309,6 +321,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
             offset += BACKGROUND_TASK_PROFILE_FETCH_LIMIT
 
     async def schedule(self, profile: Profile) -> None:
+        # 分别按配置执行额度和终端观察额度启动任务并跟踪运行占用。
         if not profile.id:
             return
 
@@ -374,6 +387,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
                 self._running_observers.add(task)
 
     async def dispatch_pending_replies(self, profile_ids: set[int] | None = None) -> None:
+        # 在独立的回传并发额度内启动待回传任务。
         if profile_ids is not None and not profile_ids:
             return
         async with self._lock:
@@ -404,6 +418,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
                 self._running_replies.add(task)
 
     async def _notification_profiles(self, batch: NotificationBatch) -> set[int] | None:
+        # 解析通知涉及的配置并按需恢复已完成任务的原回复，范围不明时返回全量扫描标记。
         if batch.full_scan:
             return None
         full_scan = False
@@ -450,6 +465,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
         return profile_ids
 
     def _wake_task_controls(self, batch: NotificationBatch) -> None:
+        # 将任务变更通知定向或广播到运行任务的控制队列。
         if batch.full_scan:
             for inbox in self._control_inboxes.values():
                 inbox.wake()
@@ -467,6 +483,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
                 inbox.wake()
 
     def _wake_capacity(self) -> None:
+        # 向调度队列发送并发额度释放通知。
         self._inbox.wake(
             Notification(
                 topic=NotificationTopic.BACKGROUND_TASK,
@@ -476,6 +493,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
         )
 
     async def _run_loop(self) -> None:
+        # 根据通知和恢复周期协调执行、回传与挂起回复恢复。
         next_recovery_at = 0.0
         while not self._stop_event.is_set():
             try:
@@ -502,6 +520,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
                 await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
 
     async def _run_reply(self, task_id: int) -> None:
+        # 触发结果回传并在结束时释放回传占用、唤醒调度。
         try:
             await trigger_background_task_reply(task_id)
         except Exception:
@@ -515,6 +534,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
             self._wake_capacity()
 
     async def _run_task(self, task_id: int, profile_id: int) -> None:
+        # 为普通任务设置控制通知并执行，结束后释放配置执行占用。
         control_inbox = NotificationInbox()
         self._control_inboxes[task_id] = control_inbox
         try:
@@ -534,6 +554,7 @@ class BackgroundTaskManager(BackgroundTaskSubmission):
             self._wake_capacity()
 
     async def _run_observer(self, task_id: int) -> None:
+        # 执行终端观察任务并在结束时释放观察占用和控制通知。
         control_inbox = NotificationInbox()
         self._control_inboxes[task_id] = control_inbox
         try:

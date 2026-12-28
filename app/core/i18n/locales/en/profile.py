@@ -1,3 +1,8 @@
+"""
+本模块提供英文提示资源，供翻译服务加载。
+资源覆盖配置管理、记忆模型选择、子代理操作及工具名称。
+"""
+
 MESSAGES = {
     "MSG_PROFILE_CREATED": "Profile created successfully",
     "MSG_PROFILE_UPDATED": "Profile updated successfully",

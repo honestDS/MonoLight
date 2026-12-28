@@ -1,3 +1,7 @@
+"""
+捕获与还原独立工作的固定对话上下文，并复用总结管线压缩已完成的历史范围，保留当前用户请求和工具配对。
+"""
+
 from collections.abc import Callable
 from typing import Any
 
@@ -35,6 +39,7 @@ from app.providers.llm.client import estimate_request_context_tokens
 
 
 def serialize_frozen_context_messages(messages: Any) -> list[dict[str, Any]]:
+    """序列化固定上下文中的用户、助手与工具消息。"""
     if not isinstance(messages, list):
         return []
     serialized: list[dict[str, Any]] = []
@@ -47,6 +52,7 @@ def serialize_frozen_context_messages(messages: Any) -> list[dict[str, Any]]:
 
 
 def load_frozen_context_messages(messages: Any) -> list[InternalMessage] | None:
+    """将保存的固定上下文还原为标准内部消息。"""
     if not isinstance(messages, list):
         return None
     return [InternalMessage.model_validate(item) for item in serialize_frozen_context_messages(messages)]
@@ -57,6 +63,7 @@ def _select_frozen_compaction_segment(
     *,
     pending_multimodal_tool_call_ids: set[str] | None = None,
 ) -> list[InternalMessage]:
+    """根据工具回执完整性及多模态保护条件选取可压缩的历史前缀。"""
     if not messages:
         return []
 
@@ -107,6 +114,7 @@ def _select_frozen_compaction_segment(
 
 
 def _covered_user_from_segment(messages: list[InternalMessage]) -> tuple[int | None, str | None]:
+    """提取片段覆盖的最近用户请求编号与正文。"""
     covered_message_id = None
     covered_content = None
     for message in messages:
@@ -145,6 +153,7 @@ async def compact_frozen_context_messages(
     force: bool = False,
     pending_multimodal_tool_call_ids: set[str] | None = None,
 ) -> list[InternalMessage]:
+    """按完整请求预算压缩固定历史、精炼摘要并回收生成阶段记录。"""
     system_messages = [message for message in messages if message.role == MessageRole.SYSTEM]
     history_messages = [message for message in messages if message.role != MessageRole.SYSTEM]
     threshold_percent = cfg.other.context_summary_threshold_percent
@@ -159,6 +168,7 @@ async def compact_frozen_context_messages(
     )
 
     def estimate_request_tokens(request_messages: list[InternalMessage]) -> int:
+        """按当前模型协议测量包含运行信息的完整请求用量。"""
         return estimate_request_context_tokens(
             materialize_user_environment_prompts(request_messages),
             tools,
@@ -200,6 +210,7 @@ async def compact_frozen_context_messages(
     inherit_user_request_context(replacement_template, segment)
 
     def build_candidate_messages(summary: str) -> list[InternalMessage]:
+        """以候选摘要替换覆盖历史并保留用户请求上下文。"""
         replacement = replacement_template.model_copy(
             deep=True,
             update={
@@ -218,6 +229,7 @@ async def compact_frozen_context_messages(
         ]
 
     def measure_candidate_request_tokens(summary: str) -> int:
+        """计算候选摘要替换后的完整请求用量。"""
         return request_measure(build_candidate_messages(summary))
 
     try:
@@ -240,6 +252,7 @@ async def compact_frozen_context_messages(
         completed_stage = generated_stage
 
         async def refine_candidate(summary: str, refinement_index: int) -> str:
+            """精炼当前完成阶段并更新可续接的摘要阶段。"""
             nonlocal completed_stage
             refined = await refine_completed_summary_stage(
                 db,
@@ -277,6 +290,7 @@ async def capture_frozen_context_messages(
     uid: str,
     before_id: int,
 ) -> list[dict[str, Any]]:
+    """读取指定上界前已处理历史并结合适用摘要保存固定上下文。"""
     if not isinstance(before_id, int) or isinstance(before_id, bool) or before_id <= 0:
         raise ValueError("before_id must be a positive integer")
 

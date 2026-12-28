@@ -1,3 +1,7 @@
+"""
+本模块提供模型请求、响应、密钥处理与嵌入重排校验所需的英文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "ERR_LLM_CONNECTION_FAILED": "Failed to connect to the large model provider gateway, please check network or proxy configuration",
     "ERR_LLM_REQUEST_TOO_LARGE": (

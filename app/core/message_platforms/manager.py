@@ -1,3 +1,7 @@
+"""
+管理消息平台轮询任务与配置同步，通过主消息和辅助事件发件箱协调会话事件投递、回复活动状态与发送记录维护。
+"""
+
 import asyncio
 import hashlib
 import uuid
@@ -40,6 +44,7 @@ OUTBOX_DELIVERY_TIMEOUT_SECONDS = 300
 
 class MessagePlatformPollingManager:
     def __init__(self, handlers: tuple[MessagePlatformHandler, ...] | None = None) -> None:
+        """注册平台和来源处理器，初始化轮询、投递及通知状态。"""
         registered_handlers = handlers if handlers is not None else (WeixinOpenClawPlatformHandler(),)
         self._handlers = {handler.platform_type: handler for handler in registered_handlers}
         self._source_handlers = {source: handler for handler in registered_handlers for source in handler.sources}
@@ -60,6 +65,7 @@ class MessagePlatformPollingManager:
 
     @property
     def is_running(self) -> bool:
+        """判断配置监督和两类投递任务的运行状态。"""
         return all(
             task is not None and not task.done()
             for task in (
@@ -76,6 +82,7 @@ class MessagePlatformPollingManager:
         config_inbox: NotificationInbox | None = None,
         outbox_inbox: NotificationInbox | None = None,
     ) -> None:
+        """启动配置监督、发件箱通知和两类投递循环并接入通知收件箱。"""
         self._stopping = False
         if self._supervisor_task is None or self._supervisor_task.done():
             self._config_inbox = config_inbox if config_inbox is not None else NotificationInbox()
@@ -93,6 +100,7 @@ class MessagePlatformPollingManager:
         self._auxiliary_outbox_wakeup.set()
 
     async def stop(self) -> None:
+        """停止全部循环和平台任务，关闭处理器并清理活动跟踪。"""
         self._stopping = True
         tasks = list(self._platform_tasks.values())
         self._platform_tasks.clear()
@@ -123,13 +131,16 @@ class MessagePlatformPollingManager:
         platform_ids: set[int] | None = None,
         restart_ids: set[int] | None = None,
     ) -> None:
+        """在配置重载锁内同步指定或全部平台任务。"""
         async with self._reload_lock:
             await self._sync_platform_tasks(platform_ids=platform_ids, restart_ids=restart_ids)
 
     async def restart_platform(self, platform_id: int) -> None:
+        """重载并重新启动指定平台任务。"""
         await self.reload(platform_ids={platform_id}, restart_ids={platform_id})
 
     async def _supervisor_loop(self) -> None:
+        """接收配置通知并按周期核对平台轮询任务。"""
         next_reconcile_at = 0.0
         while not self._stopping:
             try:
@@ -159,6 +170,7 @@ class MessagePlatformPollingManager:
         platform_ids: set[int] | None = None,
         restart_ids: set[int] | None = None,
     ) -> None:
+        """依据启用状态、配置变化与指定重启要求协调轮询任务创建和停止。"""
         async with AsyncSessionLocal() as db:
             platforms = await message_platform_crud.list_enabled(db, platform_ids=platform_ids)
 
@@ -202,6 +214,7 @@ class MessagePlatformPollingManager:
             self._outbox_inbox.wake()
 
     async def _run_platform(self, handler: MessagePlatformHandler, platform_id: int) -> None:
+        """执行平台接收循环并在结束后唤醒配置核对。"""
         try:
             await handler.run(platform_id)
         except asyncio.CancelledError:
@@ -212,6 +225,7 @@ class MessagePlatformPollingManager:
         self._config_inbox.wake()
 
     async def _outbox_loop(self) -> None:
+        """合并发件箱和回复通知，唤醒投递并提交回复活动刷新。"""
         next_reconcile_at: float | None = None
         while not self._stopping:
             try:
@@ -264,9 +278,11 @@ class MessagePlatformPollingManager:
                 await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
 
     async def _enqueue_active_reply_activity_refreshes(self) -> None:
+        """提交活动会话回复状态核对。"""
         await self._enqueue_reply_activity_reconciliation()
 
     async def _enqueue_reply_activity_reconciliation(self, *, force_refresh: bool = False) -> None:
+        """核对活动工作和已发送状态，为会话补充活动刷新并释放已结束关联。"""
         tracked_activity_scopes = dict(self._activity_scopes)
         scopes_to_close: set[tuple[str, str]] = set()
         async with AsyncSessionLocal() as db:
@@ -354,6 +370,7 @@ class MessagePlatformPollingManager:
             await self._enqueue_auxiliary_event(uid, session_id, event)
 
     async def _enqueue_auxiliary_event(self, uid: str, session_id: str, event: dict[str, str]) -> None:
+        """校验会话来源并合并辅助刷新请求后写入发件箱。"""
         async with AsyncSessionLocal() as db:
             session = await session_crud.get_by_session_id(db, session_id)
         if session is None or session.uid != uid or self._source_handlers.get(session.source) is None:
@@ -397,6 +414,7 @@ class MessagePlatformPollingManager:
         self._auxiliary_outbox_wakeup.set()
 
     async def _primary_outbox_loop(self) -> None:
+        """执行主消息投递与发送历史清理循环。"""
         await self._outbox_delivery_loop(
             delivery=MessagePlatformOutboxDelivery.PRIMARY,
             wakeup=self._primary_outbox_wakeup,
@@ -404,6 +422,7 @@ class MessagePlatformPollingManager:
         )
 
     async def _auxiliary_outbox_loop(self) -> None:
+        """执行辅助事件投递循环。"""
         await self._outbox_delivery_loop(
             delivery=MessagePlatformOutboxDelivery.AUXILIARY,
             wakeup=self._auxiliary_outbox_wakeup,
@@ -417,6 +436,7 @@ class MessagePlatformPollingManager:
         wakeup: asyncio.Event,
         cleanup: bool,
     ) -> None:
+        """按通知、发送到期时间与核对周期驱动发件箱批次处理。"""
         next_cleanup_at = 0.0
         next_reconcile_at = 0.0
         next_due_at = 0.0
@@ -455,6 +475,7 @@ class MessagePlatformPollingManager:
                 await asyncio.sleep(NOTIFICATION_ERROR_RETRY_SECONDS)
 
     async def cleanup_outbox(self) -> int:
+        """清理已结束发件箱记录并返回清理数量。"""
         async with AsyncSessionLocal() as db:
             return await message_platform_outbox_crud.cleanup_terminal_items(db)
 
@@ -465,6 +486,7 @@ class MessagePlatformPollingManager:
         item_ids: set[int] | None = None,
         delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> int:
+        """领取指定投递类型的待发送记录，逐条投递并返回处理数量。"""
         async with AsyncSessionLocal() as db:
             candidate_ids = await message_platform_outbox_crud.list_claimable_ids(db, limit=limit, item_ids=item_ids, delivery=delivery)
 
@@ -481,6 +503,7 @@ class MessagePlatformPollingManager:
         return processed_count
 
     async def _deliver_outbox_item(self, item: MessagePlatformOutbox) -> None:
+        """执行单条限时投递并持久化发送结果或后续尝试状态。"""
         if item.id is None:
             return
         try:
@@ -527,6 +550,7 @@ class MessagePlatformPollingManager:
         await self._mark_outbox_item_sent(item, event=event)
 
     async def _send_outbox_event(self, item: MessagePlatformOutbox) -> dict[str, Any] | None:
+        """准备并发送事件，在辅助投递时持有会话活动锁。"""
         async with AsyncExitStack() as stack:
             if item.delivery == MessagePlatformOutboxDelivery.AUXILIARY:
                 lock = await get_session_activity_delivery_lock(item.uid, item.session_id)
@@ -540,6 +564,7 @@ class MessagePlatformPollingManager:
             return event
 
     async def _has_active_interactive_work(self, db: AsyncSession, *, uid: str, session: ChatSession) -> bool:
+        """查询会话及同一平台用户关联会话的交互工作状态。"""
         busy = await session_reply_work_item_crud.has_active_interactive_work(
             db,
             uid=uid,
@@ -558,6 +583,7 @@ class MessagePlatformPollingManager:
         )
 
     async def _prepare_outbox_event(self, item: MessagePlatformOutbox) -> dict[str, Any] | None:
+        """核对辅助事件会话并按当前交互工作状态生成回复活动事件。"""
         if item.delivery == MessagePlatformOutboxDelivery.PRIMARY and item.event.get("type") != "reply_activity_refresh":
             return item.event
 
@@ -581,6 +607,7 @@ class MessagePlatformPollingManager:
         }
 
     async def _mark_outbox_item_sent(self, item: MessagePlatformOutbox, event: dict[str, Any] | None = None) -> None:
+        """记录当前工作进程发送完成结果并写入日志。"""
         async with AsyncSessionLocal() as db:
             marked = await message_platform_outbox_crud.mark_sent(db, item_id=item.id, worker_id=self._worker_id, event=event)
         if marked:
@@ -593,6 +620,7 @@ class MessagePlatformPollingManager:
             ).info(t("LOG_MESSAGE_PLATFORM_OUTBOX_SENT"))
 
     async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        """按来源交由平台发送事件，同步活动跟踪并应用用户提示展示设置。"""
         handler = self._source_handlers.get(source)
         if handler is None:
             return False
@@ -612,6 +640,7 @@ class MessagePlatformPollingManager:
             return True
 
     async def _close_session_activity(self, uid: str, session_id: str) -> None:
+        """结束会话活动跟踪并交由对应处理器释放资源。"""
         source = self._activity_scopes.pop((uid, session_id), None)
         if source is None:
             return
@@ -621,4 +650,5 @@ class MessagePlatformPollingManager:
         await handler.close_session(uid, session_id)
 
     def get_handler(self, platform_type: MessagePlatformType) -> MessagePlatformHandler | None:
+        """按平台类型取得注册处理器。"""
         return self._handlers.get(platform_type)

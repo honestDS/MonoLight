@@ -1,3 +1,10 @@
+"""
+分发上下文结构与构建函数。
+
+负责承载分发模式、来源、用户会话配置及工具任务身份，
+携带允许访问的知识库范围，支持工具执行承接。
+"""
+
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -23,6 +30,7 @@ class DispatchContext:
 
     @property
     def is_background(self) -> bool:
+        # 返回后台分发模式标记
         return self.mode == "background"
 
 
@@ -38,6 +46,7 @@ def build_background_dispatch_context(
     source: str = "background_task",
     allowed_knowledge_base_ids: list[int] | None = None,
 ) -> DispatchContext:
+    """组装固定后台模式的工具与任务上下文，保留传入归属、配置及知识库范围。"""
     return DispatchContext(
         mode="background",
         source=source,
@@ -65,6 +74,7 @@ def build_dispatch_context(
     task_id: int | None = None,
     allowed_knowledge_base_ids: list[int] | None = None,
 ) -> DispatchContext:
+    """依指定模式与来源组装上下文，保留传入归属、配置及知识库范围。"""
     return DispatchContext(
         mode=mode,
         source=source,

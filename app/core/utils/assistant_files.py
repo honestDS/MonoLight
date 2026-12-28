@@ -1,3 +1,7 @@
+"""
+管理助手正文与文件信息的组合及模型可见内容，将模型直接返回的生成图像按用户目录和文件规则保存为可下载附件。
+"""
+
 import asyncio
 import base64
 import hashlib
@@ -24,6 +28,7 @@ from app.models.message import InternalMessage, MessageRole
 
 
 def build_assistant_files_content(text: Any, files: list[dict[str, Any]]) -> str:
+    """将助手正文和文件列表组合为结构化消息内容。"""
     safe_text = parse_assistant_files_content(text)
     return json.dumps(
         {
@@ -36,6 +41,7 @@ def build_assistant_files_content(text: Any, files: list[dict[str, Any]]) -> str
 
 
 def parse_assistant_files_content(content: Any) -> str:
+    """从助手文件消息中提取正文，普通内容按文本返回。"""
     if not isinstance(content, str):
         return str(content or "").strip()
     try:
@@ -49,6 +55,7 @@ def parse_assistant_files_content(content: Any) -> str:
 
 
 def model_visible_message_content(message: InternalMessage) -> Any:
+    """从助手附件消息和文件工具结果中提取适合模型使用的正文与文件描述。"""
     content = message.content
     if not isinstance(content, str):
         return content
@@ -90,6 +97,7 @@ def model_visible_message_content(message: InternalMessage) -> Any:
 
 
 def merge_assistant_files(*file_groups: Any) -> list[dict[str, Any]]:
+    """按文件标识或路径合并多组附件并保留首次出现顺序。"""
     files: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for items in file_groups:
@@ -115,6 +123,7 @@ async def materialize_generated_images(
     session_id: str,
     cfg: Any,
 ) -> list[dict[str, Any]]:
+    """校验并保存模型直接返回的图像，签发下载凭证后清除消息中的原始图像数据。"""
     generated_images = message.generated_images
     if not generated_images:
         return []
@@ -129,6 +138,7 @@ async def materialize_generated_images(
     )
 
     def _materialize() -> list[dict[str, Any]]:
+        """在线程中完成图像校验、逐文件保存和下载凭证签发。"""
         from PIL import Image
 
         tool_config = getattr(cfg, "tool", None)
@@ -141,6 +151,7 @@ async def materialize_generated_images(
             raise LLMException(message=ERR_FILE_ARGUMENT_INVALID)
 
         def _resolve_child(path: Path, parent: Path) -> Path:
+            """核验目标位于指定父目录且名称一致，并返回实际路径。"""
             resolved = path.resolve(strict=False)
             if resolved.parent != parent or resolved.name != path.name:
                 raise LLMException(message=ERR_FILE_ARGUMENT_INVALID)

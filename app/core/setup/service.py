@@ -1,3 +1,7 @@
+"""
+完成首次配置所需的管理员、模型渠道、默认提示词与 Profile 创建，并协调初始化状态及访问凭证交付。
+"""
+
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +35,7 @@ from app.schemas.setup import (
 
 
 async def complete_setup(db: AsyncSession, request: SetupCompleteRequest) -> SetupCompleteResult:
+    """在同一事务中保存首次配置、清理初始化会话，并返回账号访问令牌及初始资源标识。"""
     try:
         if not await system_setting_crud.claim_setup(db):
             raise ParameterException(ERR_SETUP_CONFLICT, code=409)

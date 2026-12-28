@@ -1,3 +1,7 @@
+"""
+协调系统操作规则与模型风险评估，保存审计快照并生成确认数据。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -64,10 +68,12 @@ class ToolRoundResult:
 
     @property
     def may_execute(self) -> bool:
+        # 本轮是否通过检查可执行
         return self.status == AuditRecordStatus.PASSED
 
 
 async def _resolve_work_context(db: AsyncSession, *, uid: str, session_id: str, execution_scope: str) -> tuple[int | None, str | None, bool]:
+    # 沿可信工作来源解析工作编号、指令和定时来源
     scheduled = execution_scope == END_SESSION_SCOPE_TASK
     claim = (getattr(db, "info", None) or {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
     if claim is None:
@@ -129,6 +135,7 @@ async def _prepare_system_actions(
     scheduled: bool,
     prepared_action_requests: dict[str, Any] | None,
 ) -> dict[str, dict[str, Any]]:
+    # 准备或复核系统操作权限参数，并写入逐项结论
     for tool_call, action_id, parameters in requests:
         try:
             if prepared_action_requests is None:
@@ -162,6 +169,7 @@ async def _prepare_system_actions(
 
 
 def _aggregate(results: dict[str, dict[str, Any]]) -> AuditRecordStatus:
+    # 依据工具结论和既定优先级生成轮次处理状态。
     conclusions = {item["conclusion"] for item in results.values()}
     if AuditToolConclusion.BLOCKED in conclusions:
         return AuditRecordStatus.BLOCKED
@@ -173,6 +181,7 @@ def _aggregate(results: dict[str, dict[str, Any]]) -> AuditRecordStatus:
 
 
 def _blocked_shell_error(tool_call: InternalToolCall) -> str | None:
+    # 根据命令规则检查结果生成用户提示。
     if tool_call.name != SHELL_TOOL_NAME:
         return None
     command = str((tool_call.arguments or {}).get("command", ""))
@@ -183,6 +192,7 @@ def _blocked_shell_error(tool_call: InternalToolCall) -> str | None:
 
 
 def _result_message(tool_call: InternalToolCall, status: AuditRecordStatus, *, public_error: str | None = None) -> InternalMessage:
+    # 依据结果展示规则组装工具反馈。
     payload: dict[str, Any] = {"status": status.value}
     shell_error = None
     if status == AuditRecordStatus.BLOCKED:
@@ -206,6 +216,7 @@ async def _pending_summary(
     read_budget: Any,
     task_instruction: str | None,
 ) -> tuple[str, dict[str, Any] | None]:
+    # 合并系统说明与模型审计摘要
     system_summary = "\n".join(results[call.id]["reason"] for call, _, _ in system_requests)
     if not ordinary_calls:
         return system_summary, None
@@ -242,6 +253,7 @@ def _confirmation_payload(
     results: dict[str, dict[str, Any]],
     language: str,
 ) -> dict[str, Any] | None:
+    # 生成确认类型、风险模式及到期信息
     if status != AuditRecordStatus.PENDING:
         return None
     if system_requests and ordinary_calls:
@@ -296,6 +308,7 @@ async def prepare_tool_round(
     actor_uid: str | None = None,
     prepared_action_requests: dict[str, Any] | None = None,
 ) -> ToolRoundResult | None:
+    # 协调当前工具轮次的规则检查、模型审计和快照保存，返回适用的处理结果。
     audit_configured = audit_service.is_audit_configured(cfg)
     system_requests: list[tuple[InternalToolCall, str, dict[str, Any]]] = []
     ordinary_calls: list[InternalToolCall] = []

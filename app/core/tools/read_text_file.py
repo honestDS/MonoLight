@@ -1,3 +1,7 @@
+"""
+为审计取证读取 UTF-8 文本和完整文件摘要，按 Token 预算限制正文，并交付路径、文件状态及读取信息。
+"""
+
 import codecs
 import hashlib
 import os
@@ -44,10 +48,12 @@ class TextFileReadResult:
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """将读取结果转换为包含已填写字段的字典。"""
         return {key: value for key, value in asdict(self).items() if value is not None}
 
 
 def _path_parts(path: str | Path, working_directory: str | Path) -> tuple[str, Path, Path]:
+    """依据工作目录解析原始路径、绝对路径与实际目标路径。"""
     original_path = str(path)
     source_path = Path(path)
     if not source_path.is_absolute():
@@ -67,6 +73,7 @@ def _error_result(
     status: str,
     error: str,
 ) -> TextFileReadResult:
+    """组装包含路径、文件状态及处理说明的读取结果。"""
     return TextFileReadResult(
         original_path=original_path,
         absolute_path=str(absolute_path),

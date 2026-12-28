@@ -1,3 +1,8 @@
+"""
+配置进程发起 HTTPS 请求时使用的根证书来源。
+保留显式证书配置，依次检测系统证书并在需要时采用 certifi 证书包。
+"""
+
 import os
 import re
 import ssl
@@ -7,6 +12,7 @@ from dotenv import load_dotenv
 
 
 def _has_ca_certificates(cafile: str | None = None) -> bool:
+    # 检查默认或指定证书文件能否加载至少一个受信任根证书。
     try:
         return ssl.create_default_context(cafile=cafile).cert_store_stats()["x509_ca"] > 0
     except OSError:
@@ -14,6 +20,7 @@ def _has_ca_certificates(cafile: str | None = None) -> bool:
 
 
 def initialize_https_certificates() -> None:
+    # 加载环境设置，在缺少可用根证书时设置进程使用的证书文件。
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
     if "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:

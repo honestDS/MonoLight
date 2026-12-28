@@ -1,3 +1,8 @@
+"""
+定义微信出站文本的容量限制、精简提示和公共发送策略配置。
+将平台字节上限与最多两段发送要求传给通用出站文本流程。
+"""
+
 from app.adapters.weixin_openclaw.constants import (
     WEIXIN_OPENCLAW_OUTBOUND_TEXT_ASCII_CHAR_LIMIT,
     WEIXIN_OPENCLAW_OUTBOUND_TEXT_CHINESE_CHAR_LIMIT,
@@ -10,6 +15,7 @@ from app.core.prompts import WEIXIN_OPENCLAW_CONCISE_OUTPUT_SYSTEM_PROMPT, WEIXI
 
 
 def build_weixin_openclaw_concise_output_system_prompt() -> str:
+    # 将平台文本容量参数填入首次生成使用的精简提示。
     return WEIXIN_OPENCLAW_CONCISE_OUTPUT_SYSTEM_PROMPT.format(
         chinese_char_limit=WEIXIN_OPENCLAW_OUTBOUND_TEXT_CHINESE_CHAR_LIMIT,
         ascii_char_limit=WEIXIN_OPENCLAW_OUTBOUND_TEXT_ASCII_CHAR_LIMIT,
@@ -18,6 +24,7 @@ def build_weixin_openclaw_concise_output_system_prompt() -> str:
 
 
 def build_weixin_openclaw_concise_retry_prompt() -> str:
+    # 将平台文本容量参数填入超限后再次精简的提示。
     return WEIXIN_OPENCLAW_CONCISE_RETRY_PROMPT.format(
         chinese_char_limit=WEIXIN_OPENCLAW_OUTBOUND_TEXT_CHINESE_CHAR_LIMIT,
         ascii_char_limit=WEIXIN_OPENCLAW_OUTBOUND_TEXT_ASCII_CHAR_LIMIT,

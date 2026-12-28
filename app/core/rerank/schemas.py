@@ -1,3 +1,7 @@
+"""
+定义远程重排结果与渠道运行配置，统一候选下标、相关度和请求连接参数。
+"""
+
 from dataclasses import dataclass
 
 

@@ -1,3 +1,8 @@
+"""SQLite 恢复候选库重建模块。
+
+本模块从只读损坏快照逐表复制健康数据，构建并校验候选库；仅允许排除经范围验证且无引用的损坏检查点记录，并核对数据库结构、外键、行数和内容摘要。实际写回源库由恢复协调模块负责。
+"""
+
 import hashlib
 import json
 import sqlite3
@@ -28,26 +33,32 @@ class SQLiteRecoveryUnsupported(RuntimeError):
 
 
 def _unsupported(details: str) -> None:
+    # 抛出带原因的不支持恢复异常。
     raise SQLiteRecoveryUnsupported(t(ERR_SQLITE_RECOVERY_UNSUPPORTED, details=details))
 
 
 def _quote_identifier(identifier: str) -> str:
+    # 引用并转义 SQLite 标识符。
     return '"' + identifier.replace('"', '""') + '"'
 
 
 def _source_uri(path: Path) -> str:
+    # 生成源库只读 URI。
     return f"{path.resolve().as_uri()}?mode=ro"
 
 
 def _target_uri(path: Path) -> str:
+    # 生成已创建候选库可写 URI。
     return f"{path.resolve().as_uri()}?mode=rw"
 
 
 def _schema(connection: sqlite3.Connection) -> list[tuple[str, str, str, str | None]]:
+    # 读取数据库结构对象定义。
     return connection.execute("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY rowid").fetchall()
 
 
 def _table_xinfo(connection: sqlite3.Connection, table_name: str) -> list[tuple[Any, ...]]:
+    # 读取含生成列信息的表列元数据。
     return connection.execute(f"PRAGMA table_xinfo({_quote_identifier(table_name)})").fetchall()
 
 
@@ -55,6 +66,7 @@ def _require_recovery_schema(
     connection: sqlite3.Connection,
     schema: list[tuple[str, str, str, str | None]],
 ) -> list[str]:
+    # 校验支持的恢复结构和必需表列并返回业务表名。
     table_sql: dict[str, str | None] = {}
     for object_type, name, _table_name, sql in schema:
         if object_type != "table":
@@ -92,6 +104,7 @@ def _table_layout(
     table_name: str,
     xinfo: list[tuple[Any, ...]],
 ) -> tuple[list[str], list[str], str | None, list[str]]:
+    # 确定可插入列、摘要列、行标识和稳定排序。
     if not xinfo:
         _unsupported(f"table {table_name}: table_xinfo returned no columns")
     if any(column[6] == 1 for column in xinfo):
@@ -134,6 +147,7 @@ def _table_select_sql(
     layout: tuple[list[str], list[str], str | None, list[str]],
     order_columns: list[str] | None = None,
 ) -> str:
+    # 生成不经索引且顺序稳定的整表读取语句。
     _insert_columns, digest_columns, rowid_alias, default_order = layout
     selected_columns = list(digest_columns)
     if rowid_alias is not None:
@@ -145,6 +159,7 @@ def _table_select_sql(
 
 
 def _update_digest(digest: Any, row: tuple[Any, ...]) -> None:
+    # 按值类型和长度将一行数据计入摘要。
     digest.update(b"R")
     digest.update(len(row).to_bytes(4, "big"))
     for value in row:
@@ -169,6 +184,7 @@ def _update_digest(digest: Any, row: tuple[Any, ...]) -> None:
 
 
 def _rows(cursor: sqlite3.Cursor):
+    # 分批读取游标并逐行提供数据。
     while batch := cursor.fetchmany(SQLITE_RECOVERY_COPY_BATCH_SIZE):
         yield from batch
 
@@ -179,6 +195,7 @@ def _table_digest(
     layout: tuple[list[str], list[str], str | None, list[str]],
     order_columns: list[str] | None = None,
 ) -> tuple[int, str]:
+    # 统计稳定顺序下表行数与内容摘要。
     cursor = connection.execute(_table_select_sql(table_name, layout, order_columns))
     digest = hashlib.sha256()
     count = 0
@@ -192,6 +209,7 @@ def _insert_statement(
     table_name: str,
     layout: tuple[list[str], list[str], str | None, list[str]],
 ) -> tuple[str, list[int]]:
+    # 生成保留行标识的插入语句及源行列映射。
     insert_columns, digest_columns, rowid_alias, _order_columns = layout
     columns = list(insert_columns)
     row_offset = 0
@@ -213,6 +231,7 @@ def _copy_table(
     table_name: str,
     layout: tuple[list[str], list[str], str | None, list[str]],
 ) -> tuple[int, str]:
+    # 逐行复制普通表并统计行数和摘要。
     cursor = source.execute(_table_select_sql(table_name, layout))
     insert_sql, insert_indexes = _insert_statement(table_name, layout)
     digest = hashlib.sha256()
@@ -225,15 +244,18 @@ def _copy_table(
 
 
 def _is_corrupt(error: sqlite3.DatabaseError) -> bool:
+    # 判断是否 SQLite 结构损坏错误。
     code = getattr(error, "sqlite_errorcode", None)
     return isinstance(code, int) and (code & 0xFF) == sqlite3.SQLITE_CORRUPT
 
 
 def _reject_json_constant(value: str) -> None:
+    # 拒绝 JSON 非标准数值常量。
     raise ValueError(f"invalid JSON constant {value}")
 
 
 def _json_object(raw: Any, table_name: str, row_id: int) -> dict[str, Any]:
+    # 解析严格 JSON 对象并为异常附带表行定位。
     try:
         value = json.loads(raw, parse_constant=_reject_json_constant)
     except (TypeError, ValueError, UnicodeDecodeError, RecursionError) as error:
@@ -244,6 +266,7 @@ def _json_object(raw: Any, table_name: str, row_id: int) -> dict[str, Any]:
 
 
 def _validate_checkpoint_payload(payload: Any, expected_hash: Any, checkpoint_id: int) -> None:
+    # 验证检查点正文对象及保存摘要。
     parsed = _json_object(payload, SQLITE_RECOVERY_CHECKPOINT_TABLE, checkpoint_id)
     try:
         actual_hash = checkpoint_message_hash(parsed)
@@ -258,6 +281,7 @@ def _copy_checkpoint_table(
     target: sqlite3.Connection,
     layout: tuple[list[str], list[str], str | None, list[str]],
 ) -> tuple[int, int, str, tuple[int, ...]]:
+    # 按主键读取检查点，校验并复制可读行，登记因损坏不可读的行标识。
     table_name = SQLITE_RECOVERY_CHECKPOINT_TABLE
     insert_sql, insert_indexes = _insert_statement(table_name, layout)
     insert_columns, digest_columns, rowid_alias, _order_columns = layout
@@ -309,6 +333,7 @@ def _copy_checkpoint_table(
 
 
 def _check_id_list(value: Any, table_name: str, row_id: int, field: str, removed_ids: set[int]) -> None:
+    # 检查消息标识列表类型及是否仍引用待移除记录。
     if not isinstance(value, list):
         _unsupported(f"table {table_name}, id {row_id}: {field} is not an ID list")
     for message_id in value:
@@ -319,6 +344,7 @@ def _check_id_list(value: Any, table_name: str, row_id: int, field: str, removed
 
 
 def _validate_removed_references(source: sqlite3.Connection, removed_ids: tuple[int, ...]) -> None:
+    # 检查关联表、检查点和冻结上下文均未引用待移除记录。
     if not removed_ids:
         return
     reference_table = "session_reply_checkpoint_message_reference"
@@ -351,6 +377,7 @@ def _validate_removed_references(source: sqlite3.Connection, removed_ids: tuple[
 
 
 def _integrity_check(connection: sqlite3.Connection, table_name: str | None = None) -> list[str]:
+    # 读取全库或指定表的完整性检查结果。
     if table_name is None:
         cursor = connection.execute(f"PRAGMA integrity_check({SQLITE_INTEGRITY_MAX_ERRORS})")
     else:
@@ -359,6 +386,7 @@ def _integrity_check(connection: sqlite3.Connection, table_name: str | None = No
 
 
 def _check_source_integrity(source: sqlite3.Connection, table_names: list[str]) -> None:
+    # 验证其他表健康且检查点表存在预期损坏。
     for table_name in table_names:
         if table_name == SQLITE_RECOVERY_CHECKPOINT_TABLE:
             continue
@@ -382,6 +410,7 @@ def _check_source_integrity(source: sqlite3.Connection, table_names: list[str]) 
 
 
 def _copy_sequence(source: sqlite3.Connection, target: sqlite3.Connection, schema: list[tuple[str, str, str, str | None]]) -> None:
+    # 复制并核对自增序列，按需在候选库建立系统序列表。
     source_has_sequence = any(item[0] == "table" and item[1] == "sqlite_sequence" for item in schema)
     if not source_has_sequence:
         return
@@ -405,6 +434,7 @@ def _copy_sequence(source: sqlite3.Connection, target: sqlite3.Connection, schem
 
 
 def _create_schema_tables(target: sqlite3.Connection, schema: list[tuple[str, str, str, str | None]]) -> None:
+    # 根据源结构创建业务表。
     for object_type, name, _table_name, sql in schema:
         if object_type != "table" or name.startswith("sqlite_"):
             continue
@@ -414,6 +444,7 @@ def _create_schema_tables(target: sqlite3.Connection, schema: list[tuple[str, st
 
 
 def _create_schema_objects(target: sqlite3.Connection, schema: list[tuple[str, str, str, str | None]]) -> None:
+    # 重建索引、触发器和视图。
     for object_type, name, _table_name, sql in schema:
         if object_type not in ("index", "trigger", "view") or sql is None:
             continue
@@ -421,6 +452,7 @@ def _create_schema_objects(target: sqlite3.Connection, schema: list[tuple[str, s
 
 
 def _initialize_target(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
+    # 设置候选库页大小、编码及应用版本信息。
     page_size = source.execute("PRAGMA page_size").fetchone()[0]
     encoding = source.execute("PRAGMA encoding").fetchone()[0]
     if encoding not in ("UTF-8", "UTF-16le", "UTF-16be"):
@@ -438,6 +470,7 @@ def _compare_schema(
     source_schema: list[tuple[str, str, str, str | None]],
     target: sqlite3.Connection,
 ) -> None:
+    # 核对候选库结构对象与源库一致。
     target_schema = _schema(target)
     source_objects = sorted((name, object_type, table_name, sql) for object_type, name, table_name, sql in source_schema)
     target_objects = sorted((name, object_type, table_name, sql) for object_type, name, table_name, sql in target_schema)
@@ -452,6 +485,7 @@ def _verify_candidate(
     layouts: dict[str, tuple[list[str], list[str], str | None, list[str]]],
     signatures: dict[str, tuple[int, str]],
 ) -> dict[str, int]:
+    # 验证候选库完整性、外键、结构及逐表行数摘要并返回计数。
     integrity_results = _integrity_check(target)
     if integrity_results != ["ok"]:
         _unsupported(f"recovery candidate: integrity_check failed: {'; '.join(integrity_results)}")
@@ -472,6 +506,7 @@ def _verify_candidate(
 
 
 def rebuild_sqlite_database(source_path: Path, target_path: Path) -> SQLiteRebuildResult:
+    # 从源库隔离快照构建并验证新候选库，返回移除的检查点标识和各表行数，源库保持原样。
     if target_path.exists() or target_path.is_symlink():
         raise FileExistsError(target_path)
 

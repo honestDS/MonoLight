@@ -1,3 +1,8 @@
+"""
+负责消息平台发件箱的数据访问。
+覆盖入队去重、按投递类型领取与租约管理、重试安排、状态保存、会话删除及按结果保留期限清理。
+"""
+
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -21,6 +26,7 @@ OUTBOX_FAILED_RETENTION_DAYS = 30
 
 
 def calculate_retry_delay_seconds(attempt_count: int) -> int:
+    """根据尝试次数计算带上限的指数等待秒数。"""
     exponent = max(0, attempt_count - 1)
     return min(OUTBOX_RETRY_MAX_SECONDS, OUTBOX_RETRY_BASE_SECONDS * (2**exponent))
 
@@ -37,6 +43,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         event: dict[str, Any],
         delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> tuple[MessagePlatformOutbox, bool]:
+        """按去重键提交发件箱记录，返回记录与新增标记，并安排提交后的通知。"""
         item = MessagePlatformOutbox(
             dedupe_key=dedupe_key,
             uid=uid,
@@ -67,6 +74,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         return item, True
 
     async def get_by_dedupe_key(self, db: AsyncSession, dedupe_key: str) -> MessagePlatformOutbox | None:
+        """按去重键查询发件箱记录并返回匹配记录。"""
         result = await db.execute(select(MessagePlatformOutbox).where(MessagePlatformOutbox.dedupe_key == dedupe_key))
         return result.scalars().first()
 
@@ -78,6 +86,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         session_id: str,
         include_processing: bool = True,
     ) -> bool:
+        """查询会话范围内是否存在待处理的回复活动刷新辅助投递记录。"""
         statuses = (MessagePlatformOutboxStatus.PENDING,)
         if include_processing:
             statuses += (MessagePlatformOutboxStatus.PROCESSING,)
@@ -103,6 +112,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         item_ids: set[int] | None = None,
         delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> list[int]:
+        """按投递类型与租约时间筛选可领取的发件箱记录编号。"""
         if item_ids is not None and not item_ids:
             return []
         now = get_local_time()
@@ -124,6 +134,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         *,
         delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
     ) -> datetime | None:
+        """返回对应投递类型最早的计划投递时间或租约到期时间。"""
         result = await db.execute(
             select(
                 func.min(
@@ -148,6 +159,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         worker_id: str,
         lease_seconds: int = OUTBOX_LEASE_SECONDS,
     ) -> MessagePlatformOutbox | None:
+        """按可领取条件占用发件箱记录，累计尝试次数并提交租约状态，返回当前记录。"""
         now = get_local_time()
         claimable = or_(
             (MessagePlatformOutbox.status == MessagePlatformOutboxStatus.PENDING) & (MessagePlatformOutbox.next_attempt_at <= now),
@@ -170,6 +182,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         return await self.get(db, item_id)
 
     async def fail_abandoned_auxiliary_deliveries(self, db: AsyncSession, *, worker_id: str) -> int:
+        """为其他工作进程占用的辅助投递登记结束状态，释放租约并提交。"""
         result = await db.execute(
             update(MessagePlatformOutbox)
             .where(
@@ -189,6 +202,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         return result.rowcount or 0
 
     async def mark_sent(self, db: AsyncSession, *, item_id: int, worker_id: str, event: dict[str, Any] | None = None) -> bool:
+        """按当前工作进程的占用条件提交送达结果，并释放租约。"""
         now = get_local_time()
         values: dict[str, Any] = {
             "status": MessagePlatformOutboxStatus.SENT,
@@ -216,6 +230,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         self,
         db: AsyncSession,
     ) -> list[tuple[str, str, str, dict[str, Any]]]:
+        """返回各用户会话最近送达的活动事件及其来源。"""
         result = await db.execute(
             select(
                 MessagePlatformOutbox.uid,
@@ -247,6 +262,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         is_admin: bool = False,
         commit: bool = True,
     ) -> int:
+        """按用户或管理员范围删除会话发件箱记录，并按参数提交事务。"""
         conditions = [MessagePlatformOutbox.session_id == session_id]
         if not is_admin:
             conditions.append(MessagePlatformOutbox.uid == uid)
@@ -262,6 +278,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         sent_retention_days: int = OUTBOX_SENT_RETENTION_DAYS,
         failed_retention_days: int = OUTBOX_FAILED_RETENTION_DAYS,
     ) -> int:
+        """按投递结果对应的保留期限清理结束状态记录并提交。"""
         now = get_local_time()
         result = await db.execute(
             delete(MessagePlatformOutbox)
@@ -287,6 +304,7 @@ class CRUDMessagePlatformOutbox(CRUDBase[MessagePlatformOutbox, MessagePlatformO
         delivery: MessagePlatformOutboxDelivery = MessagePlatformOutboxDelivery.PRIMARY,
         max_attempts: int = OUTBOX_MAX_ATTEMPTS,
     ) -> MessagePlatformOutboxStatus | None:
+        """按投递类型与尝试次数保存处理状态，释放占用，安排主消息下次投递并登记事务后通知。"""
         now = get_local_time()
         failed = delivery == MessagePlatformOutboxDelivery.AUXILIARY or attempt_count >= max_attempts
         next_status = MessagePlatformOutboxStatus.FAILED if failed else MessagePlatformOutboxStatus.PENDING

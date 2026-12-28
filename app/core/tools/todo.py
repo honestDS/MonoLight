@@ -1,3 +1,7 @@
+"""
+提供当前会话 Todo 计划的读取与整份替换，校验条目和版本要求，并返回计划内容及更新结果。
+"""
+
 import inspect
 import json
 from typing import Any
@@ -89,6 +93,7 @@ MANAGE_TODO_TOOL_SCHEMA = {
 
 
 def _success(operation: str, revision: int, todos: list[dict[str, str]]) -> str:
+    """组装操作成功后的计划版本与待办条目。"""
     return json.dumps(
         {
             "status": "success",
@@ -101,6 +106,7 @@ def _success(operation: str, revision: int, todos: list[dict[str, str]]) -> str:
 
 
 def _failure(operation: str | None, error: str) -> str:
+    """将操作与业务提示组装为工具结果。"""
     payload: dict[str, Any] = {"status": "failed"}
     if operation is not None:
         payload["operation"] = operation
@@ -111,6 +117,7 @@ def _failure(operation: str | None, error: str) -> str:
 def validate_manage_todo_arguments(
     arguments: dict[str, Any],
 ) -> tuple[str | None, list[dict[str, str]] | None, str | None]:
+    """校验操作字段、计划版本及待办内容和状态，返回规范条目与校验提示。"""
     if not isinstance(arguments, dict):
         return None, None, t(ERR_TOOL_TODO_OPERATION_INVALID)
 
@@ -204,12 +211,14 @@ def validate_manage_todo_arguments(
 
 
 def _plan_value(plan: Any, field: str) -> Any:
+    """从字典或计划对象读取指定字段。"""
     if isinstance(plan, dict):
         return plan.get(field, _MISSING)
     return getattr(plan, field, _MISSING)
 
 
 def _normalized_plan(plan: Any) -> tuple[int, list[dict[str, str]]] | None:
+    """校验已保存计划的版本和待办条目并返回规范结果。"""
     revision = _plan_value(plan, "revision")
     todos = _plan_value(plan, "todos")
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
@@ -228,6 +237,7 @@ def _normalized_plan(plan: Any) -> tuple[int, list[dict[str, str]]] | None:
 
 
 async def _rollback_safely(db: Any) -> None:
+    """调用当前数据库会话提供的事务回滚入口并等待完成。"""
     try:
         rollback = getattr(db, "rollback", None)
         if not callable(rollback):
@@ -245,6 +255,7 @@ def _failure_with_plan(
     revision: int,
     todos: list[dict[str, str]],
 ) -> str:
+    """将业务提示与当前计划版本及条目一并返回。"""
     return json.dumps(
         {
             "status": "failed",
@@ -261,6 +272,7 @@ class ManageTodoExecutor(BaseExecutor):
     requires_audit = False
 
     def _runtime_identity(self) -> tuple[Any, Any]:
+        """优先从分发上下文确定计划所属用户与会话。"""
         dispatch_context = self.dispatch_context
         if dispatch_context is not None:
             return (
@@ -276,6 +288,7 @@ class ManageTodoExecutor(BaseExecutor):
         expected_revision: Any = _MISSING,
         replace_existing: Any = _MISSING,
     ) -> str:
+        """校验运行身份后读取计划或按预期版本替换计划，并返回当前计划与处理结果。"""
         arguments: dict[str, Any] = {"operation": operation}
         if todos is not _MISSING:
             arguments["todos"] = todos

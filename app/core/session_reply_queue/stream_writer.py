@@ -1,3 +1,7 @@
+"""
+为单次回复执行分配流事件身份，实时发布正文与推理片段并分批保存，协调控制事件、保存确认、片段撤回及恢复写入。
+"""
+
 import asyncio
 import json
 from collections.abc import Callable
@@ -41,6 +45,7 @@ class SessionReplyStreamWriter:
         update_session_context: bool = True,
         session_token_totals: dict[str, Any] | None = None,
     ) -> None:
+        """绑定工作身份、保存会话工厂和发布回调，初始化批次及片段跟踪。"""
         self._work_id = work_id
         self._uid = uid
         self._session_id = session_id
@@ -64,9 +69,11 @@ class SessionReplyStreamWriter:
 
     @property
     def next_sequence(self) -> int:
+        """返回下一条流事件使用的顺序号。"""
         return self._next_sequence
 
     def start(self) -> None:
+        """启动积累片段的定时保存任务。"""
         if self._closed:
             return
         if self._error is not None:
@@ -79,6 +86,7 @@ class SessionReplyStreamWriter:
         )
 
     async def publish(self, event: dict[str, Any]) -> dict[str, Any]:
+        """在访问锁内按片段或控制类型处理流事件并返回准备结果。"""
         self.start()
         async with self._lock:
             self._raise_error()
@@ -90,6 +98,7 @@ class SessionReplyStreamWriter:
             return await self._publish_control(event)
 
     async def _append_fragment(self, event: dict[str, Any]) -> dict[str, Any]:
+        """分配片段身份并实时发布，加入按字节阈值触发保存的批次。"""
         prepared_event = self._prepare_event(event)
         event_size = self._event_size(prepared_event)
         self._publish_event(prepared_event)
@@ -104,6 +113,7 @@ class SessionReplyStreamWriter:
         return prepared_event
 
     async def _publish_control(self, event: dict[str, Any]) -> dict[str, Any]:
+        """先保存积累片段，再保存并发布控制事件及回复保存确认。"""
         await self._flush_locked()
         prepared_event = None
         if event.get("type") == "response_retracted" and event.get("reason") in {
@@ -129,6 +139,7 @@ class SessionReplyStreamWriter:
         return self._returned_event(prepared_event, live_events)
 
     async def flush(self) -> None:
+        """在访问锁内保存当前积累事件。"""
         async with self._lock:
             self._raise_error()
             if self._closed:
@@ -136,6 +147,7 @@ class SessionReplyStreamWriter:
             await self._flush_locked()
 
     async def close(self, abort: bool = False) -> None:
+        """按关闭方式处理积累保存与待保存片段撤回，并回收定时任务。"""
         if abort:
             await self._cancel_timer()
             async with self._lock:
@@ -168,6 +180,7 @@ class SessionReplyStreamWriter:
             raise failure
 
     async def _flush_on_abort(self) -> None:
+        """在写入收尾期间尝试保存当前积累事件。"""
         if self._error is not None:
             return
         try:
@@ -176,6 +189,7 @@ class SessionReplyStreamWriter:
             pass
 
     async def _timer_loop(self) -> None:
+        """运行定时保存流程并登记后续调用需处理的执行提示。"""
         try:
             await self._run_timer_loop()
         except asyncio.CancelledError as error:
@@ -187,12 +201,14 @@ class SessionReplyStreamWriter:
             self._error = error
 
     async def _run_timer_loop(self) -> None:
+        """收到积累事件信号后按批次间隔触发保存。"""
         while True:
             await self._pending_event.wait()
             await asyncio.sleep(SESSION_REPLY_STREAM_BATCH_INTERVAL_SECONDS)
             await self.flush()
 
     async def _flush_locked(self) -> None:
+        """取出当前批次并完成保存、已提交事件发布及保存位置通知。"""
         if not self._pending:
             return
         batch = list(self._pending)
@@ -211,6 +227,7 @@ class SessionReplyStreamWriter:
         *,
         already_published: bool,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """保存事件批次，并按数据库写入情况重建撤回与替代片段后完成恢复保存。"""
         try:
             await self._write_batch(events)
             if already_published:
@@ -242,6 +259,7 @@ class SessionReplyStreamWriter:
         return live_events, recovery_events
 
     async def _write_batch(self, events: list[dict[str, Any]]) -> None:
+        """在执行占用有效时保存事件与会话用量信息，提交后登记片段已保存状态。"""
         async with self._session_factory() as db:
             try:
                 claimed = await session_reply_work_item_crud.update_claimed(
@@ -295,6 +313,7 @@ class SessionReplyStreamWriter:
         *,
         already_published: bool,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """按响应重建片段撤回与替代事件，返回恢复保存批次及实时发布内容。"""
         fragments_by_response: dict[str, list[dict[str, Any]]] = {}
         for event in events:
             if event.get("type") not in {"content", "reasoning"}:
@@ -334,6 +353,7 @@ class SessionReplyStreamWriter:
         return recovery_events, live_events, replacements, retractions
 
     def _prepare_event(self, event: dict[str, Any]) -> dict[str, Any]:
+        """分配工作、执行与事件身份，补充用量和回复活动信息。"""
         sequence_no = self._next_sequence
         self._next_sequence += 1
         prepared_event = dict(event)
@@ -376,6 +396,7 @@ class SessionReplyStreamWriter:
         return prepared_event
 
     def _prepare_fragment_retraction(self, event: dict[str, Any]) -> dict[str, Any]:
+        """将整条回复撤回请求转换为已跟踪片段的撤回事件。"""
         response_id = event.get("response_id")
         fragment_ids: set[str] = set()
         if isinstance(response_id, str):
@@ -389,6 +410,7 @@ class SessionReplyStreamWriter:
         return self._prepare_event(retraction_event)
 
     def _response_saved_event(self, turn_end: dict[str, Any]) -> dict[str, Any] | None:
+        """为已保存助手消息的轮次结束事件生成回复保存确认。"""
         if turn_end.get("type") != "turn_end":
             return None
         message_id = turn_end.get("message_id")
@@ -404,6 +426,7 @@ class SessionReplyStreamWriter:
         )
 
     def _unsequenced_retraction(self, *, response_id: str, fragment_ids: set[str]) -> dict[str, Any]:
+        """构建带独立事件身份的收尾片段撤回通知。"""
         return {
             "type": "fragments_retracted",
             "session_id": self._session_id,
@@ -417,6 +440,7 @@ class SessionReplyStreamWriter:
         }
 
     def _publish_committed_events(self, events: list[dict[str, Any]]) -> None:
+        """发布已保存事件并按撤回或回复保存确认更新片段跟踪。"""
         for event in events:
             self._publish_event({**event, "persisted": True})
             if event.get("type") == "fragments_retracted":
@@ -430,6 +454,7 @@ class SessionReplyStreamWriter:
                 self._unsaved_fragment_ids.pop(response_id, None)
 
     def _track_fragment(self, event: dict[str, Any], *, unsaved: bool = False) -> None:
+        """按响应登记片段身份，并按保存阶段跟踪待保存范围。"""
         response_id = event.get("response_id")
         if not isinstance(response_id, str) or not response_id.strip():
             return
@@ -442,6 +467,7 @@ class SessionReplyStreamWriter:
         self._unsaved_fragment_ids.setdefault(response_id, set()).add(fragment_id)
 
     def _mark_fragments_saved(self, events: list[dict[str, Any]]) -> None:
+        """从待保存范围中释放当前批次已保存的响应片段。"""
         for event in events:
             if event.get("type") not in {"content", "reasoning"}:
                 continue
@@ -454,6 +480,7 @@ class SessionReplyStreamWriter:
             self._remove_fragment_ids(self._unsaved_fragment_ids, response_id, [fragment_id])
 
     def _remove_retracted_fragments(self, events: list[dict[str, Any]]) -> None:
+        """从响应与待保存跟踪中移除已撤回片段。"""
         for event in events:
             response_id = event.get("response_id")
             if not isinstance(response_id, str):
@@ -465,6 +492,7 @@ class SessionReplyStreamWriter:
             self._remove_fragment_ids(self._unsaved_fragment_ids, response_id, retracted_ids)
 
     def _remove_fragment_ids(self, tracked_fragments: dict[str, set[str]], response_id: str, removed_ids: list[Any]) -> None:
+        """从指定响应跟踪中移除给定片段，并释放空集合。"""
         fragment_ids = tracked_fragments.get(response_id)
         if fragment_ids is None:
             return
@@ -474,6 +502,7 @@ class SessionReplyStreamWriter:
         tracked_fragments.pop(response_id, None)
 
     def _publish_checkpoint(self, events: list[dict[str, Any]]) -> None:
+        """发布当前批次最高已保存事件位置，供读取侧核对历史。"""
         if not events:
             return
         persisted_sequence_no = max(event["event_sequence_no"] for event in events)
@@ -490,6 +519,7 @@ class SessionReplyStreamWriter:
         )
 
     def _publish_event(self, event: dict[str, Any]) -> None:
+        """将事件包装为工作范围的实时通知并交给发布回调。"""
         if self._publisher is None:
             return
         try:
@@ -512,6 +542,7 @@ class SessionReplyStreamWriter:
             _logger.warning("Session reply stream notification enqueue rejected")
 
     def _returned_event(self, prepared_event: dict[str, Any], live_events: list[dict[str, Any]]) -> dict[str, Any]:
+        """按实际发布结果或准备内容返回本次对应事件。"""
         event_type = prepared_event.get("type")
         response_id = prepared_event.get("response_id")
         for event in reversed(live_events):
@@ -521,6 +552,7 @@ class SessionReplyStreamWriter:
         return prepared_event
 
     def _event_size(self, event: dict[str, Any]) -> int:
+        """计算事件 UTF-8 JSON 编码大小，供批次预算使用。"""
         return len(
             json.dumps(
                 event,
@@ -532,15 +564,18 @@ class SessionReplyStreamWriter:
         )
 
     def _discard_pending(self) -> None:
+        """清空积累事件和字节统计并重置保存唤醒。"""
         self._pending.clear()
         self._pending_bytes = 0
         self._pending_event.clear()
 
     def _raise_error(self) -> None:
+        """将已记录的写入处理原因交给调用方。"""
         if self._error is not None:
             raise self._error
 
     async def _cancel_timer(self) -> None:
+        """结束并回收定时保存任务。"""
         task = self._timer_task
         if task is None:
             return

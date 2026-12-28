@@ -1,3 +1,10 @@
+"""本模块负责 DeepSeek Chat Completions 协议适配。
+
+处理聊天请求与内部消息之间的双向转换，规范化流式事件，
+并根据来源匹配可回传的思考文本，统一处理错误与用量信息。
+网络请求与流式传输由共用的 http_transport 执行。
+"""
+
 import json
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -38,6 +45,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         tools: list[dict[str, Any]] | None,
         channel_id: int | None = None,
     ) -> dict[str, Any]:
+        # 构造本地估算使用的消息与工具载荷。
         payload: dict[str, Any] = {
             "messages": cls.to_provider(messages, model_id=model_id, channel_id=channel_id),
         }
@@ -60,6 +68,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         top_p: Any,
         reasoning_effort: Any,
     ) -> dict[str, Any]:
+        # 组装聊天请求的消息、流选项、采样、工具和思考配置。
         payload: dict[str, Any] = {
             "model": model_id,
             "messages": cls.to_provider(messages, model_id=model_id, channel_id=channel_id),
@@ -94,17 +103,20 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @staticmethod
     def _role_value(message: InternalMessage) -> str:
+        # 将消息角色统一为协议使用的字符串。
         role = message.role
         return role.value if isinstance(role, MessageRole) else str(role)
 
     @staticmethod
     def _part_value(part: Any, key: str, default: Any = None) -> Any:
+        # 从字典或对象读取内容部分字段。
         if isinstance(part, dict):
             return part.get(key, default)
         return getattr(part, key, default)
 
     @classmethod
     def _provider_content(cls, content: Any) -> Any:
+        # 转换文本、图像和文件内容，并拒绝音频输入。
         if not isinstance(content, list):
             return content
 
@@ -137,6 +149,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         message: InternalMessage,
         target_source: dict[str, Any] | None,
     ) -> str | None:
+        # 仅按支持的来源协议及渠道、模型匹配提取助手思考文本。
         metadata = message.provider_metadata
         raw_source = metadata.get("source") if isinstance(metadata, dict) else None
         source = (
@@ -190,6 +203,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def to_provider(cls, internal_messages: list[InternalMessage], **kwargs) -> list[dict[str, Any]]:
+        # 将内部消息和工具调用转换为 DeepSeek 聊天消息并回传匹配的思考文本。
         target_source = build_provider_source(
             channel_id=kwargs.get("channel_id"),
             model_id=kwargs.get("model_id"),
@@ -229,6 +243,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _decode_json_object(cls, value: Any) -> dict[str, Any] | None:
+        # 解析字典或 JSON 对象字符串，其余输入返回空值。
         if isinstance(value, dict):
             return value
         if isinstance(value, str):
@@ -241,6 +256,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _error_objects(cls, provider_error: Any) -> list[dict[str, Any]]:
+        # 遍历嵌套错误对象并避免重复访问。
         root = cls._decode_json_object(provider_error)
         if root is None:
             return []
@@ -262,6 +278,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def raise_error(cls, provider_error: Any, *, status: int | None = None) -> None:
+        # 优先转换公共上游拒绝和上下文超限，再构建普通协议异常。
         rejection = build_upstream_rejection(status=status, detail=provider_error)
         if rejection is not None:
             raise rejection
@@ -293,6 +310,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         http_proxy: str | None = None,
         **kwargs,
     ) -> list[dict[str, Any]]:
+        # 通过共用传输查询模型列表。
         return await http_transport.list_models(
             api_key=api_key,
             base_url=base_url,
@@ -316,6 +334,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 构造非流式聊天请求并处理响应中的错误对象。
         payload = self._request_payload(
             model_id=model_id,
             channel_id=kwargs.get("channel_id"),
@@ -342,6 +361,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @staticmethod
     def _normalize_finish_reason(raw_reason: Any) -> tuple[str | None, dict[str, Any] | None]:
+        # 统一结束原因并保留原始结束原因。
         if raw_reason is None:
             return None, None
         reason = str(raw_reason).strip().lower()
@@ -378,6 +398,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _normalize_usage(cls, usage: Any) -> dict[str, Any]:
+        # 规范化 Token 计数和缓存命中用量，并保留其他上游用量字段。
         normalized = dict(usage) if isinstance(usage, dict) else {}
         prompt_details = normalized.get("prompt_tokens_details")
         cached_tokens = prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None
@@ -387,6 +408,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
             cached_tokens = None
 
         def token_count(value: Any) -> int | None:
+            # 提取非布尔且非负的整数 Token 计数。
             return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
         normalized.update(
@@ -401,6 +423,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _tool_call_metadata(cls, tool_call: dict[str, Any]) -> dict[str, Any]:
+        # 保留工具调用及函数的附加协议元数据。
         metadata = {key: value for key, value in tool_call.items() if key not in {"id", "type", "function"}}
         function = tool_call.get("function")
         if isinstance(function, dict):
@@ -414,10 +437,12 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _message_metadata(cls, message: dict[str, Any]) -> dict[str, Any]:
+        # 提取正文、拒绝和工具调用以外的消息字段。
         return {key: value for key, value in message.items() if key not in {"content", "refusal", "tool_calls"}}
 
     @classmethod
     def _first_choice_and_message(cls, provider_response: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        # 校验上游错误与首个候选的消息结构。
         if isinstance(provider_response, dict) and "error" in provider_response and provider_response["error"] is not None:
             cls.raise_error(provider_response)
         choices = provider_response.get("choices") if isinstance(provider_response, dict) else None
@@ -431,6 +456,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def from_provider(cls, provider_response: Any) -> InternalMessage:
+        # 将首个响应消息转换为内部正文、思考、拒绝和工具调用。
         choice, message = cls._first_choice_and_message(provider_response)
         tool_calls: list[InternalToolCall] = []
         raw_tool_calls = message.get("tool_calls")
@@ -490,6 +516,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def to_internal_response(cls, provider_response: Any, default_model: str, **kwargs: Any) -> InternalResponse:
+        # 封装内部消息、模型、用量、结束原因及协议元数据。
         choice, message = cls._first_choice_and_message(provider_response)
         internal_message = cls.from_provider(provider_response)
         finish_reason, finish_details = cls._normalize_finish_reason(choice.get("finish_reason"))
@@ -515,6 +542,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _stream_is_terminal(cls, event: Any) -> bool:
+        # 判断流式候选是否携带结束原因。
         if not isinstance(event, dict):
             return False
         choices = event.get("choices")
@@ -522,6 +550,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
 
     @classmethod
     def _stream_tool_call_delta(cls, tool_call: dict[str, Any]) -> dict[str, Any]:
+        # 规范化流式工具片段的身份、名称、参数及协议标记。
         normalized: dict[str, Any] = {"type": "function", "provider_metadata": {"protocol": cls.protocol}}
         if "index" in tool_call:
             normalized["index"] = tool_call["index"]
@@ -558,6 +587,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 构造流式请求并经共用传输返回规范化事件。
         payload = self._request_payload(
             model_id=model_id,
             channel_id=kwargs.get("channel_id"),
@@ -577,6 +607,7 @@ class DeepSeekChatCompletionsTransformer(BaseTransformer):
         reasoning_seen = False
 
         def normalize_event(event: Any) -> tuple[dict[str, Any] | None, bool]:
+            # 规范化正文、思考和工具片段，维护元数据并返回用量与有效输出标记。
             nonlocal reasoning_seen
             if not isinstance(event, dict):
                 return None, False

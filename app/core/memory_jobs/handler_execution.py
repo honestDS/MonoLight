@@ -1,3 +1,7 @@
+"""
+协调记忆创建、更新、容量替换和整理合并的执行准备、嵌入生成、暂存向量写入、版本发布及向量清理。
+"""
+
 from __future__ import annotations
 
 from app.core.constants import (
@@ -67,6 +71,7 @@ async def _execute_publication(
     context: MemoryJobExecutionContext,
     operation: LongTermMemoryMutationOperation,
 ) -> MemoryJobExecutionResult:
+    """按创建或更新快照生成嵌入并写入暂存向量，发布新版本后协同清理旧向量及暂存资源。"""
     snapshot: _MemoryPublicationSnapshot | None = None
     item_id: str | None = None
     item_written = False
@@ -171,6 +176,7 @@ async def _execute_publication(
 
 
 async def _execute_replacement(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """为容量替换的新记忆生成并写入向量，提交替换发布及暂存清理。"""
     snapshot: _MemoryReplacementSnapshot | None = None
     item_id: str | None = None
     item_written = False
@@ -261,6 +267,7 @@ async def _execute_replacement(context: MemoryJobExecutionContext) -> MemoryJobE
 
 
 async def _execute_organization_merge(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """为整理目标生成向量并发布主记录新版本，协调旧向量与暂存资源清理。"""
     snapshot: _MemoryOrganizationMergeSnapshot | None = None
     item_id: str | None = None
     item_written = False
@@ -374,16 +381,20 @@ async def _execute_organization_merge(context: MemoryJobExecutionContext) -> Mem
 
 
 async def _handle_create(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """承接普通创建作业的发布流程。"""
     return await _execute_publication(context, LongTermMemoryMutationOperation.CREATE)
 
 
 async def _handle_create_with_eviction(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """承接容量替换创建作业的发布流程。"""
     return await _execute_replacement(context)
 
 
 async def _handle_update(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """承接记忆更新作业的版本发布流程。"""
     return await _execute_publication(context, LongTermMemoryMutationOperation.UPDATE)
 
 
 async def _handle_organization_merge(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """承接整理更新或合并子作业的发布流程。"""
     return await _execute_organization_merge(context)

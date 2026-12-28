@@ -1,3 +1,8 @@
+"""
+提供聊天和集合分词缓存、工作检索窗口及集合版本的数据访问。
+以保存点管理缓存操作，外层事务由调用方提交。
+"""
+
 import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -69,6 +74,7 @@ async def run_search_cache_operation[ResultT](
 
 
 def _insert(db: AsyncSession, model: type[SQLModel]) -> Any:
+    # 按数据库类型选择插入语句。
     dialect_name = db.get_bind().dialect.name
     if dialect_name == "sqlite":
         return sqlite_insert(model)
@@ -84,6 +90,7 @@ def _upsert(
     index_elements: list[object],
     update_columns: tuple[str, ...],
 ) -> Any:
+    # 按数据库类型生成重复键更新语句。
     dialect_name = db.get_bind().dialect.name
     if dialect_name == "sqlite":
         set_values = {}
@@ -106,6 +113,7 @@ class CRUDSearchToken:
         uid: str,
         message_ids: list[int],
     ) -> dict[int, ChatHistorySearchToken]:
+        # 分批读取用户消息分词。
         tokens_by_message_id = {}
         for offset in range(0, len(message_ids), SPARSE_SEARCH_CACHE_BATCH_SIZE):
             message_id_batch = message_ids[offset : offset + SPARSE_SEARCH_CACHE_BATCH_SIZE]
@@ -130,6 +138,7 @@ class CRUDSearchToken:
         tokenizer_version: int,
         tokens: list[str],
     ) -> None:
+        # 仅源消息仍匹配且属于主会话普通文本时保存分词。
         if message.id is None:
             return
 
@@ -161,6 +170,7 @@ class CRUDSearchToken:
         await db.execute(statement)
 
     async def prune_chat_tokens(self, db: AsyncSession, *, uid: str, keep_ids: set[int]) -> None:
+        # 按保留范围清理用户聊天分词缓存。
         after_message_id = None
         while True:
             statement = select(ChatHistorySearchToken.message_id).where(ChatHistorySearchToken.uid == uid).order_by(ChatHistorySearchToken.message_id).limit(SPARSE_SEARCH_CACHE_BATCH_SIZE)
@@ -185,6 +195,7 @@ class CRUDSearchToken:
             after_message_id = message_ids[-1]
 
     async def delete_chat_tokens(self, db: AsyncSession, *, uid: str, message_ids: list[int]) -> None:
+        # 分批删除指定用户消息分词。
         for offset in range(0, len(message_ids), SPARSE_SEARCH_CACHE_BATCH_SIZE):
             message_id_batch = message_ids[offset : offset + SPARSE_SEARCH_CACHE_BATCH_SIZE]
             await db.execute(
@@ -195,10 +206,12 @@ class CRUDSearchToken:
             )
 
     async def list_chat_profiles(self, db: AsyncSession, *, uid: str) -> list[dict[str, Any]]:
+        # 读取用户配置供检索范围计算。
         result = await db.execute(select(Profile.configs).where(Profile.uid == uid))
         return list(result.scalars().all())
 
     async def get_chat_windows(self, db: AsyncSession, *, uid: str) -> list[ChatHistorySearchWindow]:
+        # 维护检索窗口与活动工作的对应关系，返回当前活动窗口。
         active_work = exists(
             select(1)
             .select_from(SessionReplyWorkItem)
@@ -237,6 +250,7 @@ class CRUDSearchToken:
         before_message_id: int | None,
         candidate_k: int,
     ) -> None:
+        # 仅为仍活动且归属用户的工作保存窗口。
         source = select(
             SessionReplyWorkItem.id,
             SessionReplyWorkItem.uid,
@@ -268,6 +282,7 @@ class CRUDSearchToken:
         source_work_ids: list[int],
         before_message_id: int,
     ) -> None:
+        # 合并候选范围到目标窗口并删除已合并来源。
         source_work_id_set = set(source_work_ids)
         work_ids = list(source_work_id_set)
         if work_id not in source_work_id_set:
@@ -307,6 +322,7 @@ class CRUDSearchToken:
             )
 
     async def list_account_uids(self, db: AsyncSession, *, after_uid: str | None = None, limit: int = 100) -> list[str]:
+        # 按用户标识翻页读取账号。
         statement = select(User.uid).order_by(User.uid).limit(limit)
         if after_uid is not None:
             statement = statement.where(User.uid > after_uid)
@@ -320,6 +336,7 @@ class CRUDSearchToken:
         after_collection: str | None = None,
         limit: int = SPARSE_SEARCH_CACHE_BATCH_SIZE,
     ) -> list[str]:
+        # 分页读取记忆与知识库引用的集合名称。
         columns = (
             LongTermMemoryStore.active_collection_name,
             LongTermMemoryStore.target_collection_name,
@@ -338,6 +355,7 @@ class CRUDSearchToken:
         return list(result.scalars().all())
 
     async def get_collection_state(self, db: AsyncSession, *, collection_name: str) -> SparseSearchCollection:
+        # 读取或初始化集合版本状态。
         state_select = select(SparseSearchCollection).where(SparseSearchCollection.collection_name == collection_name).execution_options(populate_existing=True)
         result = await db.execute(state_select)
         state = result.scalar_one_or_none()
@@ -359,6 +377,7 @@ class CRUDSearchToken:
         return result.scalar_one()
 
     async def advance_collection(self, db: AsyncSession, *, collection_name: str, deleted: bool) -> int:
+        # 推进集合版本并设置删除标记。
         await self.get_collection_state(db, collection_name=collection_name)
         await db.execute(
             update(SparseSearchCollection)
@@ -373,6 +392,7 @@ class CRUDSearchToken:
         return result.scalar_one()
 
     async def lock_collection_generation(self, db: AsyncSession, *, collection_name: str, generation: int) -> bool:
+        # 仅指定版本仍有效时取得写入资格。
         result = await db.execute(
             update(SparseSearchCollection)
             .where(
@@ -392,6 +412,7 @@ class CRUDSearchToken:
         collection_name: str,
         expected_generation: int,
     ) -> bool:
+        # 推进变更完成版本并核对预期版本衔接。
         result = await db.execute(update(SparseSearchCollection).where(SparseSearchCollection.collection_name == collection_name).values(generation=SparseSearchCollection.generation + 1).execution_options(synchronize_session=False))
         if not result.rowcount:
             return False
@@ -406,6 +427,7 @@ class CRUDSearchToken:
         collection_name: str,
         item_ids: list[str],
     ) -> dict[str, CollectionSearchToken]:
+        # 分批读取指定条目分词。
         tokens_by_item_id = {}
         for offset in range(0, len(item_ids), SPARSE_SEARCH_CACHE_BATCH_SIZE):
             item_id_batch = item_ids[offset : offset + SPARSE_SEARCH_CACHE_BATCH_SIZE]
@@ -422,6 +444,7 @@ class CRUDSearchToken:
         return tokens_by_item_id
 
     async def put_collection_tokens(self, db: AsyncSession, *, collection_name: str, entries: list[dict]) -> None:
+        # 分批写入或更新条目分词。
         for offset in range(0, len(entries), SPARSE_SEARCH_CACHE_BATCH_SIZE):
             entry_batch = entries[offset : offset + SPARSE_SEARCH_CACHE_BATCH_SIZE]
             values = []
@@ -452,6 +475,7 @@ class CRUDSearchToken:
         ids: list[str] | None = None,
         keep_ids: set[str] | None = None,
     ) -> None:
+        # 按条目集合、保留范围或整集合范围清理分词缓存。
         if ids is not None:
             for offset in range(0, len(ids), SPARSE_SEARCH_CACHE_BATCH_SIZE):
                 item_id_batch = ids[offset : offset + SPARSE_SEARCH_CACHE_BATCH_SIZE]

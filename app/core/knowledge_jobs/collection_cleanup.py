@@ -1,3 +1,7 @@
+"""
+消费知识库删除后登记的向量集合清理记录，按清理修订回写处理结果。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,6 +30,8 @@ async def process_pending_collection_cleanups(
     *,
     limit: int = KNOWLEDGE_COLLECTION_CLEANUP_BATCH_LIMIT,
 ) -> CollectionCleanupBatchResult:
+    """按批量上限读取集合清理快照，释放数据库连接后清理向量集合，并按原修订保存结果和返回统计。"""
+
     if limit <= 0:
         return CollectionCleanupBatchResult(0, 0, 0)
 

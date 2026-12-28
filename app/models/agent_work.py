@@ -1,3 +1,8 @@
+"""
+定义独立 AgentWork 的执行指令、执行范围与结果交付目标。
+通过数据校验约束父工作、子代理和来源工具调用之间的关联。
+"""
+
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -23,6 +28,7 @@ class AgentWorkSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_execution_contract(self) -> "AgentWorkSpec":
+        # 校验执行范围与结果目标，并约束父工作关联字段的成组提供。
         if self.execution_scope not in END_SESSION_SCOPES:
             raise ValueError("unsupported execution scope")
         if self.report_target == AgentWorkReportTarget.PARENT_WORK:

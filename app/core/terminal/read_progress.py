@@ -1,11 +1,17 @@
+"""
+按当前输入批次维护各终端的输出已读范围，并依据输出与状态变化确定继续等待的位置。
+"""
+
 from copy import deepcopy
 
 
 def _is_offset(value: object) -> bool:
+    """判断字节位置是否为整数。"""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _normalized_ranges(ranges: object) -> list[list[int]]:
+    """收集有效的已读区间并合并重叠或相邻范围。"""
     if not isinstance(ranges, list):
         return []
 
@@ -35,6 +41,7 @@ def get_terminal_read_progress(
     input_message_ids: list[int],
     terminal_session_id: str,
 ) -> dict:
+    """读取当前输入批次下指定终端的进度副本。"""
     saved = execution_state.get("terminal_read_progress")
     if not isinstance(saved, dict):
         return {}
@@ -56,6 +63,7 @@ def store_terminal_read_progress(
     terminal_session_id: str,
     progress: dict,
 ) -> None:
+    """将终端进度副本写入对应输入批次的执行状态。"""
     saved = deepcopy(execution_state.get("terminal_read_progress"))
     if not isinstance(saved, dict) or saved.get("input_message_ids") != input_message_ids:
         saved = {"input_message_ids": list(input_message_ids), "terminals": {}}
@@ -69,6 +77,7 @@ def store_terminal_read_progress(
 
 
 def record_terminal_output(progress: dict, payload: dict) -> bool:
+    """记录本次完整输出的字节范围并判断是否扩展已读内容。"""
     if payload.get("full_result_saved") is True or payload.get("truncated") is True:
         return False
 
@@ -92,6 +101,7 @@ def record_terminal_output(progress: dict, payload: dict) -> bool:
 
 
 def _finish_wait(progress: dict, tool_call_id: str, wait_offset: int | None) -> int | None:
+    """记录本次工具调用确定的等待位置并返回该位置。"""
     progress["last_tool_call_id"] = tool_call_id
     progress["last_wait_offset"] = wait_offset
     return wait_offset
@@ -104,6 +114,7 @@ def terminal_read_wait_offset(
     tool_call_id: str,
     read_output: bool,
 ) -> int | None:
+    """根据工具调用、终端输出与状态变化更新进度并返回等待位置。"""
     if progress.get("last_tool_call_id") == tool_call_id:
         return progress.get("last_wait_offset")
 

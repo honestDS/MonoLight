@@ -1,3 +1,7 @@
+"""
+协调索引重建与嵌入迁移的集合清理、重试提示，以及结束后的仓库与修订状态同步。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -47,6 +51,7 @@ async def cleanup_old_collection(
     *,
     operation: LongTermMemoryMutationOperation,
 ) -> MemoryJobExecutionResult:
+    """校验旧集合清理归属，删除集合并同步分词缓存、清理状态及作业完成结果。"""
     job_id = require_job_id(context.job)
     async with context.session_factory() as db:
         store = await memory_store_crud.lock_for_mutation(db, uid=context.job.uid, commit=False)
@@ -112,6 +117,7 @@ async def cleanup_old_collection(
 
 
 async def _delete_target_collection(target_collection: str, *, db: AsyncSession | None = None) -> None:
+    """根据集合存在状态清理目标集合。"""
     validation = await async_validate_collection(target_collection)
     if getattr(validation, "exists", False):
         await async_delete_collection(target_collection, db=db)
@@ -124,6 +130,7 @@ async def _mark_target_collection_cleanup_failure(
     operation: LongTermMemoryMutationOperation,
     payload: dict[str, Any],
 ) -> None:
+    """登记目标集合清理的后续处理信息。"""
     await memory_maintenance_store_crud.mark_target_collection_cleanup_failed(
         db,
         uid=job.uid,
@@ -141,6 +148,7 @@ async def delete_cancelled_target_collection(
     *,
     operation: LongTermMemoryMutationOperation,
 ) -> None:
+    """清理已取消重建或迁移的目标集合并登记处理结果。"""
     if operation == REINDEX_OPERATION:
         payload = validate_reindex_payload(context.job)
         target_collection = payload["target"]["collection"]
@@ -163,6 +171,7 @@ async def mark_cancelled_target_cleanup_failure(
     *,
     job: LongTermMemoryMutationJob,
 ) -> None:
+    """校验维护载荷并保存取消后的目标集合清理提示。"""
     if isinstance(job.id, bool) or not isinstance(job.id, int) or job.id < 1:
         return
     try:
@@ -193,6 +202,7 @@ async def record_migration_retry_error(
     context: MemoryJobExecutionContext,
     error_key: str,
 ) -> None:
+    """为切换前迁移保存本轮重试提示。"""
     job_id = require_job_id(context.job)
     async with context.session_factory() as db:
         store = await memory_store_crud.get_snapshot_by_uid(db, uid=context.job.uid)
@@ -215,6 +225,7 @@ async def finalize_maintenance_terminal_state(
     status: LongTermMemoryMutationStatus,
     error: str | None,
 ) -> None:
+    """根据维护作业结束状态协调目标集合清理和仓库、迁移修订状态同步。"""
     if status not in {
         LongTermMemoryMutationStatus.FAILED,
         LongTermMemoryMutationStatus.CANCELLED,

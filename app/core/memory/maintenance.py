@@ -1,3 +1,7 @@
+"""
+校验记忆仓库维护条件并提交索引重建与旧集合清理重试作业，实际执行由记忆作业组件承接。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -41,6 +45,7 @@ _CLEANUP_RESTARTABLE_STATUSES = frozenset(
 
 
 def _validate_active_embedding(store: LongTermMemoryStore) -> None:
+    """校验当前生效嵌入的修订、渠道、维度及集合完整性。"""
     required = (
         store.active_embedding_channel_id,
         store.active_embedding_model_id,
@@ -64,10 +69,12 @@ def _validate_active_embedding(store: LongTermMemoryStore) -> None:
 
 
 def _has_active_embedding_migration(store: LongTermMemoryStore) -> bool:
+    """根据作业关联和迁移阶段判断嵌入迁移是否进行中。"""
     return store.migration_job_id is not None and store.migration_status in _ACTIVE_MIGRATION_STATUSES
 
 
 def _reindex_payload(store: LongTermMemoryStore, *, target_collection_name: str, target_index_revision: int) -> dict[str, Any]:
+    """构建原集合快照、目标索引版本及初始进度载荷。"""
     return {
         "from": {
             "channel_id": store.active_embedding_channel_id,
@@ -105,6 +112,7 @@ async def submit_memory_reindex(
     max_attempts: int = 3,
     commit: bool = True,
 ) -> MemoryJobSubmissionResult:
+    """校验维护条件、复用相同请求或提交索引重建作业并同步仓库重建状态，按 commit 参数提交或暂存。"""
     try:
         normalized_uid = _normalize_uid(uid)
         normalized_dedupe_key = _normalize_dedupe_key(dedupe_key)
@@ -209,6 +217,7 @@ async def submit_memory_cleanup_retry(
     max_attempts: int = 3,
     commit: bool = True,
 ) -> MemoryJobSubmissionResult:
+    """校验旧集合清理状态及原作业关联，提交或复用清理重试并同步仓库关联，按 commit 参数提交或暂存。"""
     try:
         normalized_uid = _normalize_uid(uid)
         normalized_dedupe_key = _normalize_dedupe_key(dedupe_key)

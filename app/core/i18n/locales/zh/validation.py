@@ -1,3 +1,7 @@
+"""
+提供请求参数校验、字段名称、格式与取值约束的中文提示资源，供翻译服务和校验结果汇总使用。
+"""
+
 MESSAGES = {
     "ERR_PASSWORD_TOO_LONG_BYTES": "密码不能超过 72 字节",
     "ERR_CHANNEL_BASE_URL_REQUIRED_FOR_MODELS": "配置模型条目时 base_url 必须配置",

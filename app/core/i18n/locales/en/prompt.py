@@ -1,3 +1,8 @@
+"""
+负责提供提示模板管理、模板归属及配置引用处理的英文提示文案，
+供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_PROMPT_CREATED": "Prompt template created successfully",
     "MSG_PROMPT_UPDATED": "Prompt template updated successfully",

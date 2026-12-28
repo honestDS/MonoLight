@@ -1,3 +1,7 @@
+"""
+协调托管知识与用户知识库统一召回，复用查询向量、并发检索、扩展候选并全局重排，复核当前知识正文后组装结果。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -62,6 +66,7 @@ class _Candidate:
 
 
 def _positive_int(value: object) -> int | None:
+    """提取有效正整数编号。"""
     if isinstance(value, bool):
         return None
     if isinstance(value, int) and value > 0:
@@ -70,6 +75,7 @@ def _positive_int(value: object) -> int | None:
 
 
 def _nonnegative_int(value: object) -> int | None:
+    """提取有效分块序号。"""
     if isinstance(value, bool):
         return None
     if isinstance(value, int) and value >= 0:
@@ -78,11 +84,13 @@ def _nonnegative_int(value: object) -> int | None:
 
 
 def _is_managed_knowledge_base(knowledge_base: KnowledgeBase) -> bool:
+    """识别托管知识库类型。"""
     value = getattr(knowledge_base.knowledge_base_type, "value", knowledge_base.knowledge_base_type)
     return value == KnowledgeBaseType.LLM_MANAGED.value
 
 
 def _build_recall_source(knowledge_base: KnowledgeBase, order: int) -> _RecallSource | None:
+    """按索引就绪状态和生效嵌入配置构造有序召回来源。"""
     status = getattr(knowledge_base.index_status, "value", knowledge_base.index_status)
     if status != KnowledgeBaseIndexStatus.READY.value:
         return None
@@ -113,6 +121,7 @@ def _build_recall_source(knowledge_base: KnowledgeBase, order: int) -> _RecallSo
 
 
 def _document_chunk_key(hit: RetrievalHit) -> tuple[str, object] | None:
+    """提取用户文档命中的文档编号或唯一引用。"""
     metadata = hit.metadata or {}
     if metadata.get("knowledge_type") == "managed":
         return None
@@ -126,6 +135,7 @@ def _document_chunk_key(hit: RetrievalHit) -> tuple[str, object] | None:
 
 
 def _document_recall_keys(document: KnowledgeBaseDocument) -> tuple[tuple[str, object], ...]:
+    """提取文档记录可匹配的召回引用。"""
     keys: list[tuple[str, object]] = []
     document_id = _positive_int(document.id)
     if document_id is not None:
@@ -144,6 +154,7 @@ async def _load_user_recall_documents(
     documents: dict[tuple[str, object], KnowledgeBaseDocument],
     checked_keys: set[tuple[str, object]],
 ) -> None:
+    """为相邻分块候选批量加载原文并缓存引用核对结果。"""
     chunk_indexes_by_key: dict[tuple[str, object], set[int]] = {}
     for hit in hits:
         key = _document_chunk_key(hit)
@@ -176,6 +187,7 @@ def _merge_adjacent_user_document_hits(
     *,
     documents: dict[tuple[str, object], KnowledgeBaseDocument],
 ) -> list[RetrievalHit]:
+    """按文档原文合并连续分块并保持候选顺序。"""
     grouped: dict[tuple[str, object], list[tuple[int, int, RetrievalHit]]] = {}
     passthrough: list[tuple[int, RetrievalHit]] = []
     for position, hit in enumerate(hits):
@@ -233,6 +245,7 @@ def _merge_adjacent_user_document_hits(
 
 
 def _log_source_failure(source: _RecallSource, error: Exception, *, stage: str) -> None:
+    """记录指定知识来源在召回阶段的处理反馈。"""
     knowledge_base = source.knowledge_base
     logger.bind(
         knowledge_base_id=knowledge_base.id,
@@ -249,6 +262,7 @@ async def _query_source_vectors(
     limit: int,
     semaphore: asyncio.Semaphore,
 ) -> list[RetrievalHit]:
+    """在并发名额内执行来源混合检索。"""
     async with semaphore:
         return await hybrid_query_collection(
             source.collection_name,
@@ -265,6 +279,7 @@ async def _finalize_source_hits(
     state: _SourceState,
     hits: list[RetrievalHit],
 ) -> None:
+    """加载文档并合并相邻分块，保存来源最终候选。"""
     knowledge_base = state.source.knowledge_base
     if not _is_managed_knowledge_base(knowledge_base):
         knowledge_base_id = _positive_int(knowledge_base.id)
@@ -290,6 +305,7 @@ async def _recall_source_candidates(
     profile_uid: str,
     query: str,
 ) -> None:
+    """并发查询各来源、复核托管知识资格并按候选进展扩展查询范围。"""
     semaphore = asyncio.Semaphore(KNOWLEDGE_RECALL_MAX_CONCURRENCY)
     while True:
         pending = [state for state in states if not state.done and not state.failed]
@@ -370,6 +386,7 @@ async def _recall_source_candidates(
 
 
 def _build_global_fallback_candidates(states: list[_SourceState], candidate_k: int) -> list[_Candidate]:
+    """按来源内部名次与来源顺序合并全局候选。"""
     candidates: list[_Candidate] = []
     for state in states:
         if state.failed or not state.hits:
@@ -388,6 +405,7 @@ async def _global_rerank(
     query: str,
     fallback_candidates: list[_Candidate],
 ) -> list[_Candidate]:
+    """按配置优先级全局重排候选，保留基础排序供后续选取。"""
     if len(fallback_candidates) <= 1:
         return fallback_candidates
 
@@ -454,6 +472,7 @@ async def _materialize_managed_candidates(
     profile_uid: str,
     candidates: list[_Candidate],
 ) -> list[_Candidate]:
+    """按知识库复核托管候选并替换为当前完整正文。"""
     managed_groups: dict[int, list[_Candidate]] = {}
     for candidate in candidates:
         knowledge_base = candidate.source.knowledge_base
@@ -502,6 +521,7 @@ def _build_recall_items(
     *,
     top_k: int,
 ) -> tuple[KnowledgeRecallItem, ...]:
+    """按结果上限组装来源、正文、维护权限与版本引用。"""
     items: list[KnowledgeRecallItem] = []
     for knowledge_base, hit in ordered_hits:
         if len(items) >= top_k:
@@ -563,6 +583,7 @@ class UnifiedKnowledgeRecallService:
         profile: Profile,
         query: str,
     ) -> KnowledgeRecallResult:
+        """根据配置关联知识库复用嵌入查询，协调检索、全局排序及正文还原并返回统一结果。"""
         config = ProfileConfig.model_validate(profile.configs or {}).memory.knowledge
         knowledge_bases = await knowledge_base_crud.list_recall_sources_by_profile(
             db,

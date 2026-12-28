@@ -1,3 +1,7 @@
+"""
+保存知识整理快照、来源条目、阶段及输出片段，维护顺序恢复、完成核验与历史清理所需的数据。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -26,6 +30,7 @@ KNOWLEDGE_ORGANIZATION_CLEANUP_MAX_BATCH_SIZE = 1000
 
 
 def _validate_batch_size(batch_size: int) -> None:
+    # 校验历史清理批量大小范围。
     if not 1 <= batch_size <= KNOWLEDGE_ORGANIZATION_CLEANUP_MAX_BATCH_SIZE:
         raise ValueError(
             t(
@@ -46,6 +51,7 @@ class CRUDKnowledgeOrganizationSnapshot:
         knowledge_base_id: int,
         snapshot_id: int,
     ) -> KnowledgeOrganizationSnapshot | None:
+        # 按用户知识库及编号读取快照。
         result = await db.execute(
             select(KnowledgeOrganizationSnapshot)
             .where(
@@ -65,6 +71,7 @@ class CRUDKnowledgeOrganizationSnapshot:
         knowledge_base_id: int,
         snapshot_key: str,
     ) -> KnowledgeOrganizationSnapshot | None:
+        # 按用户知识库及快照标识读取快照。
         result = await db.execute(
             select(KnowledgeOrganizationSnapshot).where(
                 KnowledgeOrganizationSnapshot.uid == uid,
@@ -81,6 +88,7 @@ class CRUDKnowledgeOrganizationSnapshot:
         snapshot: KnowledgeOrganizationSnapshot,
         commit: bool = True,
     ) -> tuple[KnowledgeOrganizationSnapshot, bool]:
+        # 保存快照或复用同身份记录，返回快照与新增标记。
         try:
             async with db.begin_nested():
                 db.add(snapshot)
@@ -109,6 +117,7 @@ class CRUDKnowledgeOrganizationSnapshotItem:
         existing: KnowledgeOrganizationSnapshotItem,
         item: KnowledgeOrganizationSnapshotItem,
     ) -> bool:
+        # 核对来源条目身份及版本快照一致。
         return (
             existing.snapshot_id == item.snapshot_id
             and existing.uid == item.uid
@@ -134,6 +143,7 @@ class CRUDKnowledgeOrganizationSnapshotItem:
         snapshot_id: int,
         sequence: int,
     ) -> KnowledgeOrganizationSnapshotItem | None:
+        # 按快照与序号读取条目。
         result = await db.execute(
             select(KnowledgeOrganizationSnapshotItem).where(
                 KnowledgeOrganizationSnapshotItem.snapshot_id == snapshot_id,
@@ -148,6 +158,7 @@ class CRUDKnowledgeOrganizationSnapshotItem:
         *,
         item: KnowledgeOrganizationSnapshotItem,
     ) -> tuple[KnowledgeOrganizationSnapshotItem | None, bool]:
+        # 创建来源条目并复用内容一致的已有记录，事务由调用方提交。
         existing = await self.get_by_sequence(
             db,
             snapshot_id=item.snapshot_id,
@@ -171,6 +182,7 @@ class CRUDKnowledgeOrganizationSnapshotItem:
         return item, True
 
     async def count_for_snapshot(self, db: AsyncSession, *, snapshot_id: int) -> int:
+        # 统计快照来源条目数。
         result = await db.execute(select(func.count()).select_from(KnowledgeOrganizationSnapshotItem).where(KnowledgeOrganizationSnapshotItem.snapshot_id == snapshot_id))
         return int(result.scalar() or 0)
 
@@ -182,6 +194,7 @@ class CRUDKnowledgeOrganizationSnapshotItem:
         after_sequence: int = -1,
         limit: int = 200,
     ) -> list[tuple[KnowledgeOrganizationSnapshotItem, ManagedKnowledgeRevision]]:
+        # 按序号分页读取条目及对应历史修订。
         result = await db.execute(
             select(KnowledgeOrganizationSnapshotItem, ManagedKnowledgeRevision)
             .join(
@@ -207,6 +220,7 @@ class CRUDKnowledgeOrganizationFragment:
         model_key: str,
         fragment_index: int,
     ) -> str:
+        # 按工作阶段模型及片段序号生成重复识别标识。
         identity = "\x1f".join((work_key, stage_key, model_key, str(fragment_index)))
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
@@ -216,6 +230,7 @@ class CRUDKnowledgeOrganizationFragment:
         *,
         dedupe_key: str,
     ) -> KnowledgeOrganizationFragment | None:
+        # 按重复识别标识读取片段。
         result = await db.execute(
             select(KnowledgeOrganizationFragment).where(
                 KnowledgeOrganizationFragment.dedupe_key == dedupe_key,
@@ -230,6 +245,7 @@ class CRUDKnowledgeOrganizationFragment:
         stage_id: int,
         fragment_index: int,
     ) -> KnowledgeOrganizationFragment | None:
+        # 按阶段及片段序号读取当前结果。
         result = await db.execute(
             select(KnowledgeOrganizationFragment)
             .where(
@@ -248,6 +264,7 @@ class CRUDKnowledgeOrganizationFragment:
         after_fragment_index: int = -1,
         limit: int = 200,
     ) -> list[KnowledgeOrganizationFragment]:
+        # 按序号翻页读取阶段片段。
         result = await db.execute(
             select(KnowledgeOrganizationFragment)
             .where(
@@ -264,6 +281,7 @@ class CRUDKnowledgeOrganizationFragment:
         existing: KnowledgeOrganizationFragment,
         fragment: KnowledgeOrganizationFragment,
     ) -> bool:
+        # 核对片段身份范围及结果内容一致。
         return (
             existing.dedupe_key == fragment.dedupe_key
             and existing.uid == fragment.uid
@@ -286,6 +304,7 @@ class CRUDKnowledgeOrganizationFragment:
         *,
         fragment: KnowledgeOrganizationFragment,
     ) -> tuple[KnowledgeOrganizationFragment | None, bool]:
+        # 按阶段当前完成顺序保存片段并推进计数，返回片段及新增标记。
         expected_dedupe_key = self.build_dedupe_key(
             work_key=fragment.work_key,
             stage_key=fragment.stage_key,
@@ -344,6 +363,7 @@ class CRUDKnowledgeOrganizationStage:
         *,
         stage_id: int,
     ) -> KnowledgeOrganizationStage | None:
+        # 按编号读取阶段当前记录。
         result = await db.execute(select(KnowledgeOrganizationStage).where(KnowledgeOrganizationStage.id == stage_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -353,6 +373,7 @@ class CRUDKnowledgeOrganizationStage:
         *,
         snapshot_id: int,
     ) -> dict[str, int]:
+        # 汇总快照下各阶段状态及片段完成数量。
         stage_result = await db.execute(
             select(
                 func.count(KnowledgeOrganizationStage.id).label("stage_count"),
@@ -411,6 +432,7 @@ class CRUDKnowledgeOrganizationStage:
         work_key: str,
         stage_key: str,
     ) -> KnowledgeOrganizationStage | None:
+        # 按工作和阶段标识读取当前记录。
         result = await db.execute(
             select(KnowledgeOrganizationStage)
             .where(
@@ -427,6 +449,7 @@ class CRUDKnowledgeOrganizationStage:
         *,
         stage: KnowledgeOrganizationStage,
     ) -> tuple[KnowledgeOrganizationStage, bool]:
+        # 核对身份后创建或复用阶段并返回新增标记。
         stage_identity = {
             "uid": stage.uid,
             "knowledge_base_id": stage.knowledge_base_id,
@@ -479,6 +502,7 @@ class CRUDKnowledgeOrganizationStage:
         snapshot_key: str,
         model_key: str,
     ) -> int | None:
+        # 核对已保存片段的连续顺序与归属，返回恢复位置。
         stage = await self.get_by_identity(db, work_key=work_key, stage_key=stage_key)
         if stage is None or stage.snapshot_key != snapshot_key or stage.model_key != model_key or stage.status not in {KnowledgeOrganizationStageStatus.RUNNING, KnowledgeOrganizationStageStatus.COMPLETED} or stage.succeeded_fragment_count > stage.expected_fragment_count:
             return None
@@ -522,6 +546,7 @@ class CRUDKnowledgeOrganizationStage:
         snapshot_key: str,
         model_key: str,
     ) -> bool:
+        # 核验完整片段序列后提交阶段完成状态。
         stage_result = await db.execute(
             select(KnowledgeOrganizationStage)
             .where(
@@ -599,6 +624,7 @@ class CRUDKnowledgeOrganizationStage:
         model_key: str,
         error: str,
     ) -> bool:
+        # 为指定阶段登记处理诊断并保存状态。
         result = await db.execute(
             update(KnowledgeOrganizationStage)
             .where(
@@ -632,6 +658,7 @@ class CRUDKnowledgeOrganizationStage:
         snapshot_key: str,
         model_key: str,
     ) -> bool:
+        # 按工作快照及模型范围结束阶段与片段的当前使用周期并保存一致状态。
         stage_result = await db.execute(
             update(KnowledgeOrganizationStage)
             .where(
@@ -680,6 +707,7 @@ class CRUDKnowledgeOrganizationStage:
         uid: str | None = None,
         knowledge_base_id: int | None = None,
     ) -> int:
+        # 按保留时间及用户知识库范围分批回收历史片段、阶段和快照。
         _validate_batch_size(batch_size)
         terminal_statuses = (
             KnowledgeOrganizationStageStatus.COMPLETED,

@@ -1,3 +1,8 @@
+"""
+提供账号范围内的消息平台配置、恢复及登录管理接口。
+校验平台所属用户和 Profile，衔接配置持久化、会话设置同步与微信二维码登录。
+"""
+
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends
@@ -56,6 +61,7 @@ async def _get_accessible_platform(
     *,
     for_update: bool = False,
 ) -> MessagePlatform:
+    # 读取当前账号有权访问的平台，并按需要锁定记录。
     if for_update:
         platform = await message_platform_crud.get_for_update(
             db,
@@ -70,6 +76,7 @@ async def _get_accessible_platform(
 
 
 def _normalize_create_payload(payload: MessagePlatformCreate) -> dict:
+    # 规范化新建平台配置，剔除外部运行状态并识别已提供的连接凭证。
     data = payload.model_dump()
     data["config"] = normalize_weixin_openclaw_config(data.get("config"))
     data.pop("state", None)
@@ -80,6 +87,7 @@ def _normalize_create_payload(payload: MessagePlatformCreate) -> dict:
 
 
 def _normalize_update_payload(platform: MessagePlatform, payload: MessagePlatformUpdate) -> dict:
+    # 合并平台配置与会话设置，并按平台类型规范化更新内容。
     data = payload.model_dump(exclude_unset=True)
     data.pop("state", None)
     if "config" in data and data["config"] is not None:
@@ -100,11 +108,13 @@ def _normalize_update_payload(platform: MessagePlatform, payload: MessagePlatfor
 
 
 def _normalize_uid(uid: str | None) -> str | None:
+    # 清理用户标识空白并统一空值表示。
     normalized = str(uid or "").strip()
     return normalized or None
 
 
 def _is_platform_name_integrity_error(exc: IntegrityError) -> bool:
+    # 识别同一用户下的平台名称重复异常。
     return is_unique_constraint_violation(
         exc,
         constraint_names=("uq_message_platform_uid_name",),
@@ -113,12 +123,14 @@ def _is_platform_name_integrity_error(exc: IntegrityError) -> bool:
 
 
 def _ensure_uid_for_enabled(is_enabled: bool, uid: str | None) -> None:
+    # 校验启用配置具备用户归属。
     if is_enabled and not _normalize_uid(uid):
         raise ParameterException(ERR_MESSAGE_PLATFORM_UID_REQUIRED)
 
 
 @router.get("/types", response_model=StandardResponse)
 async def get_message_platform_types():
+    # 返回平台类型、支持语言与运行状态选项。
     return StandardResponse.success(
         data={
             "platform_types": [item.value for item in MessagePlatformType],
@@ -135,6 +147,7 @@ async def list_message_platforms(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 按账号可见范围分页查询消息平台。
     skip = (page - 1) * size
     uid = None if current_user.is_superuser else current_user.uid
     platforms = await message_platform_crud.list_platforms(db, skip=skip, limit=size, uid=uid)
@@ -155,6 +168,7 @@ async def get_message_platform(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 返回当前账号有权访问的平台详情。
     platform = await _get_accessible_platform(db, platform_id, current_user)
     return StandardResponse.success(data=MessagePlatformResponse.model_validate(platform))
 
@@ -165,6 +179,7 @@ async def create_message_platform(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验用户归属、名称和 Profile 后创建消息平台。
     submitted_uid = _normalize_uid(platform_in.uid)
     if not current_user.is_superuser and submitted_uid and submitted_uid != current_user.uid:
         raise ForbiddenException(ERR_ONLY_ADMIN_ALLOWED)
@@ -205,6 +220,7 @@ async def update_message_platform(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 复核归属和配置引用后更新平台，并同步受影响会话的已提交设置。
     submitted_uid = _normalize_uid(platform_in.uid) if "uid" in platform_in.model_fields_set else None
     if current_user.is_superuser and submitted_uid:
         if not await user_crud.get_by_uid(db, submitted_uid, lock_for_reference_write=True):
@@ -269,6 +285,7 @@ async def delete_message_platform(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 校验访问范围并锁定记录后删除平台。
     await _get_accessible_platform(db, platform_id, current_user, for_update=True)
     await message_platform_crud.remove(db, id=platform_id)
     return StandardResponse.success(message=MSG_MESSAGE_PLATFORM_DELETED)
@@ -280,6 +297,7 @@ async def recover_message_platform(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 复核平台凭证，保存恢复请求并在事务提交后通知后台重新接入。
     platform = await _get_accessible_platform(db, platform_id, current_user, for_update=True)
     if platform.platform_type != MessagePlatformType.WEIXIN_OPENCLAW:
         raise ParameterException(ERR_MESSAGE_PLATFORM_UNSUPPORTED_TYPE)
@@ -313,6 +331,7 @@ async def start_weixin_openclaw_login(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 申请微信登录二维码并保存待登录状态。
     platform = await _get_accessible_platform(db, platform_id, current_user)
     if platform.platform_type != MessagePlatformType.WEIXIN_OPENCLAW:
         raise ParameterException(ERR_MESSAGE_PLATFORM_UNSUPPORTED_TYPE)
@@ -361,6 +380,7 @@ async def get_weixin_openclaw_login_status(
     db: AsyncSession = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    # 查询二维码状态，并按结果保存连接凭证或到期信息。
     platform = await _get_accessible_platform(db, platform_id, current_user)
     qrcode = str((platform.state or {}).get("qrcode") or "")
     if not qrcode:

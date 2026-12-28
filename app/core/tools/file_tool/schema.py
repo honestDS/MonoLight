@@ -1,3 +1,7 @@
+"""
+定义文本文件读取、整文件写入、精确替换、多段补丁和正则检索的工具协议与输出边界。
+"""
+
 from app.core.constants import (
     FILE_TOOL_GREP_MAX_OUTPUT_BYTES,
     FILE_TOOL_NAME,

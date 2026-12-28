@@ -1,3 +1,8 @@
+"""
+定义知识库文档持久化结构，保存原文、分块参数、向量分块标识与文档元数据。
+文档导入、分块和向量写入由知识领域服务负责。
+"""
+
 from datetime import datetime
 from typing import Any
 

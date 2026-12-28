@@ -1,3 +1,7 @@
+"""
+负责会话子代理看板版本的批量写入，通过数据库方言执行新增或递增，事务由调用方提交。
+"""
+
 from collections.abc import Iterable
 
 from sqlalchemy.dialects.mysql import insert as mysql_insert
@@ -10,6 +14,7 @@ from app.models.subagent import SessionSubagentBoardRevision
 
 
 async def bump_subagent_board_revisions(db: AsyncSession, session_ids: Iterable[str]) -> None:
+    # 按去重后的会话标识创建或递增看板版本，交由调用方提交。
     unique_session_ids = sorted(set(session_ids))
     if not unique_session_ids:
         return

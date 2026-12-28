@@ -1,3 +1,8 @@
+"""
+负责控制主模型可见的审计工具结果。
+隐藏审计依据，保留用户确认决定、公开工具限制及独立代理取消等原有业务结果。
+"""
+
 from typing import Any
 
 from app.core.constants import (
@@ -15,6 +20,7 @@ from app.core.i18n.locale import SUPPORTED_LOCALES
 
 
 def obscure_audit_tool_result(payload: Any) -> Any:
+    # 将审计状态转换为主模型可见的简要反馈，保留应公开的确认与工具限制信息。
     if not isinstance(payload, dict):
         return payload
     # 显式类型消息由其业务协议处理。

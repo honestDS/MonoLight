@@ -1,3 +1,8 @@
+"""
+模型对话、嵌入、图像生成与重排的协议转换契约及公共上游用量日志。
+具体外部请求和协议转换由各协议子类实现。
+"""
+
 import re
 from abc import (
     ABC,
@@ -25,6 +30,7 @@ _USAGE_MAX_ITEMS = 16
 
 
 def _summarize_usage(value: Any, depth: int = 0) -> Any:
+    # 按层级、字段数量和字段名规则裁剪用量结构，保留非负计数并以类型名替代其他值。
     if value is None:
         return None
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
@@ -51,6 +57,7 @@ def log_upstream_usage(
     blocks: dict[str, Any],
     result_count: int | None = None,
 ) -> None:
+    # 输出裁剪后的上游用量调试日志，日志异常不影响模型调用。
     try:
         provider_usage = _summarize_usage(blocks)
         logger.bind(
@@ -81,6 +88,7 @@ class BaseTransformer(ABC):
         messages: list[InternalMessage],
         tools: list[dict[str, Any]] | None,
     ) -> dict[str, Any]:
+        # 声明构建本地 Token 估算输入载荷的协议契约，由子类实现。
         raise NotImplementedError
 
     async def list_models(
@@ -91,6 +99,7 @@ class BaseTransformer(ABC):
         http_proxy: str | None = None,
         **kwargs,
     ) -> list[dict[str, Any]]:
+        # 为未实现模型列表查询的协议抛出统一异常，不发起远端请求。
         raise LLMException(ERR_CHANNEL_MODEL_LIST_UNSUPPORTED, protocol=self.__class__.__name__)
 
     @abstractmethod
@@ -128,6 +137,7 @@ class BaseTransformer(ABC):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 声明流式模型生成契约，由子类实现。
         pass
 
     @classmethod
@@ -193,6 +203,7 @@ class BaseEmbeddingTransformer(ABC):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 声明返回嵌入原始响应的协议接口。
         pass
 
     @abstractmethod
@@ -208,6 +219,7 @@ class BaseEmbeddingTransformer(ABC):
         http_proxy: str | None = None,
         custom_headers: dict[str, str] | None = None,
     ) -> list[list[float]]:
+        # 声明按批次生成文本向量的协议接口。
         pass
 
 
@@ -229,6 +241,7 @@ class BaseImageGenerationTransformer(ABC):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 声明图像生成请求与原始响应的协议接口。
         pass
 
 
@@ -247,6 +260,7 @@ class BaseRerankTransformer(ABC):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 声明取得重排原始响应的协议接口。
         pass
 
     @abstractmethod
@@ -262,4 +276,5 @@ class BaseRerankTransformer(ABC):
         http_proxy: str | None = None,
         custom_headers: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
+        # 声明返回规范化文档重排结果的协议接口。
         pass

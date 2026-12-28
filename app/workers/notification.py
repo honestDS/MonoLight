@@ -1,3 +1,8 @@
+"""
+提供可独立运行的 TCP 通知中心进程入口。
+按配置启动通知服务，写入启动就绪报告，并在退出信号到来时关闭服务。
+"""
+
 import asyncio
 import os
 from pathlib import Path
@@ -14,6 +19,7 @@ logger = get_logger(__name__)
 
 
 async def run_notification_worker() -> None:
+    # 启动通知中心、按需报告监听就绪，并等待退出后关闭连接服务。
     stop_event = asyncio.Event()
     install_shutdown_signal_handlers(stop_event)
 
@@ -32,6 +38,7 @@ async def run_notification_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行通知中心进程。
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

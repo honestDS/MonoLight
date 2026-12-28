@@ -1,3 +1,7 @@
+"""
+维护审计轮次下的工具执行记录，依据执行凭证登记开始与完成信息，并汇总整轮处理结论。
+"""
+
 from sqlalchemy import case, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -39,6 +43,7 @@ class CRUDAuditExecution:
         execution_node: str,
         new_tool_call_id: str,
     ) -> AuditExecutionRecord | None:
+        # 核对执行凭证与工具归属，创建并提交本次执行记录
         await ensure_session_reply_work_claim(db)
         record_exists = select(AuditRecord.id).where(
             AuditRecord.id == audit_record_id,
@@ -78,6 +83,7 @@ class CRUDAuditExecution:
         error: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 按当前轮次执行凭证登记完成状态与结果摘要
         if status == AuditExecutionStatus.RUNNING:
             raise ValueError(t(ERR_AUDIT_EXECUTION_END_STATUS_INVALID))
         record_exists = select(AuditRecord.id).where(
@@ -114,6 +120,7 @@ class CRUDAuditExecution:
         error_reason: str,
         commit: bool = True,
     ) -> bool:
+        # 按轮次及执行凭证结束指定工具记录并登记处理说明
         record_exists = select(AuditRecord.id).where(
             AuditRecord.id == audit_record_id,
             AuditRecord.status == AuditRecordStatus.EXECUTING,
@@ -140,6 +147,7 @@ class CRUDAuditExecution:
         return (result.rowcount or 0) == 1
 
     async def mark_execution_started(self, db: AsyncSession, *, execution_record_id: int, claim_token: str) -> bool:
+        # 按执行凭证登记实际开始时间并提交
         result = await db.execute(
             update(AuditExecutionRecord)
             .where(
@@ -161,6 +169,7 @@ class CRUDAuditExecution:
         claim_token: str,
         commit: bool = True,
     ) -> AuditRecordStatus | None:
+        # 汇总已完成且数量齐全的工具记录，保存整轮结论并释放执行占用
         execution_scope = [
             AuditExecutionRecord.audit_record_id == audit_record_id,
             AuditExecutionRecord.claim_token == claim_token,
@@ -251,6 +260,7 @@ class CRUDAuditExecution:
         error_reason: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 核对本轮工具完成情况后保存指定结论并回收执行占用
         if status not in _FINAL_EXECUTION_STATUSES:
             raise ValueError(t(ERR_AUDIT_ROUND_EXECUTION_STATUS_INVALID))
         execution_result = await db.execute(
@@ -298,6 +308,7 @@ class CRUDAuditExecution:
         execution_record_id: int | None = None,
         commit: bool = True,
     ) -> bool:
+        # 为当前执行凭证关联的工具与轮次登记供后续核实的执行状态，并回收占用
         now = get_local_time()
         attempt_conditions = [
             AuditExecutionRecord.audit_record_id == audit_record_id,

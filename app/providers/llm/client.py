@@ -1,3 +1,9 @@
+"""
+LLM 客户端统一入口：负责模型列表查询、生成调用及请求本地 Token 估算，
+并维护流式内容、工具调用、用量与附加信息的聚合，以及实际调用来源。
+外部请求的构建与传输由协议转换器负责。
+"""
+
 import json
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -44,6 +50,7 @@ def _merge_usage(
     current: dict[str, Any],
     incoming: dict[str, Any],
 ) -> dict[str, Any]:
+    # 递归合并流片段用量，避免已有字段被 None 覆盖。
     merged = dict(current)
     for key, value in incoming.items():
         if value is None and key in merged:
@@ -61,6 +68,7 @@ def _merge_metadata(
     incoming: Any,
     append_string_fields: frozenset[str] = frozenset(),
 ) -> dict[str, Any] | None:
+    # 递归合并元数据，并按字段策略追加列表和文本。
     if not isinstance(incoming, dict):
         return current
     merged = dict(current or {})
@@ -82,6 +90,7 @@ def _openai_stream_metadata(
     choice: dict[str, Any] | None,
     delta: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    # 提取 OpenAI 流片段的响应、候选项和消息附加信息。
     response_metadata = {key: value for key, value in chunk.items() if key not in {"choices", "model", "usage", "finish_details", "provider_metadata", "message_provider_metadata"}}
     choice_metadata = {key: value for key, value in (choice or {}).items() if key != "delta"}
     choice_metadata.pop("finish_reason", None)
@@ -107,6 +116,7 @@ def estimate_request_context_tokens(
     protocol: str | None = None,
     channel_id: int | None = None,
 ) -> int:
+    # 按协议选择转换器并在本地估算输入 Token。
     normalized_protocol = protocol.strip().lower() if isinstance(protocol, str) and protocol.strip() else "openai"
     transformer = _CHAT_TRANSFORMERS.get(normalized_protocol)
     if transformer is None:
@@ -131,6 +141,7 @@ def _log_request_context(
     streaming: bool,
     request_context_tokens: int | None = None,
 ) -> None:
+    # 记录模型、消息角色分布、工具数量、输入 Token 信息与输出上限，不记录消息正文。
     role_counts: dict[str, int] = {}
     for message in messages:
         role = message.role.value if hasattr(message.role, "value") else str(message.role)
@@ -171,9 +182,11 @@ class _StreamToolCallState:
 
     @property
     def argument_text(self) -> str:
+        # 拼接该工具调用的参数文本。
         return "".join(self.argument_chunks)
 
     def append_delta(self, *, name: str, arguments: str, provider_metadata: dict[str, Any] | None = None) -> None:
+        # 保存首个名称并追加参数片段和元数据。
         if name and not self.name:
             self.name = name
         if arguments:
@@ -185,12 +198,14 @@ class _StreamToolCallAssembler:
     """Assemble provider tool-call deltas without content-based deduplication."""
 
     def __init__(self, protocol: str = "openai") -> None:
+        # 初始化按索引及提供商标识定位的调用聚合状态。
         self._protocol = protocol
         self._states: list[_StreamToolCallState] = []
         self._states_by_index: dict[int, _StreamToolCallState] = {}
         self._states_by_provider_id: dict[str, list[_StreamToolCallState]] = {}
 
     def add(self, tool_calls: list[dict[str, Any]]) -> None:
+        # 按调用身份归并片段并识别完整快照重放，身份歧义时报错。
         if not tool_calls:
             return
         if any(not isinstance(tool_call, dict) for tool_call in tool_calls):
@@ -218,6 +233,7 @@ class _StreamToolCallAssembler:
                 state.append_delta(name=name, arguments=arguments, provider_metadata=None)
 
     def build(self) -> list[InternalToolCall]:
+        # 按稳定顺序构建有名称的内部工具调用，解析对象参数并保留元数据。
         tool_calls: list[InternalToolCall] = []
         for state in sorted(self._states, key=self._sort_key):
             if not state.name:
@@ -244,6 +260,7 @@ class _StreamToolCallAssembler:
         name: str,
         arguments: str,
     ) -> tuple[_StreamToolCallState | None, bool]:
+        # 按索引、提供商标识或唯一候选查找状态并返回是否为快照重放。
         if index is not None:
             state = self._states_by_index.get(index)
             if state is not None:
@@ -272,6 +289,7 @@ class _StreamToolCallAssembler:
         raise self._ambiguous_error()
 
     def _create_state(self, *, index: int | None, provider_id: str | None) -> _StreamToolCallState:
+        # 创建调用状态并登记顺序、索引和提供商标识。
         state = _StreamToolCallState(
             order=len(self._states),
             index=index,
@@ -285,6 +303,7 @@ class _StreamToolCallAssembler:
         return state
 
     def _bind_provider_id(self, state: _StreamToolCallState, provider_id: str) -> None:
+        # 为已有状态补充提供商标识并建立查找关联。
         state.provider_id = provider_id
         self._states_by_provider_id.setdefault(provider_id, []).append(state)
 
@@ -296,6 +315,7 @@ class _StreamToolCallAssembler:
         name: str,
         arguments: str,
     ) -> bool:
+        # 判断跨索引片段是否为已有调用参数的完整快照重放。
         if state.index == index or not state.name or (name and name != state.name):
             return False
         existing_arguments = self._parse_json_object(state.argument_text)
@@ -304,6 +324,7 @@ class _StreamToolCallAssembler:
 
     @staticmethod
     def _get_index(tool_call: dict[str, Any]) -> int | None:
+        # 读取并转换工具调用索引，格式错误时报身份歧义。
         raw_index = tool_call.get("index")
         if raw_index is None:
             return None
@@ -314,11 +335,13 @@ class _StreamToolCallAssembler:
 
     @staticmethod
     def _get_provider_id(tool_call: dict[str, Any]) -> str | None:
+        # 提取非空提供商调用标识。
         provider_id = tool_call.get("id")
         return str(provider_id) if provider_id else None
 
     @staticmethod
     def _get_function_delta(tool_call: dict[str, Any]) -> tuple[str, str]:
+        # 提取函数名并统一参数片段为文本。
         function = tool_call.get("function") or {}
         if not isinstance(function, dict):
             return "", ""
@@ -333,6 +356,7 @@ class _StreamToolCallAssembler:
         return (str(name) if name else ""), arguments
 
     def _get_provider_metadata(self, tool_call: dict[str, Any]) -> dict[str, Any] | None:
+        # 合并显式及协议附加工具元数据，保留 Responses 协议已有格式。
         explicit_metadata = tool_call.get("provider_metadata")
         metadata = dict(explicit_metadata) if isinstance(explicit_metadata, dict) else None
         if self._protocol == "openai_responses":
@@ -354,6 +378,7 @@ class _StreamToolCallAssembler:
 
     @staticmethod
     def _parse_json_object(arguments: str) -> dict[str, Any] | None:
+        # 仅解析有效 JSON 对象参数，其余返回 None。
         if not arguments.strip():
             return None
         try:
@@ -364,14 +389,17 @@ class _StreamToolCallAssembler:
 
     @staticmethod
     def _has_no_identity(tool_call: dict[str, Any]) -> bool:
+        # 检查片段是否同时缺少索引和调用标识。
         return tool_call.get("index") is None and not tool_call.get("id")
 
     @staticmethod
     def _sort_key(state: _StreamToolCallState) -> tuple[bool, int, int]:
+        # 生成按索引及接收顺序排序的键。
         return state.index is None, state.index if state.index is not None else state.order, state.order
 
     @staticmethod
     def _ambiguous_error() -> LLMException:
+        # 构建工具调用身份歧义异常。
         return LLMException(message=ERR_LLM_STREAM_TOOL_CALL_AMBIGUOUS)
 
 
@@ -386,6 +414,7 @@ class LLMClient:
         model_id: str,
         protocol: str,
     ) -> InternalResponse:
+        # 以副本为响应消息补充实际渠道和请求模型来源。
         source = build_provider_source(
             channel_id=channel_id,
             model_id=model_id,
@@ -405,6 +434,7 @@ class LLMClient:
 
     @staticmethod
     def normalize_tool_calls(tool_calls: list[InternalToolCall] | None) -> list[InternalToolCall] | None:
+        # 深拷贝工具调用并分配新的内部调用标识。
         if not tool_calls:
             return None
 
@@ -426,6 +456,7 @@ class LLMClient:
         http_proxy: str | None = None,
         **kwargs,
     ) -> list[dict[str, Any]]:
+        # 选择对应协议转换器查询可用模型。
         transformer = cls._transformers.get(protocol.lower())
         if not transformer:
             raise LLMException(ERR_CHANNEL_MODEL_LIST_UNSUPPORTED, protocol=protocol)
@@ -448,6 +479,7 @@ class LLMClient:
         protocol: str = "openai",
         channel_id: int | None = None,
     ) -> int:
+        # 按请求协议本地估算模型输入 Token。
         transformer = cls._transformers.get(protocol.lower())
         if not transformer:
             raise LLMException(message=ERR_LLM_UNSUPPORTED_PROTOCOL, protocol=protocol)
@@ -478,6 +510,7 @@ class LLMClient:
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 记录请求概况并逐片转发转换器流式输出。
         transformer = cls._transformers.get(protocol.lower())
         if not transformer:
             raise LLMException(message=ERR_LLM_UNSUPPORTED_PROTOCOL, protocol=protocol)
@@ -527,6 +560,7 @@ class LLMClient:
         on_reasoning: Callable[[str], Awaitable[None]] | None = None,
         **kwargs,
     ) -> InternalResponse:
+        # 回调交付正文及思考片段并聚合工具调用、图像、用量和结束信息，返回带来源的内部响应。
         content_chunks: list[str] = []
         deferred_content_chunks: list[str] = []
         refusal_chunks: list[str] = []
@@ -689,6 +723,7 @@ class LLMClient:
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> InternalResponse:
+        # 调用非流式生成并转换内部响应，重建调用标识并绑定来源。
         transformer = cls._transformers.get(protocol.lower())
         if not transformer:
             raise LLMException(message=ERR_LLM_UNSUPPORTED_PROTOCOL, protocol=protocol)

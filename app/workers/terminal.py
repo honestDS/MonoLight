@@ -1,3 +1,8 @@
+"""
+承载交互终端会话与命令的独立后台进程。
+通过通知订阅和角色租约托管终端协调器，并在退出时释放其运行资源。
+"""
+
 import asyncio
 import os
 
@@ -18,6 +23,7 @@ TERMINAL_WORKER_NAME = "terminal"
 
 
 async def run_terminal_worker() -> None:
+    # 建立终端通知订阅，通过运行租约托管终端协调器。
     stop_event = asyncio.Event()
     install_shutdown_signal_handlers(stop_event)
     await create_database_tables()
@@ -25,6 +31,7 @@ async def run_terminal_worker() -> None:
     inbox = notifications.subscribe((NotificationTopic.TERMINAL_SESSION, NotificationTopic.TERMINAL_COMMAND))
 
     async def _run_owned_worker(owned_stop_event: asyncio.Event) -> None:
+        # 在已持有租约期间运行终端协调器，并在停止时完成收尾。
         terminal_worker_coordinator.start(inbox=inbox)
         logger.info("Terminal worker started")
         try:
@@ -42,6 +49,7 @@ async def run_terminal_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行终端托管进程。
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

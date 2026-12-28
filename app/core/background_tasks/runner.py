@@ -1,3 +1,8 @@
+"""
+负责后台工具任务的领取、执行、超时控制、占用续期和结果保存。
+协调审计状态与原回复继续执行；任务调度与结果消息交付由其他模块负责。
+"""
+
 import asyncio
 import json
 import os
@@ -35,6 +40,7 @@ BACKGROUND_TASK_LEASE_SAFETY_MARGIN_SECONDS = 10
 
 
 def _to_json_compatible(value: Any, active_container_ids: set[int] | None = None) -> Any:
+    # 递归转换可序列化结构，将不支持对象转为文本并标记循环引用。
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
 
@@ -63,6 +69,7 @@ def _to_json_compatible(value: Any, active_container_ids: set[int] | None = None
 
 
 def _limit_result_content(content: Any) -> Any:
+    # 检查结果序列化长度，超限时仅保留截断标记和原始长度。
     serialized = json.dumps(content, ensure_ascii=False)
     if len(serialized) <= MAX_BACKGROUND_TASK_RESULT_CHARS:
         return content
@@ -73,6 +80,7 @@ def _limit_result_content(content: Any) -> Any:
 
 
 def _build_success_result(task: BackgroundTask, raw_result: Any) -> dict[str, Any]:
+    # 解析工具字符串结果，转换并限制内容大小后包装成功结果。
     value = raw_result
     if isinstance(raw_result, str):
         try:
@@ -84,16 +92,19 @@ def _build_success_result(task: BackgroundTask, raw_result: Any) -> dict[str, An
 
 
 def _build_failure_result(task: BackgroundTask, error: str) -> dict[str, Any]:
+    # 按工具名称与错误提示构造统一失败结果。
     return build_background_task_failure_result(task.tool_name, error)
 
 
 def _safe_exception_message(exc: Exception) -> str:
+    # 展示业务异常的本地化提示，其他异常统一使用执行结果未知提示。
     if isinstance(exc, BaseBusinessException):
         return str(exc.render_message())
     return t(ERR_BACKGROUND_TASK_EXECUTION_UNKNOWN)
 
 
 def _tool_result_succeeded(raw_result: Any) -> bool:
+    # 依据错误、失败状态和退出码判断工具返回是否成功。
     if isinstance(raw_result, dict):
         payload = raw_result
     elif isinstance(raw_result, str):
@@ -109,6 +120,7 @@ def _tool_result_succeeded(raw_result: Any) -> bool:
 
 
 def _audit_binding(task: BackgroundTask) -> tuple[int, int, str] | None:
+    # 从任务字段或扩展信息读取审计记录、执行记录与占用凭证。
     audit_record_id = getattr(task, "audit_record_id", None)
     execution_record_id = getattr(task, "audit_execution_record_id", None)
     extra = task.extra if isinstance(task.extra, dict) else {}
@@ -122,10 +134,12 @@ def _audit_binding(task: BackgroundTask) -> tuple[int, int, str] | None:
 
 
 def _build_profile_mismatch_error(task: BackgroundTask) -> str:
+    # 生成任务所属配置不可用的错误提示。
     return t(ERR_BACKGROUND_TASK_PROFILE_UNAVAILABLE)
 
 
 async def _resume_external_task_if_bound(task: BackgroundTask) -> None:
+    # 任务绑定原工作且不是自动终端观察时，尝试恢复回复并记录恢复异常。
     task_id = task.id
     extra = task.extra if isinstance(task.extra, dict) else {}
     origin_work_id = extra.get("origin_work_id")
@@ -147,6 +161,7 @@ async def _resume_external_task_if_bound(task: BackgroundTask) -> None:
 
 
 async def _watch_task_control(task_id: int, worker_id: str, log: Any, *, inbox: NotificationInbox | None = None) -> bool:
+    # 监测任务删除、取消和占用变化，需要停止执行时返回停止信号。
     control_inbox = inbox if inbox is not None else NotificationInbox()
     while True:
         control_inbox.take()
@@ -173,6 +188,7 @@ async def _watch_task_control(task_id: int, worker_id: str, log: Any, *, inbox: 
 
 
 async def _renew_task_lease(task_id: int, worker_id: str, log: Any) -> bool:
+    # 定期续期任务占用，数据库异常时在剩余有效期内退避重试。
     lease_deadline = monotonic() + BACKGROUND_TASK_LEASE_SECONDS
     retry_delay = 1.0
     await asyncio.sleep(BACKGROUND_TASK_LEASE_RENEW_INTERVAL_SECONDS)
@@ -210,6 +226,7 @@ async def _renew_task_lease(task_id: int, worker_id: str, log: Any) -> bool:
 
 
 async def _release_task_claim(task_id: int, worker_id: str, log: Any, expected_lock_until: int | None = None) -> None:
+    # 按当前执行者及可选到期时间释放任务占用并记录结果。
     try:
         async with AsyncSessionLocal() as db:
             released = await background_task_crud.release_claim(
@@ -237,6 +254,7 @@ async def run_background_task(
     worker_id: str | None = None,
     control_inbox: NotificationInbox | None = None,
 ) -> None:
+    # 领取任务并监控执行、续期与控制通知，取消或失去占用时收尾释放。
     worker = worker_id or str(uuid.uuid4())
     log = logger.bind(task_id=task_id, worker_id=worker)
 
@@ -294,6 +312,7 @@ async def run_background_task(
 
 
 async def _execute_claimed_background_task(task_id: int, worker: str, log: Any) -> bool:
+    # 加载配置并调用工具，保存成功、失败或结果未知状态，衔接审计、终端观察及原回复恢复。
     async with AsyncSessionLocal() as db:
         task = await background_task_crud.get(db, task_id)
         if not task:
@@ -597,6 +616,7 @@ async def _execute_claimed_background_task(task_id: int, worker: str, log: Any) 
 
 
 async def _mark_bound_execution_unknown(task_db, task: BackgroundTask, worker: str, error: str) -> None:
+    # 回滚未完成事务，登记审计与任务的执行结果未知状态，并同步确认及原回复。
     binding = _audit_binding(task)
     if binding is None:
         return

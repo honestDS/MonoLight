@@ -1,3 +1,9 @@
+"""Cohere 风格重排协议转换器。
+
+负责构建重排请求、执行远程调用、提取上游用量并归一化重排结果，
+供通用重排客户端复用。
+"""
+
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -23,6 +29,7 @@ logger = get_logger(__name__)
 class CohereRerankTransformer(BaseRerankTransformer):
     @staticmethod
     def extract_usage(response: dict[str, Any]) -> tuple[str | None, int | None]:
+        # 提取响应模型及有效的非负检索计费单元
         model = response.get("model")
         model = model if isinstance(model, str) else None
 
@@ -50,6 +57,7 @@ class CohereRerankTransformer(BaseRerankTransformer):
         custom_headers: dict[str, str] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 组装发送重排请求，记录上游用量并转换请求异常，返回原始响应
         headers = build_model_request_headers(api_key, custom_headers)
         payload: dict[str, Any] = {
             "model": model_id,
@@ -107,6 +115,7 @@ class CohereRerankTransformer(BaseRerankTransformer):
         custom_headers: dict[str, str] | None = None,
         on_usage: Callable[[str | None, int | None], Awaitable[None]] | None = None,
     ) -> list[dict[str, Any]]:
+        # 请求候选文档重排，回调用量并将结果转换为索引与相关度分数列表
         if not documents:
             return []
 

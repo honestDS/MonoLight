@@ -1,3 +1,7 @@
+"""
+整理主动回复中的工具调用展示，将历史助手说明、工具名称提示与最终正文合并为平台可发送文本。
+"""
+
 import json
 from typing import Any
 
@@ -6,6 +10,7 @@ from app.core.i18n import message_platform_t
 
 
 def _tool_call_name(tool_call: dict[str, Any]) -> str:
+    """按通用或函数调用字段提取工具显示名称。"""
     function = tool_call.get("function")
     function = function if isinstance(function, dict) else {}
     name = tool_call.get("name") or function.get("name") or "-"
@@ -13,6 +18,7 @@ def _tool_call_name(tool_call: dict[str, Any]) -> str:
 
 
 def _extract_final_text(content: Any) -> str:
+    """提取普通正文、确认提示或助手文件消息中的展示文本。"""
     if not isinstance(content, str):
         return str(content or "")
     try:
@@ -31,6 +37,7 @@ def _extract_final_text(content: Any) -> str:
 
 
 def combine_proactive_reply_tool_output(event: dict[str, Any], *, language: str | None) -> dict[str, Any]:
+    """按历史顺序合并助手说明、工具调用提示和最终正文，生成整理后的回复事件。"""
     history = event.get("history")
     if not isinstance(history, list):
         return event

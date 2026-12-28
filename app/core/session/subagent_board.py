@@ -1,3 +1,7 @@
+"""
+提供会话子代理看板的活动列表、近期记录及轮次详情，整理阶段展示、分页位置和结果摘要，并提示租约复查时间。
+"""
+
 import json
 from math import ceil
 from time import time
@@ -27,6 +31,7 @@ _FINAL_STAGES = frozenset({"succeeded", "failed", "cancelled", "execution_unknow
 
 
 def _is_query_result_prompt(content: str | None) -> bool:
+    """识别完整结果查询操作对应的提示内容。"""
     if not isinstance(content, str):
         return False
     try:
@@ -37,16 +42,19 @@ def _is_query_result_prompt(content: str | None) -> bool:
 
 
 def _is_hidden_post(post: RowMapping) -> bool:
+    """识别结束阶段记录及完整结果查询提示。"""
     return post["stage"] in _FINAL_STAGES or _is_query_result_prompt(post["content"])
 
 
 def _truncate_text(value: Any, *, limit: int) -> tuple[str | None, bool]:
+    """按展示字符预算生成文本片段及截取标记。"""
     if not isinstance(value, str) or not value:
         return None, False
     return value[:limit], len(value) > limit
 
 
 def _build_post(post: RowMapping) -> dict[str, Any]:
+    """构建阶段帖子展示字段和正文截取信息。"""
     content, truncated = _truncate_text(post["content"], limit=SUBAGENT_BOARD_POST_DISPLAY_CHARS)
     return {
         "id": post["id"],
@@ -64,6 +72,7 @@ async def _list_round_page(
     subagent_id: str,
     before_round_id: int | None = None,
 ) -> dict[str, Any]:
+    """分页读取子代理轮次并返回后续查询位置。"""
     raw_rounds = await subagent_crud.list_board_rounds(
         db,
         subagent_id=subagent_id,
@@ -88,6 +97,7 @@ async def _list_post_page(
     child_work_id: int,
     before_post_id: int | None = None,
 ) -> dict[str, Any]:
+    """按轮次分页整理可展示帖子并返回后续查询位置。"""
     raw_posts = await subagent_crud.list_board_posts_page(
         db,
         uid=uid,
@@ -107,6 +117,7 @@ async def _list_post_page(
 
 
 def _build_entry(row: RowMapping, *, now: float) -> dict[str, Any]:
+    """结合工作、确认和租约情况构建看板条目。"""
     completed = row["completed"]
     work_status = row["work_status"].value
     result_status = row["result_status"]
@@ -150,6 +161,7 @@ async def list_session_subagents(
     active_page: int = 1,
     selected_subagent_id: str | None = None,
 ) -> dict[str, Any]:
+    """汇总活动与近期子代理列表、选中项及租约复查时间。"""
     now = time()
     active_total = await subagent_crud.count_active_for_board(
         db,
@@ -229,6 +241,7 @@ async def get_session_subagent_detail(
     before_post_id: int | None = None,
     before_round_id: int | None = None,
 ) -> dict[str, Any]:
+    """核对会话归属并返回指定轮次、帖子分页及结果摘要。"""
     subagent = await subagent_crud.get_scoped(
         db,
         subagent_id=subagent_id,

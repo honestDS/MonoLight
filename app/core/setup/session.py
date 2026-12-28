@@ -1,3 +1,7 @@
+"""
+签发、保存和核验首次配置使用的会话凭证，依据凭证有效期和持有情况协调初始化访问。
+"""
+
 import hashlib
 import hmac
 import json
@@ -27,6 +31,7 @@ _SETUP_SESSION_FIELDS = {"version", "token_hash", "expires_at"}
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """汇总初始化会话字段并校验字段名称唯一性。"""
     record: dict[str, object] = {}
     for key, value in pairs:
         if key in record:
@@ -36,6 +41,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]
 
 
 def _parse_setup_session_record(value: str) -> tuple[str, int]:
+    """校验保存记录的结构与版本并提取凭证摘要和有效期。"""
     if not isinstance(value, str):
         raise ServerException(ERR_SETUP_SESSION_STATE_INVALID)
 
@@ -63,16 +69,19 @@ def _parse_setup_session_record(value: str) -> tuple[str, int]:
 
 
 def _hash_token(token: str) -> str:
+    """生成会话凭证的 SHA-256 摘要。"""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _token_matches(token: str | None, expected_hash: str) -> bool:
+    """比较请求凭证与保存摘要是否匹配。"""
     if not isinstance(token, str):
         return False
     return hmac.compare_digest(_hash_token(token), expected_hash)
 
 
 def _new_session(now: int) -> tuple[str, str]:
+    """生成随机凭证及含有效期的待保存记录。"""
     token = secrets.token_urlsafe(32)
     token_hash = _hash_token(token)
     record = json.dumps(
@@ -88,11 +97,13 @@ def _new_session(now: int) -> tuple[str, str]:
 
 
 async def _reject_concurrent_establishment(db: AsyncSession) -> None:
+    """回滚当前事务并提示使用有效的初始化会话。"""
     await db.rollback()
     raise ForbiddenException(ERR_SETUP_SESSION_INVALID)
 
 
 async def establish_setup_session(db: AsyncSession, token: str | None) -> IssuedSetupSession | None:
+    """复用有效会话或提交新会话并返回待签发凭证（复用时返回 None）。"""
     record = await system_setting_crud.get_setup_session_record(db)
     now = int(time.time())
 
@@ -120,6 +131,7 @@ async def establish_setup_session(db: AsyncSession, token: str | None) -> Issued
 
 
 async def require_setup_session(db: AsyncSession, token: str | None) -> None:
+    """核验请求持有的初始化会话凭证与有效期。"""
     record = await system_setting_crud.get_setup_session_record(db)
     if record is None:
         raise ForbiddenException(ERR_SETUP_SESSION_INVALID)

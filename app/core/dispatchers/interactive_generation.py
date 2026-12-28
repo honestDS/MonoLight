@@ -1,3 +1,8 @@
+"""
+本模块负责交互单轮模型请求、上下文容量整理、渠道选择续接、流片段及用量反馈。
+模块返回包含生成消息、结束信息和提供商元数据的单轮结果，工具执行由轮次流程承接。
+"""
+
 import json
 import uuid
 from dataclasses import dataclass
@@ -110,6 +115,7 @@ async def generate_interactive_turn(
     cache_key: str | None = None,
     preserve_resume_context: bool = False,
 ) -> InteractiveGenerationResult:
+    # 说明：组织多模态请求及执行阶段，协调模型调用、上下文整理与渠道切换，返回单轮结果并维护用量与流事件。
     if cache_key is None:
         cache_key = build_session_cache_key(uid=state.uid, session_id=state.session_id)
     excluded_priorities: set[int] = set()
@@ -137,6 +143,7 @@ async def generate_interactive_turn(
             exhausted_phase_repaired = True
 
     async def _retract_stream_output() -> None:
+        # 说明：按响应编号发布已发送正文/思考片段撤回事件。
         if state.stream_event_callback is None:
             return
         if not stream_state.emitted_stream_content and not stream_state.emitted_stream_reasoning:
@@ -151,6 +158,7 @@ async def generate_interactive_turn(
         )
 
     def _build_request_messages(messages: list[InternalMessage]) -> list[InternalMessage]:
+        # 说明：复核模型多模态能力，组装运行信息与工具纠正文案、补充文件输入。
         pending_file_inputs = collect_pending_multimodal_file_inputs(messages)
         pending_modalities = {item["modality"] for item in pending_file_inputs}
         if ("image" in pending_modalities and not state.img_understanding) or ("audio" in pending_modalities and not state.audio_understanding) or ("video" in pending_modalities and not state.video_understanding):
@@ -168,6 +176,7 @@ async def generate_interactive_turn(
         return request_messages
 
     def _refresh_goal_mode_messages() -> None:
+        # 说明：按执行阶段更新目标任务与最终回复指导。
         state.messages = [message for message in state.messages if not (message.role == MessageRole.SYSTEM and message.content in {GOAL_MODE_SYSTEM_PROMPT, GOAL_MODE_FINAL_RESPONSE_PROMPT})]
         if execution_phase == GOAL_EXECUTION_PHASE_FINALIZING:
             system_prompt_index = 1 if state.messages and state.messages[0].role == MessageRole.SYSTEM else 0
@@ -177,6 +186,7 @@ async def generate_interactive_turn(
             state.messages.insert(system_prompt_index, InternalMessage(role=MessageRole.SYSTEM, content=GOAL_MODE_SYSTEM_PROMPT))
 
     async def _compact_current_context(*, force: bool, channel_id: int | None, model_id: str, protocol: str) -> bool:
+        # 说明：按工作范围整理当前上下文并在内容更新后保存检查点，返回整理生效标记。
         claim_info = getattr(state.db, "info", {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
         work_id = claim_info[0] if isinstance(claim_info, (tuple, list)) and len(claim_info) == 2 and isinstance(claim_info[0], int) and not isinstance(claim_info[0], bool) and claim_info[0] > 0 else None
         previous_messages = state.messages

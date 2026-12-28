@@ -1,3 +1,7 @@
+"""
+读取已保存的确认记录，构造确认状态和工具结果事件并发送会话通知。
+"""
+
 import hashlib
 import json
 from typing import Any
@@ -29,6 +33,7 @@ __all__ = [
 
 
 async def _get_confirmation_tool_result_events(db: AsyncSession, record) -> list[dict]:
+    # 按原调用顺序收集主会话工具结果。
     if record.source_assistant_message_id is None or record.id is None:
         return []
 
@@ -91,6 +96,7 @@ async def _get_confirmation_tool_result_events(db: AsyncSession, record) -> list
 
 
 def _confirmation_status_value(record) -> str:
+    # 统一状态文本。
     return record.status.value if isinstance(record.status, AuditRecordStatus) else str(record.status)
 
 
@@ -101,6 +107,7 @@ def _build_confirmation_status_event(
     status: str,
     content: str | None,
 ) -> dict[str, Any]:
+    # 构造状态事件。
     return {
         "type": "audit_confirmation_status",
         "source": "audit_confirmation",
@@ -114,6 +121,7 @@ def _build_confirmation_status_event(
 
 
 def _build_confirmation_tool_results_event(record, tool_results: list[dict]) -> dict[str, Any] | None:
+    # 构造带内容标识的结果更新事件。
     if not tool_results:
         return None
 
@@ -134,6 +142,7 @@ async def build_confirmation_update_events(
     audit_record_id: int,
     include_tool_results: bool = True,
 ) -> list[dict[str, Any]]:
+    # 读取记录构造恢复事件。
     record = await audit_crud.get_record(db, audit_record_id)
     if record is None or record.id is None:
         return []
@@ -164,6 +173,7 @@ async def _send_confirmation_status_event(
     status: str,
     content: str | None,
 ) -> None:
+    # 投递确认状态事件，并留存投递诊断信息。
     event = _build_confirmation_status_event(
         record,
         message_id=message_id,
@@ -180,6 +190,7 @@ async def _send_confirmation_status_event(
 
 
 async def _send_confirmation_tool_results_event(record, tool_results: list[dict]) -> None:
+    # 投递本轮工具结果事件，并留存投递诊断信息。
     event = _build_confirmation_tool_results_event(record, tool_results)
     if event is None:
         return
@@ -210,6 +221,7 @@ async def _broadcast_confirmation_status_update(
     *,
     status_update: ConfirmationStatusUpdate,
 ) -> None:
+    # 广播状态及当前结果。
     await _send_confirmation_status_event(
         status_update.record,
         message_id=status_update.message_id,

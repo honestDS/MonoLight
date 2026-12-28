@@ -1,3 +1,8 @@
+"""
+负责交互轮次恢复通知、多模态工具输入、追加用户输入、记忆召回边界、检查点和流事件的辅助处理，
+持久化及工具执行由传入回调/公共入口承接。
+"""
+
 import asyncio
 from collections.abc import Awaitable, Callable, MutableSet
 from dataclasses import dataclass, field
@@ -31,6 +36,7 @@ def collect_current_resume_message_ids(
     messages: list[InternalMessage],
     turn_messages: list[InternalMessage],
 ) -> list[int]:
+    # 收集轮次末尾已纳入上下文的后台或子代理通知 ID 供恢复标记保存
     turn_message_ids = {message.id for message in turn_messages if message.role in {MessageRole.ASSISTANT, MessageRole.TOOL} and isinstance(message.id, int) and not isinstance(message.id, bool) and message.id > 0}
     notification_types = {MessageType.SUBAGENT_RESULT, MessageType.BACKGROUND_TASK_RESULT}
     message_ids: list[int] = []
@@ -49,6 +55,7 @@ def collect_current_resume_message_ids(
 
 
 def collect_pending_multimodal_file_inputs(messages: list[InternalMessage]) -> list[dict[str, str]]:
+    # 从最近助手工具调用及回执提取图片与音频文件输入
     assistant_index = next(
         (index for index in range(len(messages) - 1, -1, -1) if messages[index].role == MessageRole.ASSISTANT),
         None,
@@ -85,6 +92,7 @@ def build_pending_multimodal_input_message(
     video_understanding: bool,
     tool_config: ToolConfig | None = None,
 ) -> InternalMessage | None:
+    # 按路径和提示去重组装下一轮多模态消息
     if not pending_inputs:
         return None
     paths = list(dict.fromkeys(item["path"] for item in pending_inputs))
@@ -114,6 +122,7 @@ class _AdditionalUserMessagesContext:
 def _normalize_additional_user_messages(
     user_messages: UserInputBatch | list[InternalMessage] | None,
 ) -> UserInputBatch | None:
+    # 规范追加输入批次并校验、去重来源 ID
     if isinstance(user_messages, UserInputBatch):
         return user_messages
     if not user_messages:
@@ -138,6 +147,7 @@ async def _fetch_additional_user_messages(
     context: _AdditionalUserMessagesContext,
     max_tokens: int,
 ) -> UserInputBatch | None:
+    # 通过指定回调或会话读取追加输入并补充运行信息
     if context.fetcher is not None:
         new_user_batch = await context.fetcher()
     elif context.queue_managed:
@@ -179,6 +189,7 @@ class _ExecutionCheckpointState:
 
 
 def _is_valid_memory_recall_boundary(value: Any) -> bool:
+    # 检查记忆召回边界是否为有效正整数
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
@@ -186,6 +197,7 @@ def update_memory_recall_boundary(
     state: _ExecutionCheckpointState,
     boundary_message_id: int | None,
 ) -> None:
+    # 在边界变化时安排记忆召回预检查
     if not _is_valid_memory_recall_boundary(boundary_message_id):
         return
     if state.memory_recall_boundary_message_id != boundary_message_id:
@@ -194,6 +206,7 @@ def update_memory_recall_boundary(
 
 
 def memory_recall_needs_precheck(state: _ExecutionCheckpointState) -> bool:
+    # 判断当前边界的记忆召回预检查需求
     return _is_valid_memory_recall_boundary(state.memory_recall_boundary_message_id) and state.memory_recall_status not in {"completed", "failed"}
 
 
@@ -207,6 +220,7 @@ async def _save_execution_checkpoint(
     pending_generation: dict[str, Any] | None = None,
     yield_to_user_pending: bool = False,
 ) -> None:
+    # 汇总轮次消息、文件、用量与执行阶段，经回调保存并应用调整后的消息内容
     if state.callback is None:
         return
     serialized_messages, serialized_turn_messages = state.checkpoint_message_serializer.serialize_groups((messages, state.turn_messages))
@@ -251,6 +265,7 @@ async def _mark_claimed_audit_execution_unknown(
     audit_record_id: int,
     claim_token: str,
 ) -> None:
+    # 同步占用审计的执行情况与确认消息状态
     await audit_crud.mark_execution_unknown(
         db,
         audit_record_id=audit_record_id,
@@ -274,6 +289,7 @@ class _AgentLoopStreamState:
 
 
 async def _emit_agent_loop_output(state: _AgentLoopStreamState) -> None:
+    # 发布当前轮首次输出标记
     if state.callback is None or state.emitted_agent_loop_output:
         return
     await state.callback(
@@ -287,6 +303,7 @@ async def _emit_agent_loop_output(state: _AgentLoopStreamState) -> None:
 
 
 async def _publish_stream_reasoning(state: _AgentLoopStreamState, content: str) -> None:
+    # 转发模型思考片段并记录发送状态
     if state.callback is None:
         return
     await state.callback(
@@ -301,12 +318,14 @@ async def _publish_stream_reasoning(state: _AgentLoopStreamState, content: str) 
 
 
 async def _handle_stream_reasoning(state: _AgentLoopStreamState, content: str) -> None:
+    # 接收并交付模型思考片段
     if state.callback is None or not content:
         return
     await _publish_stream_reasoning(state, content)
 
 
 async def _handle_stream_content(state: _AgentLoopStreamState, content: str) -> None:
+    # 缓存初始空白，正文开始时发布轮次输出及正文片段
     if state.callback is None or not content:
         return
 
@@ -358,6 +377,7 @@ async def _execute_isolated_tool_call(
     context: _ParallelToolExecutionContext,
     tool_call: Any,
 ) -> InternalMessage:
+    # 在并发额度内以独立数据库上下文执行工具并维护活动任务集合
     async with context.semaphore:
         task = asyncio.create_task(
             process_single_tool_with_isolated_db(
@@ -392,6 +412,7 @@ async def _execute_isolated_tool_call(
 
 
 def _find_tool_call_by_id(tool_calls: list[Any], tool_call_id: str | None) -> Any | None:
+    # 按 ID 匹配工具调用
     for tool_call in tool_calls:
         if tool_call.id == tool_call_id:
             return tool_call

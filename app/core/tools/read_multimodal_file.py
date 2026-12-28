@@ -1,3 +1,7 @@
+"""
+校验允许目录内的本地图像与音频文件，返回多模态附件描述，供后续模型请求接入对应内容。
+"""
+
 import json
 from pathlib import Path
 from typing import Any
@@ -61,6 +65,7 @@ READ_MULTIMODAL_FILE_TOOL_SCHEMA = {
 
 
 def _detect_modality(path: Path) -> str | None:
+    """依据文件扩展名识别图像、音频或视频类别。"""
     extension = path.suffix.lower()
     if extension in IMAGE_EXTENSIONS:
         return "image"
@@ -99,6 +104,7 @@ class ReadMultimodalFileExecutor(BaseExecutor):
 
     @staticmethod
     def _verify_image(path: Path) -> None:
+        """校验本地图像文件的内容完整性。"""
         with Image.open(path) as image:
             image.verify()
 
@@ -109,6 +115,7 @@ class ReadMultimodalFileExecutor(BaseExecutor):
         path: Path | None = None,
         modality: str | None = None,
     ) -> str:
+        """组装包含文件路径、媒体类别和处理提示的工具结果。"""
         payload: dict[str, Any] = {
             "type": "multimodal_file_read",
             "status": "failed",
@@ -121,6 +128,7 @@ class ReadMultimodalFileExecutor(BaseExecutor):
         return json.dumps(payload, ensure_ascii=False)
 
     async def execute(self, path: str) -> str:
+        """校验文件路径、目录范围及媒体类别，检查图像内容后返回附件信息。"""
         if not isinstance(path, str) or not path.strip():
             return self._failed_result(t(ERR_TOOL_MULTIMODAL_PATH_INVALID))
 

@@ -1,3 +1,8 @@
+"""
+将微信 OpenClaw 的登录、消息轮询和回复事件接入公共对话流程。
+维护协议上下文与输入状态续期，将用户消息提交回复队列，并按平台限制交付文本和文件。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -62,11 +67,13 @@ _TYPING_REFRESH_TIMEOUT_SECONDS = 3.0
 
 
 def _get_outbound_text_metrics(text: str) -> tuple[int, int]:
+    # 统计出站文本的字符数和 UTF-8 字节数。
     return len(text), len(text.encode("utf-8"))
 
 
 class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
     def __init__(self, config: WeixinOpenClawConfig) -> None:
+        # 保存平台配置，创建协议客户端并初始化消息同步、上下文及输入状态管理资源。
         self.config = config
         self.client = WeixinOpenClawClient(config)
         self.sync_buf = config.sync_buf.strip()
@@ -75,6 +82,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         self._typing_locks: dict[str, asyncio.Lock] = {}
 
     async def close(self) -> None:
+        # 取消输入状态续期任务并关闭协议客户端。
         typing_tasks = tuple(self._typing_tasks.values())
         for task in typing_tasks:
             task.cancel()
@@ -95,6 +103,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         timeout_ms: int | None = None,
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        # 将协议请求参数转交客户端执行并返回解析结果。
         return await self.client.request_json(
             method,
             endpoint,
@@ -106,6 +115,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         )
 
     async def start_login_session(self) -> dict[str, Any]:
+        # 申请登录二维码，校验返回字段并构建登录会话信息。
         data = await self.request_json(
             "GET",
             "ilink/bot/get_bot_qrcode",
@@ -125,6 +135,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         }
 
     async def _send_typing(self, user_id: str, status: int) -> None:
+        # 按用户上下文申请输入状态凭证并发送指定输入状态。
         context_token = self.context_tokens.get(user_id, "")
         if not context_token:
             return
@@ -154,6 +165,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         )
 
     async def _cancel_typing_task(self, user_id: str) -> None:
+        # 移除并取消指定用户的输入状态续期任务。
         task = self._typing_tasks.pop(user_id, None)
         if task is None:
             return
@@ -161,6 +173,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         await asyncio.gather(task, return_exceptions=True)
 
     async def cancel_typing(self, user_id: str) -> None:
+        # 在用户级锁内停止输入状态续期。
         if not user_id:
             return
         lock = self._typing_locks.setdefault(user_id, asyncio.Lock())
@@ -168,6 +181,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             await self._cancel_typing_task(user_id)
 
     async def _renew_typing(self, user_id: str) -> None:
+        # 周期刷新指定用户的输入状态，并记录单次刷新异常。
         while True:
             await asyncio.sleep(_TYPING_REFRESH_INTERVAL_SECONDS)
             try:
@@ -181,6 +195,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                 logger.bind(user_id=user_id).exception("Weixin OpenClaw typing renewal failed")
 
     async def _send_typing_activity(self, user_id: str, status: int) -> None:
+        # 根据开始或结束状态协调续期任务及单次输入状态通知。
         if not user_id or (status == 1 and not self.context_tokens.get(user_id, "")):
             return
         if status == 2:
@@ -199,6 +214,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                 await self._send_typing(user_id, 1)
 
     async def poll_qrcode_status(self, qrcode: str) -> dict[str, Any]:
+        # 查询二维码登录状态并提取账号、凭证与服务地址。
         data = await self.request_json(
             "GET",
             "ilink/bot/get_qrcode_status",
@@ -228,6 +244,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         *,
         message_platform_user_id: str | None = None,
     ) -> bool:
+        # 将回复活动映射为输入状态，将主动回复事件交付为微信文本和文件；不支持的事件向上报告。
         user_id = message_platform_user_id
         if user_id is None:
             user_id = parse_session_user_id(session_id)
@@ -290,6 +307,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         stream_requested: bool = False,
         message_platform_user_id: str | None = None,
     ) -> WeixinOpenClawChatResult:
+        # 校验平台和会话归属，应用绑定配置并将微信用户消息提交公共回复队列。
         if not session_id:
             raise BaseBusinessException(message=ERR_SESSION_ID_REQUIRED)
         platform = None
@@ -376,6 +394,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         return WeixinOpenClawChatResult()
 
     async def poll_messages_once(self) -> list[WeixinOpenClawMessage]:
+        # 使用同步游标长轮询新消息，更新游标并转换有效消息。
         data = await self.request_json(
             "POST",
             "ilink/bot/getupdates",
@@ -409,6 +428,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         return messages
 
     async def reply_text(self, user_id: str, text: str, *, context_token: str = "") -> bool:
+        # 检查文本字节上限后构造并发送文本消息项。
         character_count, utf8_bytes = _get_outbound_text_metrics(text)
         if utf8_bytes > WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT:
             logger.bind(
@@ -428,6 +448,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         return await self.reply_items(user_id, [text_item(text)], context_token=context_token)
 
     async def reply_text_parts(self, user_id: str, text_parts: tuple[str, str], *, context_token: str = "") -> bool:
+        # 按平台字节限制校验两段文本并依次发送。
         if not isinstance(text_parts, tuple) or len(text_parts) != 2:
             return False
         if any(not isinstance(text, str) or not text or len(text.encode("utf-8")) > WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT for text in text_parts):
@@ -438,6 +459,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         return True
 
     async def reply_items(self, user_id: str, item_list: list[dict[str, Any]], *, context_token: str = "") -> bool:
+        # 使用用户上下文封装并发送一组微信消息项。
         token = context_token or self.context_tokens.get(user_id, "")
         if not token:
             logger.bind(user_id=user_id).warning(t("LOG_WEIXIN_OPENCLAW_CONTEXT_TOKEN_MISSING"))
@@ -475,6 +497,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         message_platform_id: int | None = None,
         stream_requested: bool = False,
     ) -> bool:
+        # 复核运行条件与平台归属，选择用户会话并分发消息，处理直接回复或补充会话标题。
         resolved_uid = uid or message.user_id
         if runtime_validator is not None and not await runtime_validator():
             logger.bind(uid=resolved_uid, session_id=message.session_id).warning(t("LOG_WEIXIN_OPENCLAW_RUNTIME_INVALID_BEFORE_DISPATCH"))
@@ -550,6 +573,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         return True
 
     async def convert_message(self, message: dict[str, Any]) -> WeixinOpenClawMessage | None:
+        # 提取发送者、上下文和附件，构造可进入对话流程的微信消息。
         user_id = extract_sender_id(message)
         context_token = extract_context_token(message)
         if context_token and user_id:

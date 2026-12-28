@@ -1,3 +1,7 @@
+"""
+校验并登记知识库嵌入迁移，冻结来源与目标配置、准备范围快照和目标向量集合。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -67,6 +71,7 @@ async def lock_migrating_knowledge_base(
     uid: str,
     knowledge_base_id: int,
 ) -> KnowledgeBase | None:
+    """按用户归属锁定迁移目标知识库。"""
     return await knowledge_base_crud.lock_owned_by_id(
         db,
         uid=uid,
@@ -88,6 +93,7 @@ async def prepare_knowledge_base_embedding_migration(
     max_attempts: int = 3,
     commit: bool = True,
 ) -> KnowledgeJob:
+    """校验目标配置与运行占用，创建或复用迁移作业并登记知识库目标修订，按选项提交新作业。"""
     uid = _require_string(uid, field="uid")
     knowledge_base_id = _positive_int(
         knowledge_base_id,
@@ -220,6 +226,7 @@ async def _load_target_runtime_config(
     context: KnowledgeJobExecutionContext,
     target: dict[str, Any],
 ):
+    """在独立会话加载目标嵌入模型配置并释放连接。"""
     async with context.session_factory() as db:
         config = await load_embedding_runtime_config(
             db,
@@ -234,6 +241,7 @@ async def _prepare_migration(
     context: KnowledgeJobExecutionContext,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    """复核作业持有资格和冻结配置，保存迁移范围快照并准备目标集合，进入构建阶段。"""
     job = await context.checkpoint()
     if job.id is None:
         raise KnowledgeJobLeaseLostError(t(ERR_KNOWLEDGE_JOB_LEASE_UNAVAILABLE))

@@ -1,3 +1,6 @@
+"""解析知识库生效的渠道、模型、维度与集合快照。
+为嵌入生成和知识召回提供统一的运行配置读取入口。"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

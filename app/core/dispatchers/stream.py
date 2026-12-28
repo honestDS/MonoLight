@@ -1,3 +1,8 @@
+"""
+流式调度器以有界事件队列转发公共交互流程的回复事件，统一补齐会话、请求与响应标识，提供开始、阶段、外部等待、让出执行及完成事件，并在迭代结束收尾运行任务。
+具体对话生成由公共交互流程承接。
+"""
+
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, MutableSet
 from functools import partial
@@ -30,6 +35,7 @@ class StreamDispatcherMixin:
         request_id: str | None,
         response_state: dict[str, str | None],
     ) -> None:
+        # 补齐会话与请求标识，追踪最新响应 ID 并将回复事件送入队列。
         normalized_event = {
             **event,
             "session_id": session_id,
@@ -50,6 +56,7 @@ class StreamDispatcherMixin:
         uid: str,
         session_id: str,
     ) -> None:
+        # 执行公共交互流程，将执行结果或处理提示送入事件队列。
         try:
             response = await dispatch_interactive(**dispatch_kwargs)
         except BaseBusinessException as exc:
@@ -62,6 +69,7 @@ class StreamDispatcherMixin:
 
     @staticmethod
     def _build_task_start_event(session_id: str, request_id: str | None) -> dict[str, Any]:
+        # 构建携带会话与请求标识的任务开始事件。
         event = {
             "type": "task_start",
             "session_id": session_id,
@@ -72,6 +80,7 @@ class StreamDispatcherMixin:
 
     @staticmethod
     def _build_error_event(message: Any, session_id: str, request_id: str | None) -> dict[str, Any]:
+        # 构建绑定会话与请求标识的执行反馈事件。
         event = {
             "type": "error",
             "message": message,
@@ -89,6 +98,7 @@ class StreamDispatcherMixin:
         request_id: str | None,
         response_id: str | None,
     ) -> dict[str, Any]:
+        # 组装包含历史、文件、完整响应与响应 ID 的完成事件。
         event = {
             "type": "done",
             "session_id": session_id,
@@ -138,6 +148,7 @@ class StreamDispatcherMixin:
         request_metadata_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         cache_key: str | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
+        # 串接运行任务与有界队列，输出各阶段控制事件并在迭代结束收尾运行任务。
         event_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=100)
         response_state: dict[str, str | None] = {"latest_response_id": None}
         emit_event = partial(

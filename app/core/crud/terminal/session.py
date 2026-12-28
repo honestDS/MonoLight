@@ -1,3 +1,7 @@
+"""
+终端会话与控制命令的数据访问、归属及来源关联、租约领取/续期、运行快照和结果保存，进程操作由终端业务层承接。
+"""
+
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
@@ -40,6 +44,7 @@ class CRUDTerminalSession:
         *,
         worker_id: str | None = None,
     ) -> TerminalSession | None:
+        # 按终端会话标识及可选执行者占用条件锁定并重载终端记录。
         conditions = [TerminalSession.terminal_session_id == terminal_session_id]
         if worker_id is not None:
             conditions.append(TerminalSession.locked_by == worker_id)
@@ -50,6 +55,7 @@ class CRUDTerminalSession:
         return result.scalars().first()
 
     async def list_inactive_chat_sessions(self, db: AsyncSession, *, before: datetime) -> list[ChatSession]:
+        # 按最近消息时间或创建时间列出含终端记录的静置会话。
         last_active = func.coalesce(ChatSession.last_message_at, ChatSession.created_at)
         terminal_session_exists = exists(
             select(TerminalSession.terminal_session_id).where(
@@ -68,6 +74,7 @@ class CRUDTerminalSession:
         session_id: str,
         inactive_before: datetime | None = None,
     ) -> ChatSession | None:
+        # 按用户与会话标识及可选静置时间条件锁定并重载会话记录。
         conditions = [ChatSession.uid == uid, ChatSession.session_id == session_id]
         if inactive_before is not None:
             conditions.append(func.coalesce(ChatSession.last_message_at, ChatSession.created_at) < inactive_before)
@@ -78,6 +85,7 @@ class CRUDTerminalSession:
         return result.scalars().first()
 
     async def get(self, db: AsyncSession, terminal_session_id: str) -> TerminalSession | None:
+        # 按终端会话标识读取终端记录。
         result = await db.execute(select(TerminalSession).where(TerminalSession.terminal_session_id == terminal_session_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -88,6 +96,7 @@ class CRUDTerminalSession:
         session_id: str,
         uid: str,
     ) -> list[TerminalSession]:
+        # 按用户与会话标识读取终端记录集合。
         result = await db.execute(
             select(TerminalSession)
             .where(
@@ -107,6 +116,7 @@ class CRUDTerminalSession:
         profile_id: int,
         tool_call_ids: list[str],
     ) -> list[TerminalSession]:
+        # 按用户会话、配置和工具调用标识读取终端记录集合。
         if not tool_call_ids:
             return []
         result = await db.execute(
@@ -131,6 +141,7 @@ class CRUDTerminalSession:
         profile_id: int,
         origins: list[tuple[int, str]],
     ) -> list[TerminalSession]:
+        # 按用户会话、配置及创建者工作身份读取终端记录集合。
         if not origins:
             return []
         origin_conditions = []
@@ -163,6 +174,7 @@ class CRUDTerminalSession:
         commit: bool = True,
         terminal_session_ids: list[str] | None = None,
     ) -> int:
+        # 按用户会话删除终端及其控制命令，登记提交后通知并按参数提交或刷新事务。
         session_filters = [
             TerminalSession.session_id == session_id,
             TerminalSession.uid == uid,
@@ -207,6 +219,7 @@ class CRUDTerminalSession:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> int:
+        # 按终端会话及可选执行者占用删除终端和控制命令，登记提交后通知并按参数提交或刷新事务。
         locked_session = await self.lock_session(db, terminal_session_id, worker_id=worker_id)
         if locked_session is None:
             return 0
@@ -231,6 +244,7 @@ class CRUDTerminalSession:
         return result.rowcount or 0
 
     async def delete_by_uid(self, db: AsyncSession, *, uid: str) -> int:
+        # 按用户删除终端及其控制命令并登记提交后通知，由调用方提交事务。
         session_ids_result = await db.execute(select(TerminalSession.terminal_session_id).where(TerminalSession.uid == uid))
         terminal_session_ids = list(session_ids_result.scalars().all())
         if terminal_session_ids:
@@ -253,6 +267,7 @@ class CRUDTerminalSession:
         db: AsyncSession,
         audit_execution_record_id: int | None,
     ) -> TerminalSession | None:
+        # 按审计执行记录标识读取关联终端记录。
         if audit_execution_record_id is None:
             return None
         result = await db.execute(select(TerminalSession).where(TerminalSession.audit_execution_record_id == audit_execution_record_id).execution_options(populate_existing=True))
@@ -266,6 +281,7 @@ class CRUDTerminalSession:
         session_id: str,
         original_tool_call_id: str,
     ) -> TerminalSession | None:
+        # 按用户会话和直接工具调用身份读取终端记录。
         result = await db.execute(
             select(TerminalSession)
             .where(
@@ -284,6 +300,7 @@ class CRUDTerminalSession:
         db: AsyncSession,
         audit_record_id: int,
     ) -> set[int]:
+        # 按审计记录标识读取活跃终端关联的审计执行 ID 集合。
         result = await db.execute(
             select(TerminalSession.audit_execution_record_id).where(
                 TerminalSession.audit_record_id == audit_record_id,
@@ -309,6 +326,7 @@ class CRUDTerminalSession:
         terminal_session_id: str | None = None,
         commit: bool = True,
     ) -> TerminalSession:
+        # 复核回复占用、会话归属及创建者工作，规范允许操作并写入来源与审计关联，按参数提交或刷新事务。
         await ensure_session_reply_work_claim(db)
         if await self.lock_chat_session(db, uid=uid, session_id=session_id) is None:
             raise ResourceNotFoundException(ERR_SESSION_NOT_FOUND)
@@ -360,6 +378,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalSession | None:
+        # 领取指定启动会话或延续指定执行者的有效占用并提交租约更新。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
@@ -398,6 +417,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalSession | None:
+        # 按创建顺序领取新启动会话并提交占用更新。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
@@ -442,6 +462,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalSession | None:
+        # 领取租约到期或符合恢复条件的启动、运行、关闭中会话并提交占用更新。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
@@ -489,6 +510,7 @@ class CRUDTerminalSession:
         worker_id: str,
         lease_seconds: int,
     ) -> bool:
+        # 按执行者的有效租约更新会话租期并提交。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
@@ -521,6 +543,7 @@ class CRUDTerminalSession:
         *,
         commit: bool = True,
     ) -> bool:
+        # 校验状态转换后在有效占用下保存输出位置、状态、进程身份和结束信息，按参数提交或刷新事务。
         terminal_session = await self.get(db, terminal_session_id)
         if terminal_session is None:
             return False
@@ -570,6 +593,7 @@ class CRUDTerminalSession:
         *,
         commit: bool = True,
     ) -> bool:
+        # 释放指定执行者持有的终端会话占用并按参数提交或刷新事务。
         updated_at = await get_database_time(db)
         result = await db.execute(
             update(TerminalSession)
@@ -596,6 +620,7 @@ class CRUDTerminalSession:
         terminal_session_id: str,
         worker_id: str,
     ) -> bool:
+        # 释放指定执行者持有的启动会话占用并提交。
         updated_at = await get_database_time(db)
         result = await db.execute(
             update(TerminalSession)
@@ -623,6 +648,7 @@ class CRUDTerminalSession:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 结束指定终端的待处理与处理中控制命令，保存处理说明并按参数提交或刷新事务。
         now = await get_database_timestamp(db)
         finished_at = await get_database_time(db)
         conditions = [
@@ -665,6 +691,7 @@ class CRUDTerminalSession:
         *,
         commit: bool = True,
     ) -> int:
+        # 释放已结束终端的到期占用并结束其待处理命令，返回累计处理数量。
         now = await get_database_timestamp(db)
         stale_final_claim = and_(
             TerminalSession.status.in_(TERMINAL_SESSION_FINAL_STATUSES),
@@ -720,6 +747,7 @@ class CRUDTerminalSession:
 class CRUDTerminalControlCommand:
     @staticmethod
     def _session_lease_available(worker_id: str, now: Any):
+        # 构造执行者持有有效会话租约的查询条件。
         return exists(
             select(TerminalSession.terminal_session_id).where(
                 TerminalSession.terminal_session_id == TerminalControlCommand.terminal_session_id,
@@ -729,6 +757,7 @@ class CRUDTerminalControlCommand:
         )
 
     async def get(self, db: AsyncSession, command_id: int) -> TerminalControlCommand | None:
+        # 按控制命令编号读取控制命令记录。
         result = await db.execute(select(TerminalControlCommand).where(TerminalControlCommand.id == command_id).execution_options(populate_existing=True))
         return result.scalars().first()
 
@@ -738,6 +767,7 @@ class CRUDTerminalControlCommand:
         terminal_session_id: str,
         request_id: str,
     ) -> TerminalControlCommand | None:
+        # 按终端会话和请求标识读取控制命令记录。
         result = await db.execute(
             select(TerminalControlCommand)
             .where(
@@ -759,6 +789,7 @@ class CRUDTerminalControlCommand:
         *,
         commit: bool = True,
     ) -> tuple[TerminalControlCommand, bool]:
+        # 按会话请求标识去重入队，返回命令与新增标记，登记通知并按参数提交或刷新事务。
         existing = await self.get_by_session_request(db, terminal_session_id, request_id)
         if existing is not None:
             return existing, False
@@ -798,6 +829,7 @@ class CRUDTerminalControlCommand:
         db: AsyncSession,
         terminal_session_id: str,
     ) -> list[TerminalControlCommand]:
+        # 按终端会话标识按编号顺序读取控制命令集合。
         result = await db.execute(select(TerminalControlCommand).where(TerminalControlCommand.terminal_session_id == terminal_session_id).order_by(TerminalControlCommand.id.asc()))
         return list(result.scalars().all())
 
@@ -808,6 +840,7 @@ class CRUDTerminalControlCommand:
         *,
         limit: int,
     ) -> list[TerminalControlCommand]:
+        # 按终端会话标识倒序读取限定数量的近期控制命令。
         result = await db.execute(select(TerminalControlCommand).where(TerminalControlCommand.terminal_session_id == terminal_session_id).order_by(TerminalControlCommand.id.desc()).limit(limit).execution_options(populate_existing=True))
         return list(result.scalars().all())
 
@@ -818,6 +851,7 @@ class CRUDTerminalControlCommand:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalControlCommand | None:
+        # 在有效终端租约下领取最早待处理命令并提交命令租约。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
@@ -869,6 +903,7 @@ class CRUDTerminalControlCommand:
         error: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 复核会话已结束且占用已释放后完成待处理命令并保存结果。
         if (result is None) == (error is None):
             raise ValueError(t(ERR_TERMINAL_COMMAND_RESULT_ERROR_EXCLUSIVE))
         finished_at = await get_database_time(db)
@@ -927,6 +962,7 @@ class CRUDTerminalControlCommand:
         *,
         commit: bool = True,
     ) -> bool:
+        # 在有效会话与命令租约下保存完成结果，释放命令占用并按参数提交或刷新事务。
         now = await get_database_timestamp(db)
         finished_at = await get_database_time(db)
         session_lease_available = self._session_lease_available(worker_id, now)
@@ -963,6 +999,7 @@ class CRUDTerminalControlCommand:
         worker_id: str,
         error: str,
     ) -> bool:
+        # 在有效会话与命令租约下保存处理说明，释放命令占用并提交。
         now = await get_database_timestamp(db)
         finished_at = await get_database_time(db)
         session_lease_available = self._session_lease_available(worker_id, now)

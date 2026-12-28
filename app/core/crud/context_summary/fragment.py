@@ -1,3 +1,7 @@
+"""
+保存上下文总结片段，以工作、阶段和模型身份约束片段写入顺序，并同步阶段完成计数。
+"""
+
 import hashlib
 
 from sqlalchemy import update
@@ -21,6 +25,7 @@ def build_context_summary_fragment_dedupe_key(
     model_key: str,
     fragment_index: int,
 ) -> str:
+    # 依据工作、阶段、模型和片段序号生成稳定的重复识别标识。
     identity = "\x1f".join(
         (
             work_dedupe_key,
@@ -45,6 +50,7 @@ class CRUDContextSummaryFragment(
         *,
         dedupe_key: str,
     ) -> ContextSummaryFragment | None:
+        # 按片段的重复识别标识读取保存结果。
         result = await db.execute(select(ContextSummaryFragment).where(ContextSummaryFragment.dedupe_key == dedupe_key))
         return result.scalars().first()
 
@@ -54,6 +60,7 @@ class CRUDContextSummaryFragment(
         *,
         fragment: ContextSummaryFragment,
     ) -> tuple[ContextSummaryFragment | None, bool]:
+        # 核对阶段归属和当前片段顺序，保存已完成片段并推进阶段计数，返回片段与新增标记。
         expected_dedupe_key = build_context_summary_fragment_dedupe_key(
             work_dedupe_key=fragment.work_dedupe_key,
             stage_key=fragment.stage_key,

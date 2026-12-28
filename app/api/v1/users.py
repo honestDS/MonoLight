@@ -1,3 +1,8 @@
+"""
+提供管理员使用的账号创建、分页查询、更新和删除接口。
+保护系统管理员账号，并衔接普通用户默认配置及关联数据、文件清理流程。
+"""
+
 import uuid
 
 from fastapi import (
@@ -46,6 +51,7 @@ from app.schemas.response import (
 
 
 async def check_admin_privilege(current_user=Depends(get_current_user)):
+    # 确认当前登录账号具备系统管理员权限
     if not getattr(current_user, "is_superuser", False):
         raise ForbiddenException(ERR_ONLY_ADMIN_ALLOWED)
     return current_user
@@ -59,6 +65,7 @@ async def add_new_user(
     user_in: UserCreate,
     db: AsyncSession = Depends(get_db),
 ):
+    # 检查账号重名后创建普通用户，并为其建立默认 Profile
     if await user_crud.get_by_username(db, user_in.username):
         raise ParameterException(ERR_USER_NAME_EXISTS)
 
@@ -83,6 +90,7 @@ async def list_all_users(
     size: int = 10,
     db: AsyncSession = Depends(get_db),
 ):
+    # 分页读取用户账号并返回对外字段与总数
     skip = (page - 1) * size
     users = await user_crud.get_multi(db, skip=skip, limit=size)
     total = await user_crud.count(db)
@@ -104,6 +112,7 @@ async def update_user(
     user_in: UserUpdate,
     db: AsyncSession = Depends(get_db),
 ):
+    # 更新允许修改的账号字段，并保护系统管理员的名称与启用状态
     user = await user_crud.get_by_uid(db, user_in.uid)
     if not user:
         raise ResourceNotFoundException(ERR_USER_NOT_FOUND)
@@ -133,6 +142,7 @@ async def delete_user(
     uid: str,
     db: AsyncSession = Depends(get_db),
 ):
+    # 校验受保护账号规则后清理用户及关联数据，并执行或补做用户文件清理
     try:
         user = await user_crud.get_by_uid(db, uid, lock_for_reference_write=True)
         if not user:

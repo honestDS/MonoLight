@@ -1,3 +1,8 @@
+"""
+负责后台任务结果的回传领取与回复工作入队。
+终端自动观察结果可合并或转交专用路由，不直接生成模型回复。
+"""
+
 import json
 from typing import Any
 
@@ -18,10 +23,12 @@ logger = get_logger(__name__)
 
 
 def _is_positive_int(value: Any) -> bool:
+    # 校验正整数编号并排除布尔值。
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _get_terminal_auto_watch_origin(task: BackgroundTask) -> tuple[int, str] | None:
+    # 读取自动终端观察任务的原工作编号与身份。
     extra = task.extra if isinstance(task.extra, dict) else {}
     origin_work_id = extra.get("origin_work_id")
     origin_work_identity = extra.get("origin_work_identity")
@@ -31,6 +38,7 @@ def _get_terminal_auto_watch_origin(task: BackgroundTask) -> tuple[int, str] | N
 
 
 def _build_background_tool_result_payload(task: BackgroundTask) -> dict[str, Any]:
+    # 组合任务结果、原工具调用和请求上下文形成续接载荷。
     extra = task.extra if isinstance(task.extra, dict) else {}
     task_result = task.result or {"status": task.status, "tool_name": task.tool_name, "error": task.error}
     tool_call = {
@@ -57,6 +65,7 @@ def _build_background_tool_result_payload(task: BackgroundTask) -> dict[str, Any
 
 
 def _build_background_tool_result_message(task: BackgroundTask, *, include_tasks: bool = False) -> str:
+    # 将续接载荷编码为 JSON，并按需附加单项任务分组。
     payload = _build_background_tool_result_payload(task)
     if include_tasks:
         payload = {**payload, "tasks": [dict(payload)]}
@@ -70,6 +79,7 @@ async def _find_terminal_auto_watch_group(
     origin_work_id: int,
     origin_work_identity: str,
 ) -> SessionReplyWorkItem | None:
+    # 查找同一原工作下尚未执行的终端自动观察续接工作。
     result = await db.execute(
         select(SessionReplyWorkItem)
         .where(
@@ -88,6 +98,7 @@ async def _find_terminal_auto_watch_group(
 
 
 def _terminal_auto_watch_task_ids(work: SessionReplyWorkItem) -> list[int]:
+    # 提取有效且去重的终端观察任务编号。
     execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
     raw_task_ids = execution_state.get("terminal_auto_watch_task_ids")
     task_ids: list[int] = []
@@ -104,6 +115,7 @@ async def _merge_terminal_auto_watch_reply(
     task: BackgroundTask,
     work: SessionReplyWorkItem,
 ) -> bool:
+    # 校验并向待执行的终端观察续接工作合入新结果及任务编号。
     if not _is_positive_int(task.id):
         return False
 
@@ -155,6 +167,7 @@ async def _merge_terminal_auto_watch_reply(
 
 
 async def _mark_reply_succeeded(db, task_id: int) -> bool:
+    # 条件更新已完成任务的回传状态并释放回传占用，返回是否更新。
     result = await db.execute(
         update(BackgroundTask)
         .where(
@@ -174,6 +187,7 @@ async def _mark_reply_succeeded(db, task_id: int) -> bool:
 
 
 async def trigger_background_task_reply(task_id: int) -> None:
+    # 领取任务回传，处理会话失效、观察结果分组与续接入队并提交。
     async with AsyncSessionLocal() as db:
         task = await background_task_crud.get(db, task_id)
         if task is None:

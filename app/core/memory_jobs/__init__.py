@@ -1,3 +1,7 @@
+"""
+统一导出记忆作业提交与取消、消费执行、执行上下文和结果契约，供领域服务及后台进程接入。
+"""
+
 from app.core.memory_jobs.consumer import (
     MemoryJobConsumer,
     create_memory_job_consumer,

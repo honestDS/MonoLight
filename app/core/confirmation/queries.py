@@ -1,3 +1,7 @@
+"""
+为确认流程提供关联工具结果与确认消息的读取能力。
+"""
+
 import json
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +20,7 @@ async def _get_structured_tool_result_messages(
     session_id: str,
     audit_record_id: int,
 ) -> list[Message]:
+    # 按用户、会话和审计编号筛选关联工具结果，并按消息编号顺序返回。
     result = await db.execute(
         select(Message)
         .where(
@@ -32,6 +37,7 @@ async def _get_structured_tool_result_messages(
 
 
 async def _get_confirmation_message(db: AsyncSession, record) -> tuple[Message | None, dict | None]:
+    # 查找审计记录对应的确认消息并返回已解析内容。
     for candidate in await message_crud.list_by_type(
         db,
         uid=record.uid,

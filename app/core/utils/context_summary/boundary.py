@@ -1,3 +1,7 @@
+"""
+根据用户消息或工具回执的触发方式确定总结覆盖范围，并将补写的取消回执关联到原工具调用。
+"""
+
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -33,6 +37,7 @@ class ContextSummaryBoundary:
 
 
 def _is_real_user_message(message: Message) -> bool:
+    """识别用户提交的正文消息。"""
     return message.role == MessageRole.USER and message.type == MessageType.TEXT
 
 
@@ -43,6 +48,7 @@ async def _get_fixed_upper_message(
     uid: str,
     message_id: int,
 ) -> Message | None:
+    """按用户与会话归属读取指定上界消息。"""
     page = await message_crud.get_history_forward_by_id(
         db,
         session_id=session_id,
@@ -67,6 +73,7 @@ async def resolve_context_summary_boundary(
     allow_existing_summary: bool = False,
     page_size: int = 200,
 ) -> ContextSummaryBoundary:
+    """校验触发上界并扫描历史，依据工具回执配对和用户处理状态确定可总结范围。"""
     if fixed_upper_message_id <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="fixed_upper_message_id"))
     if not allow_existing_summary and expected_summary_message_id is not None and fixed_upper_message_id <= expected_summary_message_id:

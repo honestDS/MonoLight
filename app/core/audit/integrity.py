@@ -1,3 +1,8 @@
+"""
+负责审计工具调用、整轮请求及文件状态的快照生成和完整性核对。
+提供稳定JSON序列化与校验值计算，不写入审计记录或执行业务工具。
+"""
+
 import hashlib
 import hmac
 import json
@@ -33,6 +38,7 @@ class FileIntegritySnapshot:
     sha256: str | None
 
     def to_dict(self) -> dict[str, Any]:
+        # 将文件路径、状态与内容校验信息整理为可保存的字典。
         return asdict(self)
 
 
@@ -47,6 +53,7 @@ class ToolCallIntegritySnapshot:
     call_sha256: str
 
     def to_dict(self) -> dict[str, Any]:
+        # 将单次工具调用及参数校验信息整理为字典。
         return asdict(self)
 
 
@@ -56,6 +63,7 @@ class ToolRoundIntegritySnapshot:
     tool_calls: tuple[ToolCallIntegritySnapshot, ...]
 
     def to_dict(self) -> dict[str, Any]:
+        # 将整轮校验值与各工具快照整理为字典。
         return {
             "round_sha256": self.round_sha256,
             "tool_calls": [tool_call.to_dict() for tool_call in self.tool_calls],
@@ -63,6 +71,7 @@ class ToolRoundIntegritySnapshot:
 
 
 def _validate_json_value(value: Any, path: str = "$") -> None:
+    # 递归校验JSON值类型、有限浮点数及字符串字典键。
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError(t(ERR_AUDIT_INVALID_JSON_VALUE, path=path))
@@ -83,15 +92,18 @@ def _validate_json_value(value: Any, path: str = "$") -> None:
 
 
 def canonical_json_dumps(value: Any) -> str:
+    # 校验输入后按稳定键顺序生成紧凑JSON供完整性计算使用。
     _validate_json_value(value)
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
 
 def sha256_text(value: str) -> str:
+    # 计算UTF-8文本的SHA-256校验值。
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def serialize_tool_arguments(arguments: dict[str, Any]) -> str:
+    # 校验并稳定序列化工具参数。
     _validate_json_value(arguments)
     return canonical_json_dumps(arguments)
 
@@ -106,6 +118,7 @@ def build_tool_call_integrity_snapshot(
     session_id: str,
     working_directory: str | Path,
 ) -> ToolCallIntegritySnapshot:
+    # 绑定账号、会话与工作目录生成工具调用及参数完整性快照。
     arguments_json = canonical_json_dumps(arguments)
     arguments_sha256 = sha256_text(arguments_json)
     call_payload = {
@@ -136,6 +149,7 @@ def build_tool_round_integrity_snapshot(
     session_id: str,
     working_directory: str | Path,
 ) -> ToolRoundIntegritySnapshot:
+    # 校验调用编号及参数并生成保留调用顺序的整轮完整性快照。
     if not tool_calls:
         raise ValueError(t(ERR_AUDIT_TOOL_ROUND_EMPTY))
 
@@ -192,6 +206,7 @@ def verify_tool_round_integrity(
     session_id: str,
     working_directory: str | Path,
 ) -> bool:
+    # 重新生成工具轮次快照并核对整轮及逐项内容是否一致。
     try:
         actual = build_tool_round_integrity_snapshot(
             tool_calls=tool_calls,
@@ -224,6 +239,7 @@ def verify_persisted_tool_round(
     session_id: str,
     working_directory: str | Path,
 ) -> bool:
+    # 按持久化整轮校验值与逐项记录核对待执行调用。
     try:
         actual = build_tool_round_integrity_snapshot(
             tool_calls=tool_calls,
@@ -256,6 +272,7 @@ def verify_persisted_tool_round(
 
 
 def create_file_integrity_snapshot(path: str | Path, *, working_directory: str | Path) -> FileIntegritySnapshot:
+    # 采集文件原路径、解析路径、类型、大小与内容校验值。
     original_path = str(path)
     source_path = Path(path)
     if not source_path.is_absolute():
@@ -320,6 +337,7 @@ def create_file_integrity_snapshot(path: str | Path, *, working_directory: str |
 
 
 def verify_file_integrity_snapshot(expected: dict[str, Any], actual: FileIntegritySnapshot) -> bool:
+    # 核对当前文件状态与已保存快照是否一致。
     expected_absolute_path = expected.get("absolute_path")
     expected_resolved_path = expected.get("resolved_path")
     expected_exists = expected.get("exists")

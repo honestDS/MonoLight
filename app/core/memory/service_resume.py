@@ -1,3 +1,7 @@
+"""
+按记录版本与关联作业状态恢复当前记忆的召回资格，登记迁移增量，并提供记忆修订历史读取。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,6 +55,7 @@ class LongTermMemoryResume:
         expected_version: int,
         commit: bool = True,
     ) -> MemoryMutationResult:
+        """核对记录版本及关联作业的恢复条件，恢复当前记忆召回资格并登记迁移增量，按提交参数保存事务。"""
         try:
             _validate_commit(commit)
             normalized_uid = _normalize_uid(uid)
@@ -111,6 +116,7 @@ class LongTermMemoryResume:
         skip: int = 0,
         limit: int = 100,
     ) -> list[LongTermMemoryRevision]:
+        """校验用户、记忆标识与分页参数，读取指定记忆的修订历史。"""
         normalized_uid = _normalize_uid(uid)
         normalized_memory_id = _require_positive(memory_id, field="memory_id")
         normalized_skip, normalized_limit = _validate_page(skip, limit)

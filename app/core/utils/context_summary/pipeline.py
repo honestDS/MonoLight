@@ -1,3 +1,7 @@
+"""
+提供按输入预算均衡分片和有界并发处理管线，协调结果按原顺序保存并统计运行占用。
+"""
+
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -47,6 +51,7 @@ class SummaryFragmentPlan:
 
     @property
     def fragment_count(self) -> int:
+        """返回计划中的摘要分片数量。"""
         return len(self.unit_counts)
 
 
@@ -70,6 +75,7 @@ def build_balanced_fragment_plan(
     *,
     max_fragment_tokens: int,
 ) -> SummaryFragmentPlan:
+    """在每片容量范围内按顺序构建数量精简、用量均衡的分片计划。"""
     if max_fragment_tokens <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="max_fragment_tokens"))
 
@@ -159,6 +165,7 @@ async def run_bounded_fragment_pipeline(
     result_queue_capacity: int = CONTEXT_SUMMARY_RESULT_QUEUE_CAPACITY,
     reorder_window: int = CONTEXT_SUMMARY_REORDER_WINDOW,
 ) -> SummaryPipelineStats:
+    """以受限队列并发处理分片、按序交付保存并返回占用统计。"""
     if expected_fragment_count <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="expected_fragment_count"))
     if not 0 <= first_fragment_index < expected_fragment_count:
@@ -182,6 +189,7 @@ async def run_bounded_fragment_pipeline(
     max_reorder_size = 0
 
     async def produce() -> None:
+        """按计划顺序将输入分片送入有界队列。"""
         nonlocal max_input_queue_size
         produced_count = first_fragment_index
         async for fragment in fragments:
@@ -200,6 +208,7 @@ async def run_bounded_fragment_pipeline(
             await input_queue.put(None)
 
     async def work() -> None:
+        """消费输入分片并将处理结果送入结果队列。"""
         nonlocal active_tasks, max_active_tasks, max_result_queue_size
         while True:
             fragment = await input_queue.get()
@@ -220,6 +229,7 @@ async def run_bounded_fragment_pipeline(
                 input_queue.task_done()
 
     async def persist_in_order() -> None:
+        """暂存提前完成的结果并按分片顺序调用保存入口。"""
         nonlocal max_reorder_size
         next_fragment_index = first_fragment_index
         reorder_buffer: dict[int, SummaryFragmentResult] = {}

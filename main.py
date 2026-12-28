@@ -1,3 +1,8 @@
+"""
+文件职责：装配 Web 应用的接口、静态页面与生命周期。
+协调 Web 进程内通知和日志资源，独立 Worker 由启动入口管理。
+"""
+
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,6 +41,7 @@ from app.providers.database.bootstrap import init_database_schema
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 职责：初始化数据库结构并管理 Web 通知、回复流和日志服务的启动与释放。
     # 兼容直接运行 main.py 或 uvicorn main:app，不能依赖父启动器预先建表或迁移。
     async with AsyncSessionLocal() as session:
         await init_database_schema(session)
@@ -75,6 +81,7 @@ async def lifespan(app: FastAPI):
 
 
 def register_routers(app: FastAPI) -> None:
+    # 职责：将各业务域接口挂载到统一的 API 路径。
     # 使用 APIRouter 内部定义的 tags，避免在 include_router 时重复或冲突定义
     app.include_router(auth_router, prefix="/api/v1/auth", tags=["Authentication"])
     app.include_router(setup_router, prefix="/api/v1")
@@ -92,6 +99,7 @@ def register_routers(app: FastAPI) -> None:
 
 
 def register_dashboard(app: FastAPI, dashboard_dir: Path = DASHBOARD_STATIC_DIR) -> None:
+    # 职责：发布页面文件存在时挂载管理前端静态资源。
     if not (dashboard_dir / "index.html").is_file():
         return
 
@@ -99,6 +107,7 @@ def register_dashboard(app: FastAPI, dashboard_dir: Path = DASHBOARD_STATIC_DIR)
 
 
 def create_app() -> FastAPI:
+    # 职责：创建并装配带有公共处理器、业务接口和管理页面的 FastAPI 应用。
     fastapi_app = FastAPI(lifespan=lifespan, title="Monolight API", version="1.0.0")
     register_middlewares(fastapi_app)
     register_handlers(fastapi_app)

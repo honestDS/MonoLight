@@ -1,3 +1,7 @@
+"""
+为托管知识整理压缩超长条目，管理分片分析、模型摘要、连续结果保存及恢复重试。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -49,6 +53,8 @@ __all__ = []
 
 
 def _analysis_max_output_tokens(model: KnowledgeOrganizationModelConfig) -> int:
+    """结合摘要上限和模型配置确定分析输出预算。"""
+
     limit = KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS
     if model.max_output_tokens > 0:
         limit = min(limit, model.max_output_tokens)
@@ -56,6 +62,8 @@ def _analysis_max_output_tokens(model: KnowledgeOrganizationModelConfig) -> int:
 
 
 async def _default_analysis_caller(model: KnowledgeOrganizationModelConfig, *, content: str) -> str:
+    """校验分析请求容量、调用模型并记录用量，解析并返回摘要。"""
+
     payload = canonical_json_dumps({"content": content})
     prompt_tokens = estimate_tokens(KNOWLEDGE_ORGANIZATION_ANALYSIS_SYSTEM_PROMPT)
     analysis_max_output_tokens = _analysis_max_output_tokens(model)
@@ -106,10 +114,14 @@ async def _default_analysis_caller(model: KnowledgeOrganizationModelConfig, *, c
 
 
 def _analysis_payload_tokens(content: str) -> int:
+    """估算包含正文的结构化分析请求 Token 数。"""
+
     return max(1, estimate_tokens(canonical_json_dumps({"content": content})))
 
 
 def _split_analysis_content_for_payload(content: str, *, max_payload_tokens: int) -> tuple[str, ...]:
+    """按完整请求预算逐步切分分析正文。"""
+
     if not isinstance(content, str) or not content or max_payload_tokens < 1:
         raise KnowledgeOrganizationContextExceededError()
 
@@ -133,6 +145,8 @@ async def _read_analysis_stage_text(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> str:
+    """顺序读取分析片段并合并摘要文本。"""
+
     summaries: list[str] = []
     async for fragment in organization_stages._iter_stage_fragments(session_factory, stage=stage):
         summary = fragment.result.get("summary") if isinstance(fragment.result, dict) else None
@@ -153,6 +167,8 @@ async def _execute_analysis_stage(
     analysis_layer: int,
     analysis_caller: Callable[..., Any],
 ) -> tuple[str, KnowledgeOrganizationStage]:
+    """拆分正文并创建或恢复分析阶段，按序保存摘要并校验压缩效果。"""
+
     analysis_prompt_tokens = estimate_tokens(KNOWLEDGE_ORGANIZATION_ANALYSIS_SYSTEM_PROMPT)
     analysis_max_output_tokens = _analysis_max_output_tokens(model)
     max_payload_tokens = model.context_window_tokens - analysis_max_output_tokens - model.safety_margin_tokens - analysis_prompt_tokens
@@ -195,10 +211,14 @@ async def _execute_analysis_stage(
         first_index = await organization_stages._stage_resume_index(session_factory, stage=stage)
 
         async def inputs() -> AsyncIterator[tuple[int, str]]:
+            """从连续保存位置依次提供待分析片段。"""
+
             for index in range(first_index, expected_count):
                 yield index, parts[index]
 
         async def process(value: tuple[int, str]) -> tuple[int, str, str]:
+            """调用分析模型并校验摘要，返回片段序号、原文与摘要。"""
+
             index, part = value
             summary = await organization_pipeline.maybe_await(analysis_caller(model, content=part))
             if not isinstance(summary, str) or not summary.strip() or estimate_tokens(summary) > KNOWLEDGE_ORGANIZATION_SUMMARY_MAX_TOKENS:
@@ -206,6 +226,8 @@ async def _execute_analysis_stage(
             return index, part, summary
 
         async def persist(value: tuple[int, str, str]) -> None:
+            """保存带来源范围的分析片段并核对已有结果。"""
+
             index, part, summary = value
             fragment = KnowledgeOrganizationFragment(
                 dedupe_key=knowledge_organization_fragment_crud.build_dedupe_key(
@@ -280,6 +302,8 @@ async def _compact_scope_item(
     item: KnowledgeOrganizationScopeItem,
     analysis_caller: Callable[..., Any],
 ) -> tuple[KnowledgeOrganizationScopeItem, int]:
+    """按模型输入预算分层压缩单条整理候选并返回新增阶段数。"""
+
     if organization_scope._scope_tokens((item,)) <= model.input_budget_tokens:
         return item, 0
     minimum_item = KnowledgeOrganizationScopeItem(
@@ -336,6 +360,8 @@ async def _prepare_scope_for_model(
     scope: tuple[KnowledgeOrganizationScopeItem, ...],
     analysis_caller: Callable[..., Any],
 ) -> tuple[tuple[KnowledgeOrganizationScopeItem, ...], int]:
+    """逐项压缩整理候选、复核整体输入预算并汇总分析阶段数。"""
+
     prepared: list[KnowledgeOrganizationScopeItem] = []
     analysis_stage_count = 0
     for item in scope:

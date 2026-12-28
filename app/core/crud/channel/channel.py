@@ -1,3 +1,7 @@
+"""
+提供渠道记录查询与变更锁定，创建渠道时通过模型接口加密保存调用密钥。
+"""
+
 from collections.abc import Iterable
 
 from sqlalchemy import update
@@ -14,10 +18,12 @@ from app.models.channel import (
 
 class CRUDChannel(CRUDBase[ModelChannel, ChannelCreate, ChannelUpdate]):
     async def list_active(self, db: AsyncSession) -> list[ModelChannel]:
+        # 读取已启用的模型渠道记录。
         result = await db.execute(select(ModelChannel).where(ModelChannel.is_active))
         return list(result.scalars().all())
 
     async def get_by_name(self, db: AsyncSession, name: str) -> ModelChannel | None:
+        # 按渠道名称读取模型渠道记录。
         result = await db.execute(select(ModelChannel).where(ModelChannel.name == name))
         return result.scalars().first()
 
@@ -69,6 +75,7 @@ class CRUDChannel(CRUDBase[ModelChannel, ChannelCreate, ChannelUpdate]):
         obj_in: ChannelCreate,
         commit: bool = True,
     ) -> ModelChannel:
+        # 校验渠道输入并加密保存调用密钥，按参数提交或暂存渠道记录。
         obj_in_data = obj_in.model_dump()
         db_obj = self.model.model_validate(obj_in_data)
         db_obj.set_api_key_plaintext(obj_in.api_key)

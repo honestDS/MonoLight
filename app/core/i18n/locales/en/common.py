@@ -1,3 +1,8 @@
+"""
+提供系统设置、知识与记忆、任务、工具、审计及消息平台等共用业务的英文提示资源，
+供翻译服务按键读取。
+"""
+
 from app.core.constants import SEND_FILE_TO_USER_TOOL_NAME
 
 MESSAGES = {

@@ -1,3 +1,7 @@
+"""
+校验记忆更新内容、版本、唯一性及容量，提交更新作业，并按请求维护当前版本召回状态和迁移增量，向量生成和版本发布由作业组件承接。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,6 +80,7 @@ class LongTermMemoryUpdate:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> MemoryMutationResult:
+        """核对更新内容、记录版本与容量，复用已有请求或提交更新作业，按需暂停当前版本召回并登记迁移增量。"""
         try:
             _validate_commit(commit)
             normalized_uid = _normalize_uid(uid)

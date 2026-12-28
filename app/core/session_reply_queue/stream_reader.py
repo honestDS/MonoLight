@@ -1,3 +1,7 @@
+"""
+协同读取已保存回复历史和实时通知，按执行身份与事件位置合并交付，并在保存提示或顺序变化时唤醒历史核对。
+"""
+
 import asyncio
 from collections.abc import AsyncIterator
 
@@ -14,6 +18,7 @@ async def merge_session_reply_stream(
     after_sequence_no: int,
     wakeup: asyncio.Event,
 ) -> AsyncIterator[dict]:
+    """并发接收历史与实时事件，经顺序整理后交付，并协调恢复唤醒及读取任务收尾。"""
     order = StreamEventOrder(after_sequence_no)
     db_task = asyncio.create_task(anext(persisted_stream))
     live_task = asyncio.create_task(inbox.wait(None))

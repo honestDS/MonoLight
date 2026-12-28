@@ -1,3 +1,8 @@
+"""
+集中定义微信 OpenClaw 协议的默认参数和媒体类型编号。
+提供文本容量、轮询超时、图片扩展名及未解析媒体的占位说明等平台约定。
+"""
+
 DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com"
 DEFAULT_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c"
 DEFAULT_BOT_TYPE = "3"

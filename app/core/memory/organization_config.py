@@ -1,3 +1,7 @@
+"""
+管理长期记忆自动整理设置，校验渠道、模型及输入输出 Token 预算，并生成整理模型配置。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -53,6 +57,7 @@ __all__ = [
 
 
 def _raise_organization_config_invalid() -> None:
+    """统一整理模型配置校验提示。"""
     raise MemoryValidationError(ERR_MEMORY_ORGANIZATION_MODEL_CONFIG_INVALID)
 
 
@@ -62,6 +67,7 @@ def _validate_organization_selection(
     *,
     missing_error: str = ERR_MEMORY_ORGANIZATION_MODEL_CONFIG_INVALID,
 ) -> tuple[int | None, str | None]:
+    """校验整理渠道和模型的成对选择及标识形式。"""
     if channel_id is None and model_id is None:
         if missing_error == ERR_MEMORY_ORGANIZATION_MODEL_NOT_CONFIGURED:
             raise MemoryValidationError(missing_error)
@@ -76,6 +82,7 @@ def _validate_organization_selection(
 
 
 def _is_valid_organization_base_url(base_url: Any) -> bool:
+    """判断整理模型服务地址是否符合 HTTP 连接要求。"""
     if not isinstance(base_url, str) or not base_url or base_url != base_url.strip():
         return False
     if any(character.isspace() or ord(character) < 32 for character in base_url):
@@ -94,10 +101,12 @@ def _is_valid_organization_base_url(base_url: Any) -> bool:
 
 
 def _is_positive_integer(value: Any) -> bool:
+    """判断配置值是否为正整数。"""
     return not isinstance(value, bool) and isinstance(value, int) and value > 0
 
 
 def _raise_organization_context_exceeded(*, required_tokens: int, available_tokens: int) -> None:
+    """携带所需和可用 Token 数给出整理容量校验提示。"""
     raise MemoryValidationError(
         ERR_MEMORY_ORGANIZATION_CONTEXT_EXCEEDED,
         params={"required_tokens": required_tokens, "available_tokens": available_tokens},
@@ -122,6 +131,7 @@ def build_organization_model_config_for_channel_values(
     snapshot_count: int,
     snapshot_items: Iterable[MemoryOrganizationSnapshotItem] | None = None,
 ) -> MemoryOrganizationModelConfig:
+    """依据渠道字段校验启用聊天模型、连接配置与整理输入输出预算并构建模型快照。"""
     normalized_channel_id, normalized_model_id = _validate_organization_selection(channel_id, model_id)
     if normalized_channel_id is None or normalized_model_id is None:
         raise MemoryValidationError(ERR_MEMORY_ORGANIZATION_MODEL_NOT_CONFIGURED)
@@ -216,6 +226,7 @@ async def _load_organization_model_config_for_selection(
     model_id: Any,
     snapshot_count: int,
 ) -> MemoryOrganizationModelConfig:
+    """读取选择渠道及凭证并生成对应整理模型配置。"""
     normalized_channel_id, normalized_model_id = _validate_organization_selection(channel_id, model_id)
     if normalized_channel_id is None or normalized_model_id is None:
         raise MemoryValidationError(ERR_MEMORY_ORGANIZATION_MODEL_NOT_CONFIGURED)
@@ -251,6 +262,7 @@ async def load_organization_model_config(
     uid: str,
     snapshot_count: int,
 ) -> MemoryOrganizationModelConfig:
+    """按用户仓库读取整理模型配置。"""
     normalized_uid = _normalize_uid(uid)
     store = await memory_store_crud.get_snapshot_by_uid(db, uid=normalized_uid)
     if store is None:
@@ -270,6 +282,7 @@ async def load_organization_model_config_for_store(
     store: LongTermMemoryStore,
     snapshot_count: int,
 ) -> MemoryOrganizationModelConfig:
+    """为给定仓库加载整理模型配置。"""
     return await _load_organization_model_config_for_selection(
         db,
         store=store,
@@ -285,6 +298,7 @@ async def get_organization_settings(
     uid: str,
     snapshot_count: int,
 ) -> dict[str, Any]:
+    """返回整理开关、模型公开配置、预算与校验信息。"""
     normalized_uid = _normalize_uid(uid)
     required_output_tokens = calculate_organization_required_output_tokens(snapshot_count)
     store = await memory_store_crud.get_snapshot_by_uid(db, uid=normalized_uid)
@@ -336,6 +350,7 @@ async def update_organization_settings(
     organization_model_id: str | None,
     commit: bool = True,
 ) -> dict[str, Any]:
+    """校验并保存整理开关和模型选择，满足触发条件时提交自动整理，按 commit 控制提交。"""
     normalized_uid = _normalize_uid(uid)
     normalized_commit = _validate_commit(commit)
     if not isinstance(auto_organize_enabled, bool):

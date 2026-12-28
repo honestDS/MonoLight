@@ -1,3 +1,7 @@
+"""
+提供知识库、配置绑定、用户文档和向量集合归属的数据访问，支持记录锁定、索引就绪登记及集合回收记录维护。
+"""
+
 from collections.abc import Iterable
 
 from sqlalchemy import and_, delete, exists, func, or_, update
@@ -29,6 +33,7 @@ from app.models.knowledge_base import (
 
 class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBaseUpdate]):
     async def count_repair_required(self, db: AsyncSession, *, uid: str | None) -> int:
+        # 统计用户范围内待修复索引的知识库数量。
         conditions = [KnowledgeBase.index_status == KnowledgeBaseIndexStatus.FAILED]
         if uid is not None:
             conditions.append(KnowledgeBase.uid == uid)
@@ -43,6 +48,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         skip: int,
         limit: int,
     ) -> tuple[list[KnowledgeBase], int]:
+        # 按创建时间分页读取知识库及总数，并支持用户范围。
         conditions = () if uid is None else (KnowledgeBase.uid == uid,)
         result = await db.execute(select(KnowledgeBase).where(*conditions).order_by(KnowledgeBase.created_at.desc()).offset(skip).limit(limit))
         total_result = await db.execute(select(func.count()).select_from(KnowledgeBase).where(*conditions))
@@ -55,6 +61,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         uid: str,
         knowledge_base_ids: Iterable[int],
     ) -> list[KnowledgeBase]:
+        # 读取用户拥有的指定用户知识库。
         ids = tuple(dict.fromkeys(knowledge_base_ids))
         if not ids:
             return []
@@ -74,6 +81,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         uid: str,
         profile_id: int,
     ) -> KnowledgeBase | None:
+        # 读取配置对应的托管知识库。
         result = await db.execute(
             select(KnowledgeBase).where(
                 KnowledgeBase.uid == uid,
@@ -89,6 +97,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         *,
         uid: str,
     ) -> list[KnowledgeBase]:
+        # 按编号列出用户托管知识库。
         result = await db.execute(
             select(KnowledgeBase)
             .where(
@@ -105,6 +114,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         *,
         uid: str,
     ) -> list[KnowledgeBase]:
+        # 按编号锁定用户托管知识库并读取当前记录。
         result = await db.execute(
             select(KnowledgeBase)
             .where(
@@ -124,6 +134,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         uid: str,
         profile_id: int,
     ) -> KnowledgeBase | None:
+        # 为指定配置的托管知识库取得变更锁并刷新读取。
         await db.execute(
             update(KnowledgeBase)
             .where(
@@ -154,6 +165,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         uid: str,
         knowledge_base_id: int,
     ) -> KnowledgeBase | None:
+        # 按用户及编号锁定知识库供后续变更。
         await db.execute(
             update(KnowledgeBase)
             .where(
@@ -182,6 +194,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         knowledge_base: KnowledgeBase,
         commit: bool = True,
     ) -> None:
+        # 按事务参数清理已锁定知识库记录。
         await db.delete(knowledge_base)
         if commit:
             await db.commit()
@@ -189,6 +202,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
             await db.flush()
 
     async def delete_by_uid(self, db: AsyncSession, *, uid: str) -> int:
+        # 回收用户知识库及整理、作业、主数据和绑定记录，返回知识库数量。
         knowledge_base_result = await db.execute(delete(KnowledgeBase).where(KnowledgeBase.uid == uid))
         await db.execute(delete(KnowledgeOrganizationFragment).where(KnowledgeOrganizationFragment.uid == uid))
         await db.execute(delete(KnowledgeOrganizationStage).where(KnowledgeOrganizationStage.uid == uid))
@@ -210,6 +224,7 @@ class CRUDKnowledgeBase(CRUDBase[KnowledgeBase, KnowledgeBaseCreate, KnowledgeBa
         active_collection_name: str,
         commit: bool = True,
     ) -> bool:
+        # 核对托管知识库及当前集合归属，处理首次索引就绪登记。
         result = await db.execute(
             update(KnowledgeBase)
             .where(
@@ -340,6 +355,7 @@ class CRUDKnowledgeBaseProfileBinding:
         uid: str,
         knowledge_base_id: int,
     ) -> list[int]:
+        # 读取知识库绑定的配置编号。
         result = await db.execute(
             select(KnowledgeBaseProfileBinding.profile_id).where(
                 KnowledgeBaseProfileBinding.uid == uid,
@@ -355,6 +371,7 @@ class CRUDKnowledgeBaseProfileBinding:
         uid: str,
         profile_id: int,
     ) -> list[KnowledgeBase]:
+        # 读取配置绑定的用户知识库。
         result = await db.execute(
             select(KnowledgeBase)
             .join(
@@ -379,6 +396,7 @@ class CRUDKnowledgeBaseProfileBinding:
         knowledge_base_id: int,
         profile_id: int,
     ) -> KnowledgeBaseProfileBinding | None:
+        # 读取用户知识库与配置的指定绑定。
         result = await db.execute(
             select(KnowledgeBaseProfileBinding).where(
                 KnowledgeBaseProfileBinding.uid == uid,
@@ -396,6 +414,7 @@ class CRUDKnowledgeBaseProfileBinding:
         knowledge_base_id: int,
         profile_id: int,
     ) -> KnowledgeBaseProfileBinding | None:
+        # 锁定指定绑定并读取当前记录。
         result = await db.execute(
             update(KnowledgeBaseProfileBinding)
             .where(
@@ -428,6 +447,7 @@ class CRUDKnowledgeBaseProfileBinding:
         knowledge_base_id: int,
         profile_id: int,
     ) -> KnowledgeBaseProfileBinding:
+        # 创建并暂存绑定记录。
         binding = KnowledgeBaseProfileBinding(
             uid=uid,
             knowledge_base_id=knowledge_base_id,
@@ -446,6 +466,7 @@ class CRUDKnowledgeBaseProfileBinding:
         profile_id: int,
         commit: bool = False,
     ) -> int:
+        # 清理配置与用户知识库的绑定，返回数量。
         user_knowledge_base_ids = select(KnowledgeBase.id).where(
             KnowledgeBase.uid == uid,
             KnowledgeBase.knowledge_base_type == KnowledgeBaseType.USER,
@@ -475,6 +496,7 @@ class CRUDKnowledgeBaseDocument:
         values: dict,
         commit: bool = True,
     ) -> KnowledgeBaseDocument:
+        # 校验并保存用户文档记录。
         document = KnowledgeBaseDocument.model_validate(values)
         db.add(document)
         if commit:
@@ -492,6 +514,7 @@ class CRUDKnowledgeBaseDocument:
         skip: int,
         limit: int,
     ) -> tuple[list[KnowledgeBaseDocument], int]:
+        # 按创建时间分页读取知识库文档及总数。
         condition = KnowledgeBaseDocument.knowledge_base_id == knowledge_base_id
         result = await db.execute(select(KnowledgeBaseDocument).where(condition).order_by(KnowledgeBaseDocument.created_at.desc()).offset(skip).limit(limit))
         total_result = await db.execute(select(func.count()).select_from(KnowledgeBaseDocument).where(condition))
@@ -504,6 +527,7 @@ class CRUDKnowledgeBaseDocument:
         knowledge_base_id: int,
         document_id: int,
     ) -> KnowledgeBaseDocument | None:
+        # 按知识库及文档编号读取文档。
         result = await db.execute(
             select(KnowledgeBaseDocument).where(
                 KnowledgeBaseDocument.id == document_id,
@@ -520,6 +544,7 @@ class CRUDKnowledgeBaseDocument:
         document_ids: Iterable[int] = (),
         document_uuids: Iterable[str] = (),
     ) -> list[KnowledgeBaseDocument]:
+        # 按召回中的编号或文档标识还原主数据。
         ids = tuple(document_ids)
         uuids = tuple(document_uuids)
         reference_conditions = []
@@ -545,6 +570,7 @@ class CRUDKnowledgeBaseDocument:
         document: KnowledgeBaseDocument,
         commit: bool = True,
     ) -> None:
+        # 按事务参数清理文档记录。
         await db.delete(document)
         if commit:
             await db.commit()
@@ -563,11 +589,13 @@ class CRUDKnowledgeBaseCollectionOwner:
         collection_name: str,
         commit: bool = True,
     ) -> int:
+        # 登记集合回收请求或推进清理版本，返回当前版本。
         name = collection_name.strip()
         if not name:
             raise ValueError(t(ERR_KB_COLLECTION_OWNER_CONFLICT, collection_name=collection_name))
 
         async def bump_existing() -> int | None:
+            # 为已进入回收流程的集合推进版本并初始化进度。
             result = await db.execute(
                 update(KnowledgeBaseCollectionOwner)
                 .where(
@@ -623,6 +651,7 @@ class CRUDKnowledgeBaseCollectionOwner:
         collection_names: Iterable[str | None],
         commit: bool = False,
     ) -> list[str]:
+        # 登记知识库拥有的集合并复用同归属记录。
         names = list(dict.fromkeys(name for name in collection_names if name))
         if not names:
             return []
@@ -657,6 +686,7 @@ class CRUDKnowledgeBaseCollectionOwner:
         *,
         limit: int = 100,
     ) -> list[KnowledgeBaseCollectionOwner]:
+        # 按更新时间读取已进入回收流程的集合。
         if limit <= 0:
             return []
 
@@ -671,6 +701,7 @@ class CRUDKnowledgeBaseCollectionOwner:
         expected_revision: int,
         commit: bool = True,
     ) -> bool:
+        # 按预期清理版本回收已完成处理的集合记录。
         result = await db.execute(
             delete(KnowledgeBaseCollectionOwner).where(
                 KnowledgeBaseCollectionOwner.collection_name == collection_name,
@@ -692,6 +723,7 @@ class CRUDKnowledgeBaseCollectionOwner:
         error: str,
         commit: bool = True,
     ) -> bool:
+        # 按预期清理版本记录处理诊断并累计尝试数。
         result = await db.execute(
             update(KnowledgeBaseCollectionOwner)
             .where(

@@ -1,3 +1,9 @@
+"""通过协议转换器构建模型输入载荷，并在本地估算请求Token。
+
+本模块只供必要的请求前估算，不代表真实用量、上下文总结触发条件或硬性请求限额。
+音频编码数据以占位文本参与估算。
+"""
+
 import json
 from typing import Any
 
@@ -6,6 +12,7 @@ from app.models.message import InternalMessage
 
 
 def _redact_audio_payload_data(value: Any) -> Any:
+    # 递归复制载荷并将输入音频编码数据替换为估算占位文本。
     if isinstance(value, list):
         return [_redact_audio_payload_data(item) for item in value]
     if not isinstance(value, dict):

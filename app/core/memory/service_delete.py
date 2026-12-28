@@ -1,3 +1,8 @@
+"""
+校验记忆删除请求和记录版本，保存删除前快照、标记记录删除并提交清理作业，
+在迁移期间登记嵌入增量，向量清理由作业处理器承接。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,6 +74,7 @@ class LongTermMemoryDelete:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> MemoryMutationResult:
+        """核对用户、版本及重复请求，提交清理作业并同步记录删除状态和迁移增量，按提交参数保存事务。"""
         try:
             _validate_commit(commit)
             normalized_uid = _normalize_uid(uid)

@@ -1,3 +1,7 @@
+"""
+读取总结快照覆盖的持久化历史，统计替换输入用量，并按预算生成可续接的摘要分片。
+"""
+
 import json
 from collections.abc import AsyncIterator
 
@@ -24,6 +28,7 @@ from app.models.message import InternalMessage, MessageRole
 
 
 def _request_message_token_text(message: InternalMessage) -> str:
+    """按模型请求格式提取消息计量正文。"""
     if message.role == MessageRole.TOOL:
         message = materialize_user_environment_prompts([message])[0]
     return message_token_text(message)
@@ -39,6 +44,7 @@ async def measure_snapshot_history(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> tuple[int, int]:
+    """汇总待总结历史和保留近期消息的 Token 用量及消息数。"""
     token_text = _request_message_token_text if use_request_token_text else serialize_message
     history_tokens = sum(
         estimate_tokens(
@@ -78,6 +84,7 @@ async def measure_complete_replacement_input(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> int:
+    """统计已有摘要与本次覆盖历史的完整替换输入用量。"""
     total_tokens = common.estimate_summary_tokens(
         existing_summary,
         model_id=model_id,
@@ -145,6 +152,7 @@ async def measure_persistent_history(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> tuple[int, int]:
+    """统计待总结持久化轮次的用量及消息数。"""
     total_tokens = 0
     message_count = 0
     async for round_messages in iter_persistent_summary_rounds(
@@ -175,6 +183,7 @@ async def iter_persistent_summary_source_units(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> AsyncIterator[SummarySourceUnit]:
+    """按轮次和预算产出原始片段并衔接覆盖范围。"""
     expected_id = snapshot.expected_summary_message_id or 0
     target_id = snapshot.persistent_summary_target_id or 0
     excluded_ids = tuple(sorted(message_id for message_id in snapshot.model_excluded_message_ids if expected_id < message_id <= target_id))
@@ -259,6 +268,7 @@ async def iter_grouped_summary_source_units(
     first_fragment_index: int = 0,
     existing_summary: str | None = None,
 ) -> AsyncIterator[SummaryFragmentInput]:
+    """依分片计划分组原始片段并从指定位置产出。"""
     if first_fragment_index < 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_NON_NEGATIVE, field="first_fragment_index"))
     if first_fragment_index > plan.fragment_count:
@@ -270,6 +280,7 @@ async def iter_grouped_summary_source_units(
     planned_unit_count = plan.unit_counts[0] if plan.unit_counts else 0
 
     def build_fragment() -> SummaryFragmentInput:
+        """合并当前组消息并在首片附带已有摘要。"""
         chunks = []
         for unit in pending_units:
             chunks.extend(json.loads(unit.content)["message_chunks"])
@@ -316,6 +327,7 @@ async def build_summary_fragment_plan(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> SummaryFragmentPlan:
+    """测量来源片段并构建均衡分片计划。"""
     units = iter_persistent_summary_source_units(
         db,
         session_id=session_id,
@@ -345,6 +357,7 @@ async def iter_summary_fragments(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> AsyncIterator[SummaryFragmentInput]:
+    """按快照与计划读取并产出可续接的总结输入片段。"""
     units = iter_persistent_summary_source_units(
         db,
         session_id=session_id,

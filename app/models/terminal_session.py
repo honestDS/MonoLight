@@ -1,3 +1,8 @@
+"""
+本模块定义交互终端会话与终端控制命令的持久化模型，记录所属会话、进程状态、租约及控制执行结果。
+终端进程操作由终端服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

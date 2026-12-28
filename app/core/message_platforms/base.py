@@ -1,3 +1,7 @@
+"""
+定义消息平台处理器的轮询、事件投递和资源释放接口，并提供入站分发与用户提示的共用处理。
+"""
+
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -18,6 +22,7 @@ logger = get_logger(__name__)
 
 class UnsupportedMessagePlatformEvent(Exception):
     def __init__(self, event_type: str) -> None:
+        """记录平台事件类型，供通用层识别能力差异。"""
         self.event_type = event_type
         super().__init__(event_type)
 
@@ -35,6 +40,7 @@ class MessagePlatformHandler(ABC):
         dispatch: Callable[[], Awaitable[bool]],
         reply_error: Callable[[str], Awaitable[bool]],
     ) -> bool:
+        """协调入站消息分发、事务收尾与用户提示回复，并应用系统展示设置。"""
         try:
             return await dispatch()
         except BaseBusinessException as exc:
@@ -54,10 +60,12 @@ class MessagePlatformHandler(ABC):
             return False
 
     async def _get_platform_by_id(self, db: AsyncSession, platform_id: int) -> MessagePlatform | None:
+        """按平台标识读取配置记录。"""
         return await message_platform_crud.get(db, platform_id)
 
     @staticmethod
     def _resolve_use_stream_dispatch(platform: MessagePlatform | None) -> bool:
+        """读取平台流式分发开关。"""
         return bool(platform.use_stream_dispatch) if platform is not None else False
 
     async def close_session(self, uid: str, session_id: str) -> None:
@@ -70,12 +78,15 @@ class MessagePlatformHandler(ABC):
 
     @abstractmethod
     def is_pollable(self, platform: MessagePlatform | None) -> bool:
+        """声明平台当前配置是否满足轮询条件的判断接口。"""
         raise NotImplementedError
 
     @abstractmethod
     async def run(self, platform_id: int) -> None:
+        """声明指定平台消息接收循环的执行接口。"""
         raise NotImplementedError
 
     @abstractmethod
     async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        """声明按会话与来源投递平台事件并返回发送结果的接口。"""
         raise NotImplementedError

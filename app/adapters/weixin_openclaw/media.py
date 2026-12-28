@@ -1,3 +1,8 @@
+"""
+处理微信入站图片、文件的下载落盘，以及出站媒体上传与消息项组装。
+按用户临时目录保存入站文件，通过下载凭证定位出站文件，并调用现有协议加解密能力。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -45,6 +50,7 @@ class WeixinOpenClawMediaMixin:
     client: WeixinOpenClawClient
 
     async def resolve_inbound_image(self, item: dict[str, Any]) -> Path | None:
+        # 解析图片下载参数，下载并按需解密后保存为本地临时图片。
         image_item = item.get("image_item") if isinstance(item.get("image_item"), dict) else {}
         media = image_item.get("media") if isinstance(image_item.get("media"), dict) else {}
         encrypted_query_param = str(media.get("encrypt_query_param", "")).strip()
@@ -81,6 +87,7 @@ class WeixinOpenClawMediaMixin:
             return None
 
     async def resolve_inbound_file(self, item: dict[str, Any]) -> Path | None:
+        # 校验文件下载参数，解密内容并保存入站文件。
         file_item = item.get("file_item") if isinstance(item.get("file_item"), dict) else {}
         media = file_item.get("media") if isinstance(file_item.get("media"), dict) else {}
         encrypted_query_param = str(media.get("encrypt_query_param", "")).strip()
@@ -104,6 +111,7 @@ class WeixinOpenClawMediaMixin:
             return None
 
     def save_inbound_media(self, content: bytes, *, prefix: str, file_name: str, fallback_suffix: str) -> Path:
+        # 检查媒体大小、用户标识和目标目录边界后写入唯一命名的临时文件。
         max_bytes = self.config.max_inbound_media_size_mb * 1024 * 1024
         if len(content) > max_bytes:
             raise RuntimeError(
@@ -126,6 +134,7 @@ class WeixinOpenClawMediaMixin:
         normalized_temp_dir = TEMP_DIR.resolve(strict=False)
 
         def ensure_target_dir_is_safe() -> None:
+            # 复核目标目录解析后的父目录及用户目录名称。
             try:
                 resolved_target_dir = target_dir.resolve(strict=False)
             except (OSError, RuntimeError, ValueError) as exc:
@@ -142,11 +151,13 @@ class WeixinOpenClawMediaMixin:
 
     @staticmethod
     def normalize_inbound_filename(file_name: str, fallback_name: str) -> str:
+        # 提取入站文件名并在名称为空时使用备用名称。
         normalized = Path(file_name or "").name.strip()
         return normalized or fallback_name
 
     @staticmethod
     def detect_image_suffix(content: bytes) -> str:
+        # 根据常见图片文件头选择保存扩展名，未知格式采用默认扩展名。
         if content.startswith(b"\xff\xd8\xff"):
             return ".jpg"
         if content.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -160,11 +171,13 @@ class WeixinOpenClawMediaMixin:
         return ".jpg"
 
     async def download_and_decrypt_media(self, encrypted_query_param: str, aes_key_value: str) -> bytes:
+        # 下载媒体密文并使用协议密钥还原正文与去除填充。
         encrypted = await self.client.download_cdn_bytes(encrypted_query_param)
         key = parse_media_aes_key(aes_key_value)
         return pkcs7_unpad(aes_ecb_decrypt(encrypted, key))
 
     async def reply_file_item(self, user_id: str, file_item: dict[str, Any], *, context_token: str = "") -> bool:
+        # 解析下载凭证对应的文件，上传并发送图片或文件消息项。
         try:
             media_path = await asyncio.to_thread(self.resolve_outbound_file_path, file_item)
             if media_path is None:
@@ -190,6 +203,7 @@ class WeixinOpenClawMediaMixin:
 
     @staticmethod
     def resolve_outbound_file_path(file_item: dict[str, Any]) -> Path | None:
+        # 通过下载凭证解析允许发送的本地文件路径。
         token = str(file_item.get("id") or "").strip()
         if not token:
             logger.bind(file_id=file_item.get("id"), file_name=file_item.get("name")).warning(t("LOG_WEIXIN_OPENCLAW_OUTBOUND_FILE_PATH_MISSING"))
@@ -198,10 +212,12 @@ class WeixinOpenClawMediaMixin:
 
     @staticmethod
     def resolve_outbound_file_name(file_item: dict[str, Any], media_path: Path) -> str:
+        # 选择出站显示文件名并保留文件名部分。
         raw_name = str(file_item.get("name") or file_item.get("display_name") or media_path.name).strip()
         return Path(raw_name).name or media_path.name
 
     async def prepare_media_item(self, *, user_id: str, media_path: Path, upload_media_type: int, item_type: int, file_name: str) -> dict[str, Any]:
+        # 申请上传地址并上传媒体，组装图片或文件协议消息项。
         raw_bytes = media_path.read_bytes()
         raw_size = len(raw_bytes)
         raw_md5 = hashlib.md5(raw_bytes).hexdigest()
@@ -258,6 +274,7 @@ class WeixinOpenClawMediaMixin:
         }
 
     async def upload_to_cdn(self, upload_url: str, aes_key_hex: str, media_path: Path) -> str:
+        # 读取文件并按现有协议填充和加密后上传 CDN。
         raw_data = media_path.read_bytes()
         encrypted = aes_ecb_encrypt(pkcs7_pad(raw_data), bytes.fromhex(aes_key_hex))
         return await self.client.upload_cdn_bytes(upload_url, encrypted)

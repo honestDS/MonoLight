@@ -1,3 +1,7 @@
+"""
+提供分发流程共用的模型参数、多模态组装、工具执行隔离与对外历史整理能力，并统一后台主动回复的工具范围。
+"""
+
 import json
 from importlib import import_module
 from typing import Any
@@ -17,6 +21,7 @@ logger = get_logger(__name__)
 
 
 def get_multimodal_from_entry(model_entry: dict) -> tuple[bool, bool, bool]:
+    """读取模型条目的图像、音频与视频理解能力。"""
     return (
         model_entry.get("image_understanding", False),
         model_entry.get("audio_understanding", False),
@@ -25,6 +30,7 @@ def get_multimodal_from_entry(model_entry: dict) -> tuple[bool, bool, bool]:
 
 
 def resolve_chat_params(model_entry: dict, chat_channel) -> dict:
+    """结合模型条目和渠道超时设置取得本轮生成参数。"""
     return {
         "temperature": model_entry.get("temperature") if model_entry.get("temperature") is not None else 0.7,
         "top_p": model_entry.get("top_p"),
@@ -36,6 +42,7 @@ def resolve_chat_params(model_entry: dict, chat_channel) -> dict:
 
 
 def format_exception_message(exc: Exception) -> str:
+    """渲染业务提示并为其他执行情况记录日志后返回通用提示。"""
     if isinstance(exc, BaseBusinessException):
         return exc.render_message()
     logger.bind(
@@ -46,6 +53,7 @@ def format_exception_message(exc: Exception) -> str:
 
 
 def extract_files_to_user(tool_responses: list[InternalMessage]) -> list[dict[str, Any]]:
+    """从工具回执收集文件投递信息并按文件编号合并。"""
     files: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
@@ -71,6 +79,7 @@ def extract_files_to_user(tool_responses: list[InternalMessage]) -> list[dict[st
 
 
 def _filter_tool_output_messages(messages: list[InternalMessage]) -> list[InternalMessage]:
+    """提取适合主动回复的对话正文消息。"""
     filtered_messages: list[InternalMessage] = []
     for message in messages:
         if message.role == MessageRole.TOOL:
@@ -86,6 +95,7 @@ def _filter_tool_output_messages(messages: list[InternalMessage]) -> list[Intern
 
 
 def _is_internal_output_message(message: InternalMessage) -> bool:
+    """识别子代理结果与会话控制等内部输出。"""
     if message.type == MessageType.SUBAGENT_RESULT:
         return True
     provider_metadata = message.provider_metadata
@@ -117,6 +127,7 @@ async def process_single_tool_with_isolated_db(
     tool_workflow: str | None = None,
     actor_uid: str | None = None,
 ) -> InternalMessage:
+    """在独立数据库会话中携带工作身份及权限上下文执行单个工具。"""
     dispatcher_module = import_module("app.core.dispatchers.dispatcher")
     async_session_local = getattr(dispatcher_module, "AsyncSessionLocal", AsyncSessionLocal)
     process_tool = getattr(dispatcher_module, "process_single_tool")
@@ -154,6 +165,7 @@ def dump_output_history(
     *,
     show_tool_calls: bool = True,
 ) -> list[dict[str, Any]]:
+    """按工具可见设置序列化对外历史。"""
     output_messages: list[InternalMessage] = []
     for message in messages:
         if _is_internal_output_message(message):
@@ -165,15 +177,18 @@ def dump_output_history(
 
 
 def dump_background_proactive_history(messages: list[InternalMessage]) -> list[dict[str, Any]]:
+    """序列化面向后台主动回复的正文历史。"""
     return [message.model_dump(exclude_none=True, exclude={"current_session_todo", "current_terminal_watch"}) for message in _filter_tool_output_messages(messages) if not _is_internal_output_message(message)]
 
 
 def _get_tool_schema_name(schema: dict[str, Any]) -> str | None:
+    """读取工具协议中的函数名称。"""
     name = schema.get("function", {}).get("name")
     return name if isinstance(name, str) else None
 
 
 def filter_background_proactive_tools(tools: list[dict[str, Any]], allowed_tool_names: set[str] | None = None) -> list[dict[str, Any]]:
+    """结合已注册执行器和工作流规则筛选主动回复工具。"""
     if allowed_tool_names is None:
         allowed_names = set(TOOL_WORKFLOW_POLICIES[TOOL_WORKFLOW_BACKGROUND_PROACTIVE])
     else:
@@ -186,6 +201,7 @@ def filter_background_proactive_tools(tools: list[dict[str, Any]], allowed_tool_
 
 
 def get_unsupported_background_proactive_tool_names(tool_calls: list[InternalToolCall], allowed_tool_names: set[str] | None = None) -> list[str]:
+    """汇总需要按主动回复工具范围调整的调用名称。"""
     if allowed_tool_names is None:
         allowed_names = set(TOOL_WORKFLOW_POLICIES[TOOL_WORKFLOW_BACKGROUND_PROACTIVE])
     else:
@@ -194,6 +210,7 @@ def get_unsupported_background_proactive_tool_names(tool_calls: list[InternalToo
 
 
 def validate_background_proactive_tool_calls(tool_calls: list[InternalToolCall], allowed_tool_names: set[str] | None = None) -> None:
+    """校验主动回复工具调用是否符合允许范围。"""
     unsupported_tool_names = get_unsupported_background_proactive_tool_names(tool_calls, allowed_tool_names=allowed_tool_names)
     if unsupported_tool_names:
         raise LLMException(message=ERR_LLM_UNEXPECTED_ERROR_WITH_DETAIL, detail=", ".join(unsupported_tool_names))
@@ -207,6 +224,7 @@ def reassemble_multimodal_messages(
     *,
     tool_config: ToolConfig | None = None,
 ) -> None:
+    """根据当前模型能力重新组装用户消息中的附件。"""
     for idx, m in enumerate(messages):
         if m.role == MessageRole.USER and (m.attachments or isinstance(m.content, list)):
             is_history = idx != len(messages) - 1

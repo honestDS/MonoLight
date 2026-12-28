@@ -1,3 +1,8 @@
+"""
+协调后台角色的租约获取、续期、退出与启动清理。
+通过数据库租约限制同一角色的运行者，租约失效或退出超时时收尾所属任务。
+"""
+
 import asyncio
 import os
 import uuid
@@ -30,10 +35,12 @@ STARTUP_CLEANUP_WORKER_NAME = "startup_cleanup"
 
 
 def _is_sqlite_locked_error(exc: BaseException) -> bool:
+    # 识别 SQLite 写锁争用导致的数据库操作异常。
     return isinstance(exc, OperationalError) and "database is locked" in str(exc).lower()
 
 
 async def _acquire_worker_lease(worker_name: str, owner_id: str) -> bool:
+    # 在独立数据库会话中尝试取得指定角色的运行租约。
     async with AsyncSessionLocal() as db:
         return await worker_lease_crud.acquire(
             db,
@@ -44,6 +51,7 @@ async def _acquire_worker_lease(worker_name: str, owner_id: str) -> bool:
 
 
 async def _renew_worker_lease(worker_name: str, owner_id: str) -> bool:
+    # 为当前角色持有者续期数据库租约。
     async with AsyncSessionLocal() as db:
         return await worker_lease_crud.renew(
             db,
@@ -54,6 +62,7 @@ async def _renew_worker_lease(worker_name: str, owner_id: str) -> bool:
 
 
 async def _release_worker_lease(worker_name: str, owner_id: str) -> None:
+    # 释放指定角色持有者的数据库租约。
     async with AsyncSessionLocal() as db:
         await worker_lease_crud.release(
             db,
@@ -63,6 +72,7 @@ async def _release_worker_lease(worker_name: str, owner_id: str) -> None:
 
 
 async def _wait_for_stop(stop_event: asyncio.Event, timeout: float) -> bool:
+    # 在限定时间内等待停止信号并返回是否收到信号。
     try:
         await asyncio.wait_for(stop_event.wait(), timeout=timeout)
         return True
@@ -76,6 +86,7 @@ async def _maintain_worker_lease(
     shutdown_event: asyncio.Event,
     owned_stop_event: asyncio.Event,
 ) -> None:
+    # 周期续期并处理短暂锁争用，收到退出信号或续期失效时通知角色停止。
     while not shutdown_event.is_set() and not owned_stop_event.is_set():
         wait_started_at = monotonic()
         if await _wait_for_stop(
@@ -126,6 +137,7 @@ async def _maintain_worker_lease(
 
 
 def _force_worker_process_exit(worker_name: str) -> NoReturn:
+    # 任务无法完成取消时记录原因并强制退出当前进程。
     logger.critical(
         "Worker cancellation timed out; forcing process exit",
         extra={"worker_name": worker_name},
@@ -134,6 +146,7 @@ def _force_worker_process_exit(worker_name: str) -> NoReturn:
 
 
 async def _cancel_owned_worker(worker_name: str, worker_task: asyncio.Task) -> None:
+    # 取消所属角色任务，取消超时则强制退出进程。
     worker_task.cancel()
     done, _pending = await asyncio.wait(
         {worker_task},
@@ -145,6 +158,7 @@ async def _cancel_owned_worker(worker_name: str, worker_task: asyncio.Task) -> N
 
 
 async def _stop_owned_worker(worker_name: str, worker_task: asyncio.Task) -> None:
+    # 等待所属角色正常退出，超时后进入取消处理。
     done, _pending = await asyncio.wait(
         {worker_task},
         timeout=WORKER_SHUTDOWN_TIMEOUT_SECONDS,
@@ -166,6 +180,7 @@ async def _run_owned_worker(
     shutdown_event: asyncio.Event,
     run_worker: Callable[[asyncio.Event], Awaitable[None]],
 ) -> bool:
+    # 并行托管角色执行与租约续期，在退出或租约变化时收尾并返回进程是否应结束。
     owned_stop_event = asyncio.Event()
     worker_task = asyncio.create_task(run_worker(owned_stop_event))
     renewal_task = asyncio.create_task(
@@ -206,6 +221,7 @@ async def run_with_worker_lease(
     shutdown_event: asyncio.Event,
     run_worker: Callable[[asyncio.Event], Awaitable[None]],
 ) -> None:
+    # 等待并持有角色租约执行工作，在退出时释放租约。
     waiting_for_lease = False
     logger.bind(worker_name=worker_name).info("Worker process entered lease management")
     while not shutdown_event.is_set():
@@ -259,7 +275,9 @@ async def run_startup_cleanup(
     other_worker_name: str,
     cleanup: Callable[[], Awaitable[None]],
 ) -> None:
+    # 通过专用清理租约协调后台任务与会话回复角色的启动恢复。
     async def callback(_owned_stop_event: asyncio.Event) -> None:
+        # 复核另一角色的有效清理标记，按需执行恢复并保存当前清理归属。
         async with AsyncSessionLocal() as db:
             current_lease = await worker_lease_crud.get_by_name(db, worker_name)
             other_lease = await worker_lease_crud.get_by_name(db, other_worker_name)

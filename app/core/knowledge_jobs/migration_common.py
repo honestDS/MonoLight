@@ -1,3 +1,7 @@
+"""
+提供知识库嵌入迁移的状态范围、载荷校验和来源向量计划，供构建、追平及切换阶段共用。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -92,18 +96,24 @@ class _ValidationSnapshot:
 
 
 def _require_string(value: Any, *, field: str) -> str:
+    """校验并规范化必填文本。"""
+
     if not isinstance(value, str) or not value.strip():
         raise KnowledgeJobValidationError(t(ERR_KNOWLEDGE_JOB_FIELD_REQUIRED, field=field))
     return value.strip()
 
 
 def _positive_int(value: Any, *, field: str) -> int:
+    """校验正整数编号与修订。"""
+
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise KnowledgeJobValidationError(t(ERR_KNOWLEDGE_JOB_FIELD_INVALID, field=field))
     return value
 
 
 def _request_hash(request: dict[str, Any]) -> str:
+    """按规范化请求计算内容标识。"""
+
     try:
         canonical = json.dumps(
             request,
@@ -120,6 +130,8 @@ def _source_payload(
     knowledge_base: KnowledgeBase,
     active: KnowledgeBaseEmbeddingSnapshot,
 ) -> dict[str, Any]:
+    """组装当前生效嵌入、集合与索引修订快照。"""
+
     return {
         "channel_id": active.channel_id,
         "model_id": active.model_id,
@@ -140,6 +152,8 @@ def _target_payload(
     revision: int,
     collection: str,
 ) -> dict[str, Any]:
+    """组装目标嵌入及集合快照。"""
+
     return {
         "channel_id": channel_id,
         "model_id": model_id,
@@ -151,6 +165,8 @@ def _target_payload(
 
 
 def _validate_payload(job: KnowledgeJob) -> dict[str, Any]:
+    """校验迁移作业的来源与目标配置并复制载荷。"""
+
     payload = job.payload
     if not isinstance(payload, dict):
         raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
@@ -182,6 +198,8 @@ def _validate_payload(job: KnowledgeJob) -> dict[str, Any]:
 
 
 def _matches_source(knowledge_base: KnowledgeBase, source: dict[str, Any]) -> bool:
+    """比对知识库当前生效配置和索引修订与冻结来源。"""
+
     active = resolve_active_knowledge_base_embedding(knowledge_base)
     return (
         active.channel_id == source["channel_id"]
@@ -195,6 +213,8 @@ def _matches_source(knowledge_base: KnowledgeBase, source: dict[str, Any]) -> bo
 
 
 def _matches_target(knowledge_base: KnowledgeBase, target: dict[str, Any]) -> bool:
+    """比对知识库待切换配置与目标快照。"""
+
     return (
         knowledge_base.target_embedding_channel_id == target["channel_id"]
         and knowledge_base.target_embedding_model_id == target["model_id"]
@@ -210,6 +230,8 @@ def _collection_metadata(
     knowledge_base_id: int,
     target: dict[str, Any],
 ) -> dict[str, Any]:
+    """构造目标集合归属与嵌入修订元数据。"""
+
     return {
         "knowledge_base_id": knowledge_base_id,
         "embedding_signature": target["signature"],
@@ -223,6 +245,8 @@ def _document_plan(
     document: KnowledgeBaseDocument,
     target_revision: int,
 ) -> _VectorPlan:
+    """按文档分块设置构造目标修订向量编号、正文与元数据。"""
+
     if document.id is None:
         raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
     chunks = TextSplitter(
@@ -258,6 +282,8 @@ def _managed_plan(
     item: ManagedKnowledgeItem,
     target_revision: int,
 ) -> _VectorPlan:
+    """按托管知识正文和版本构造目标修订向量计划。"""
+
     if item.id is None:
         raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
     chunks = TextSplitter(
@@ -293,6 +319,8 @@ def _plan_record(
     record: KnowledgeMigrationSnapshotRecord,
     target_revision: int,
 ) -> _VectorPlan:
+    """按迁移快照记录类型选择文档或托管知识向量计划。"""
+
     if record.source_type == KnowledgeBaseMigrationSourceType.USER_DOCUMENT:
         if not isinstance(record.value, KnowledgeBaseDocument):
             raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
@@ -308,6 +336,8 @@ def _plan_value(
     value: KnowledgeBaseDocument | ManagedKnowledgeItem,
     target_revision: int,
 ) -> _VectorPlan:
+    """按来源类型与当前记录构造目标向量计划。"""
+
     if source_type == KnowledgeBaseMigrationSourceType.USER_DOCUMENT:
         if not isinstance(value, KnowledgeBaseDocument):
             raise KnowledgeJobRetryableError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))

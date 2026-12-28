@@ -1,3 +1,7 @@
+"""
+组合用户消息提交、工作入队、输入冻结和结果读取服务，统一导出队列管理实例及请求事件辅助入口。
+"""
+
 from .manager_common import (
     build_identified_work_response as build_identified_work_response,
 )

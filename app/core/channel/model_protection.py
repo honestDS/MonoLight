@@ -45,10 +45,12 @@ from app.models.memory import LongTermMemoryMutationOperation, LongTermMemoryMut
 
 
 def _value(value: object) -> object:
+    # 取得枚举对应值，保留普通输入以统一字段比较。
     return getattr(value, "value", value)
 
 
 def _model_key(item: dict[str, Any]) -> tuple[object, object] | None:
+    # 提取有效模型标识与用途作为条目定位键。
     if not isinstance(item, dict):
         return None
     model_id = item.get("model_id")
@@ -59,6 +61,7 @@ def _model_key(item: dict[str, Any]) -> tuple[object, object] | None:
 
 
 def _identity(item: dict[str, Any]) -> tuple[object, ...]:
+    # 组合模型标识、用途及协议，嵌入模型额外纳入维度用于引用一致性比较。
     model_id, usage = _model_key(item) or (None, None)
     identity = (model_id, usage, _value(item.get("protocol")))
     if usage == ModelUsage.EMBEDDING.value:
@@ -78,6 +81,7 @@ class MemoryOrganizationModelUpdateImpact:
 
     @property
     def has_impact(self) -> bool:
+        # 汇总配置同步、停用、延后处理及待删模型是否产生影响。
         return bool(self.synced_settings or self.retained_settings or self.disabled_settings or self.concurrently_disabled_settings or self.deferred_settings or self.pending_deletion_models)
 
 
@@ -92,6 +96,7 @@ class ChannelModelUpdatePreparation:
 
 
 def _safe_channel_model_signature(item: object) -> str | None:
+    # 校验并稳定序列化完整渠道模型配置，解析失败时返回空值。
     try:
         normalized = ChannelModelItem.model_validate(item).model_dump(mode="json")
         return json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
@@ -100,6 +105,7 @@ def _safe_channel_model_signature(item: object) -> str | None:
 
 
 def _parse_organization_job_model_reference(payload: object) -> tuple[int, str] | None:
+    # 从整理作业载荷解析渠道编号与模型标识。
     if not isinstance(payload, dict):
         return None
 
@@ -138,6 +144,7 @@ async def prepare_channel_model_update(
     old_model_ids: list[dict[str, Any]],
     requested_model_ids: list[dict[str, Any]],
 ) -> ChannelModelUpdatePreparation:
+    # 生成模型变更的保存与可用列表，保护活动整理作业使用的条目并标记延后删除。
     persisted_old_model_ids = deepcopy(old_model_ids)
     requested_model_ids_copy = deepcopy(requested_model_ids)
 
@@ -254,6 +261,7 @@ async def prepare_channel_model_update(
 
 
 def _safe_model_entry_signature(item: object) -> str | None:
+    # 生成用于模型重命名比较的稳定配置表示，解析失败时返回空值。
     try:
         return _model_entry_signature(item)  # type: ignore[arg-type]
     except Exception:
@@ -266,6 +274,7 @@ def _unique_model_entry_signature(
     model_id: str,
     usage: str,
 ) -> str | None:
+    # 仅在模型标识与用途唯一匹配时返回配置比较值。
     matches = [item for item in model_ids if _model_key(item) == (model_id, usage)]
     if len(matches) != 1:
         return None
@@ -273,6 +282,7 @@ def _unique_model_entry_signature(
 
 
 def _safe_memory_organization_model_runtime_signature(item: object) -> str | None:
+    # 提取影响记忆整理调用的对话模型运行参数并生成稳定比较值。
     try:
         normalized = ChannelModelItem.model_validate(item)
         if normalized.usage != ModelUsage.CHAT:
@@ -302,6 +312,7 @@ def _unique_memory_organization_model_runtime_signature(
     model_id: str,
     usage: str,
 ) -> str | None:
+    # 仅在条目唯一匹配时返回整理模型运行参数比较值。
     matches = [item for item in model_ids if _model_key(item) == (model_id, usage)]
     if len(matches) != 1:
         return None
@@ -309,6 +320,7 @@ def _unique_memory_organization_model_runtime_signature(
 
 
 def _valid_model_entries_for_rename(model_ids: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # 筛选标识与用途唯一且配置可解析的条目以匹配重命名。
     counts: dict[tuple[object, object], int] = {}
     for item in model_ids:
         key = _model_key(item)
@@ -322,6 +334,7 @@ def _compute_memory_organization_model_id_renames(
     old_model_ids: list[dict[str, Any]],
     new_model_ids: list[dict[str, Any]],
 ) -> dict[str, str]:
+    # 识别被引用整理模型的重命名，排除重复条目与名称占用冲突。
     valid_old_model_ids = _valid_model_entries_for_rename(old_model_ids)
     valid_new_model_ids = _valid_model_entries_for_rename(new_model_ids)
     try:
@@ -347,6 +360,7 @@ def _find_model_identity_update_conflict(
     old_model_ids: list[dict[str, Any]],
     new_model_ids: list[dict[str, Any]],
 ) -> str | None:
+    # 检查被引用模型是否缺失或身份字段变化并返回首个冲突标识。
     old_models = {key: item for item in old_model_ids if (key := _model_key(item)) is not None}
     new_models = {key: item for item in new_model_ids if (key := _model_key(item)) is not None}
 
@@ -364,6 +378,7 @@ def find_model_identity_update_conflict(
     old_model_ids: list[dict[str, Any]],
     new_model_ids: list[dict[str, Any]],
 ) -> str | None:
+    # 检查被引用嵌入模型在更新后是否保留原模型身份。
     return _find_model_identity_update_conflict(
         {(model_id, ModelUsage.EMBEDDING.value) for model_id in referenced_model_ids},
         old_model_ids,
@@ -379,6 +394,7 @@ async def assert_channel_model_identity_update_allowed(
     *,
     allow_adaptable_memory_organization_settings: bool = False,
 ) -> None:
+    # 校验记忆与知识库引用，按参数跳过可调整整理引用，其余身份冲突抛出业务异常。
     memory_references = await list_memory_channel_references(db, channel_id=channel_id)
     memory_model_keys = {(reference.model_id, reference.usage) for reference in memory_references if reference.model_id is not None and not (allow_adaptable_memory_organization_settings and reference.is_adaptable and reference.usage == ModelUsage.CHAT.value)}
     conflict_model_id = _find_model_identity_update_conflict(memory_model_keys, old_model_ids, new_model_ids)
@@ -417,6 +433,7 @@ async def adapt_memory_organization_settings_for_channel_model_update(
     pending_deletion_uids_by_model_id: dict[str, frozenset[str]] | None = None,
     pending_deletion_models: int = 0,
 ) -> MemoryOrganizationModelUpdateImpact:
+    # 评估渠道模型变更对记忆整理设置的影响，按需应用同步、停用或延后处理并返回影响统计与确认依据。
     pending_deletion_uids_by_model_id = pending_deletion_uids_by_model_id or {}
     confirmation_fingerprints: list[str] = []
     for pending_model_id in sorted(pending_deletion_uids_by_model_id):
@@ -498,6 +515,7 @@ async def adapt_memory_organization_settings_for_channel_model_update(
         store_uid: str,
         snapshot_items: list[Any],
     ) -> None:
+        # 条件更新未命中时重新锁定当前记忆仓库，复核新模型并在配置失效时停用整理。
         nonlocal disabled_settings, concurrently_disabled_settings
 
         current_store = await memory_store_crud.lock_for_mutation(
@@ -541,6 +559,7 @@ async def adapt_memory_organization_settings_for_channel_model_update(
         expected_model_id: str,
         update_values: dict[str, Any],
     ) -> bool:
+        # 重新锁定并核对渠道与模型，补做待删模型相关的配置更新。
         current_store = await memory_store_crud.lock_for_mutation(
             db,
             uid=store_uid,
@@ -704,6 +723,7 @@ async def finalize_pending_channel_model_deletions_for_organization_job(
     *,
     job: Any,
 ) -> int:
+    # 在整理作业收尾时复核待删模型，仍有活动作业引用则保留，否则清理相关配置引用并移除条目。
     reference = _parse_organization_job_model_reference(getattr(job, "payload", None))
     if reference is None:
         return 0
@@ -768,6 +788,7 @@ async def finalize_pending_channel_model_deletions_for_organization_job(
 
 
 async def assert_channel_not_referenced(db: AsyncSession, channel_id: int) -> None:
+    # 校验渠道是否仍被长期记忆或知识库引用，存在引用时拒绝删除。
     if await list_memory_channel_references(db, channel_id=channel_id):
         raise ParameterException(ERR_MEMORY_CHANNEL_IN_USE)
 

@@ -1,3 +1,7 @@
+"""
+管理用户有效记忆的固定状态，结合关联变更作业状态校验更新条件，并返回记录。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +44,7 @@ class LongTermMemoryPin:
         pinned: bool,
         commit: bool = True,
     ) -> LongTermMemoryRecord:
+        """校验记录归属与当前变更状态，按提交参数保存固定状态并返回记录。"""
         try:
             _validate_commit(commit)
             normalized_uid = _normalize_uid(uid)
@@ -106,6 +111,7 @@ class LongTermMemoryPin:
         memory_id: int,
         commit: bool = True,
     ) -> LongTermMemoryRecord:
+        """将指定用户记忆设为固定状态。"""
         return await self.set_pinned(
             db,
             uid=uid,
@@ -121,6 +127,7 @@ class LongTermMemoryPin:
         memory_id: int,
         commit: bool = True,
     ) -> LongTermMemoryRecord:
+        """解除指定用户记忆的固定状态。"""
         return await self.set_pinned(
             db,
             uid=uid,

@@ -1,3 +1,7 @@
+"""
+采集终端根进程及后代的可核验身份，在恢复和会话清理时匹配所属进程，并汇总资源回收结果。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -33,24 +37,29 @@ class TerminalProcessCleanupResult:
 
     @property
     def succeeded(self) -> bool:
+        """根据清理反馈判断本次操作是否成功。"""
         return not self.errors
 
 
 def _is_valid_pid(value: Any) -> bool:
+    """判断进程标识是否为正整数。"""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _is_valid_create_time(value: Any) -> bool:
+    """判断进程或开机时间是否为有限数值。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     return math.isfinite(float(value))
 
 
 def _same_create_time(actual: Any, expected: float) -> bool:
+    """校验并比较进程创建时间是否与记录一致。"""
     return _is_valid_create_time(actual) and float(actual) == expected
 
 
 def _read_windows_boot_id() -> str | None:
+    """读取当前 Windows 开机实例的身份标识。"""
     if platform.system() != "Windows":
         return None
     try:
@@ -79,6 +88,7 @@ def _read_windows_boot_id() -> str | None:
 
 
 def _normalise_identity(identity: dict[str, Any] | None) -> dict[str, Any] | None:
+    """校验并整理进程身份结构及有界的已知进程记录。"""
     if not isinstance(identity, dict):
         return None
 
@@ -135,6 +145,7 @@ def _compare_startup_identity(
     current_boot_time: Any,
     current_boot_id: str | None,
 ) -> tuple[bool, str | None]:
+    """核对保存的操作系统及开机身份与当前环境是否匹配并返回检查说明。"""
     if identity["platform"] != current_platform:
         return False, None
 
@@ -164,6 +175,7 @@ def _compare_startup_identity(
 
 
 def _safe_process_create_time(process: psutil.Process) -> float | None:
+    """读取进程的有效创建时间。"""
     try:
         create_time = process.create_time()
     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
@@ -174,6 +186,7 @@ def _safe_process_create_time(process: psutil.Process) -> float | None:
 
 
 def _retain_previous_processes(previous_identity: dict[str, Any]) -> dict[str, float]:
+    """保留创建时间仍与原记录一致的已知进程。"""
     retained: dict[str, float] = {}
     for raw_pid, expected_create_time in previous_identity["known_processes"].items():
         if len(retained) >= MAX_KNOWN_PROCESSES:
@@ -190,6 +203,7 @@ def _retain_previous_processes(previous_identity: dict[str, Any]) -> dict[str, f
 
 
 def _capture_process_identity(pid: int, previous_identity: dict[str, Any] | None) -> dict[str, Any] | None:
+    """核对开机环境并采集根进程、进程组及后代身份，合并仍匹配的已有记录。"""
     if not _is_valid_pid(pid):
         return None
 
@@ -290,6 +304,7 @@ async def capture_terminal_process_identity(
     pid: int,
     previous_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
+    """在线程中采集终端进程身份并返回可保存快照。"""
     try:
         return await asyncio.to_thread(_capture_process_identity, pid, previous_identity)
     except Exception:
@@ -297,10 +312,12 @@ async def capture_terminal_process_identity(
 
 
 def _append_process_error(errors: list[str], operation: str, pid: int, error: BaseException) -> None:
+    """记录进程操作名称、标识和原因供清理结果汇总。"""
     errors.append(f"{operation} pid {pid}: {error}")
 
 
 def _process_depth(pid: int, parent_pids: dict[int, int | None]) -> int:
+    """根据已知父进程关系计算清理排序使用的层级。"""
     depth = 0
     current_pid = pid
     visited: set[int] = set()
@@ -319,6 +336,7 @@ def _wait_for_processes(
     timeout: float,
     errors: list[str],
 ) -> list[psutil.Process]:
+    """等待指定进程列表退出并返回仍在运行的进程。"""
     if not processes:
         return []
     try:
@@ -333,6 +351,7 @@ def _converge_terminated_processes(
     signaled_processes: dict[int, psutil.Process],
     errors: list[str],
 ) -> None:
+    """等待已发送结束请求的进程退出并补充强制结束与清理反馈。"""
     if not signaled_processes:
         return
 
@@ -367,6 +386,7 @@ def _converge_terminated_processes(
 
 
 def _cleanup_process_identity(identity: dict[str, Any] | None) -> TerminalProcessCleanupResult:
+    """按开机与创建时间匹配终端进程，依进程组和层级回收资源并返回清理结果。"""
     normalised_identity = _normalise_identity(identity)
     if normalised_identity is None:
         return TerminalProcessCleanupResult((), (), ("invalid process identity",))
@@ -541,6 +561,7 @@ def _cleanup_process_identity(identity: dict[str, Any] | None) -> TerminalProces
 async def cleanup_terminal_process_identity(
     identity: dict[str, Any] | None,
 ) -> TerminalProcessCleanupResult:
+    """在线程中执行终端进程清理并汇总处理反馈。"""
     try:
         return await asyncio.to_thread(_cleanup_process_identity, identity)
     except Exception as error:

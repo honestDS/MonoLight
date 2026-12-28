@@ -1,3 +1,8 @@
+"""
+将 HTTP 对话请求接入持久化回复队列。
+提供提交回执和完整回复两种入口，并合并确认事件与会话待办信息。
+"""
+
 import json
 import time
 from typing import Any
@@ -30,6 +35,7 @@ logger = get_logger(__name__)
 
 
 def _response_has_background_tasks(llm_response: dict[str, Any]) -> bool:
+    # 检查回复历史中是否包含后台任务入队回执。
     for item in llm_response.get("history") or []:
         content = item.get("content") if isinstance(item, dict) else None
         if not isinstance(content, str):
@@ -44,6 +50,7 @@ def _response_has_background_tasks(llm_response: dict[str, Any]) -> bool:
 
 
 def _get_confirmation_audit_record_id(events: list[dict[str, Any]]) -> int | None:
+    # 从确认事件中提取首个有效审计记录编号。
     for event in events:
         audit_record_id = event.get("audit_record_id") if isinstance(event, dict) else None
         if isinstance(audit_record_id, int) and not isinstance(audit_record_id, bool) and audit_record_id > 0:
@@ -56,6 +63,7 @@ async def _load_final_confirmation_update_events(
     events: list[dict[str, Any]],
     work: Any,
 ) -> list[dict[str, Any]] | None:
+    # 使用独立数据库会话读取确认的最新状态，并按工作设置决定是否附带工具结果。
     audit_record_id = _get_confirmation_audit_record_id(events)
     if audit_record_id is None:
         return None
@@ -76,6 +84,7 @@ async def _load_final_confirmation_update_events(
 
 class WebChatAdapter(BaseChatAdapter):
     async def send_session_event(self, uid: str, session_id: str, event: dict[str, Any]) -> None:
+        # 在 HTTP 轮询模式下记录会话事件的调试信息。
         logger.bind(uid=uid, session_id=session_id, event_type=event.get("type")).debug("Web adapter session event persisted for polling")
 
     async def submit(
@@ -89,6 +98,7 @@ class WebChatAdapter(BaseChatAdapter):
         actor_uid: str | None = None,
         actor_username: str | None = None,
     ) -> dict[str, Any]:
+        # 校验会话和初始消息后提交回复工作，并返回入队回执与确认事件。
         if not session_id:
             raise BaseBusinessException(message=ERR_SESSION_ID_REQUIRED)
         await ensure_web_session_writable(
@@ -132,6 +142,7 @@ class WebChatAdapter(BaseChatAdapter):
         actor_uid: str | None = None,
         actor_username: str | None = None,
     ):
+        # 提交消息并等待完整回复，补充待办和确认状态，并转换业务及运行错误响应。
         if not session_id:
             raise BaseBusinessException(message=ERR_SESSION_ID_REQUIRED)
         work = None

@@ -1,3 +1,7 @@
+"""
+汇集后端各语言资源，按业务语言、日志语言及消息平台语言提供文案翻译和请求校验提示。
+"""
+
 import importlib
 import pkgutil
 from typing import Any
@@ -49,6 +53,7 @@ _load_translations()
 
 
 def _is_log_key(key: str) -> bool:
+    """按文案键前缀识别使用日志语言上下文的消息。"""
     return key.startswith("LOG_") or key.startswith("MSG_LOG_") or key.startswith("ERR_LOG_")
 
 
@@ -88,6 +93,7 @@ def t(key: str, locale: str | None = None, default: str | None = None, **params:
 
 
 def format_validation_errors(errors: list[dict[str, Any]]) -> str:
+    """将请求字段校验结果及字段名称翻译为当前语言并汇总提示。"""
     field_labels = {
         "username": MSG_VALIDATION_USERNAME,
         "password": MSG_VALIDATION_PASSWORD,

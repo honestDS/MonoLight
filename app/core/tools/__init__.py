@@ -1,3 +1,7 @@
+"""
+集中注册模型工具与执行器，依据 Profile、实际操作账号、模型能力和工作场景筛选可用工具及参数范围。
+"""
+
 import copy
 from typing import Any
 
@@ -135,6 +139,7 @@ CONTROL_TOOL_ROUND_EXECUTION_POLICIES = {
 
 
 def resolve_tool_workflow(*, execution_scope: str | None = None, tool_workflow: str | None = None) -> str:
+    """依据显式场景或执行范围确定工具使用场景。"""
     if tool_workflow is not None:
         return tool_workflow
     if execution_scope == END_SESSION_SCOPE_TASK:
@@ -143,6 +148,7 @@ def resolve_tool_workflow(*, execution_scope: str | None = None, tool_workflow: 
 
 
 def filter_tools_for_workflow(tool_schemas: list[dict[str, Any]], tool_workflow: str) -> list[dict[str, Any]]:
+    """根据工作场景筛选工具及允许的操作参数并返回副本。"""
     workflow_policy = TOOL_WORKFLOW_POLICIES.get(tool_workflow)
     if workflow_policy is None:
         return []
@@ -197,6 +203,7 @@ def filter_tools_for_workflow(tool_schemas: list[dict[str, Any]], tool_workflow:
 
 
 def get_tool_round_execution_policy(tool_name: str) -> str:
+    """返回控制工具或执行器定义的整轮执行方式。"""
     control_policy = CONTROL_TOOL_ROUND_EXECUTION_POLICIES.get(tool_name)
     if control_policy is not None:
         return control_policy
@@ -205,6 +212,7 @@ def get_tool_round_execution_policy(tool_name: str) -> str:
 
 
 def tool_requires_audit(tool_name: str, arguments: dict[str, Any] | None = None) -> bool:
+    """按工具声明和操作范围判断是否需要模型审计。"""
     executor_class = TOOL_EXECUTOR_MAP.get(tool_name)
     requires_audit = bool(executor_class is not None and executor_class.requires_audit)
     if not requires_audit or arguments is None:
@@ -226,6 +234,7 @@ def get_configurable_tool_names() -> list[str]:
 
 
 def get_registered_tool_names():
+    """汇总各类已注册工具的名称。"""
     registered_tool_names = []
     for schema in SYSTEM_BUILTIN_TOOL_SCHEMAS:
         registered_tool_names.append(schema["function"]["name"])
@@ -243,6 +252,7 @@ def get_registered_tool_names():
 
 
 def _inject_background_control(schema: dict[str, Any]) -> dict[str, Any]:
+    """为支持自主后台执行的工具补充执行方式参数。"""
     tool_name = schema["function"]["name"]
     if tool_name not in BACKGROUND_CAPABLE_TOOL_NAMES:
         return schema
@@ -261,6 +271,7 @@ def _inject_background_control(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def _iter_tool_schemas() -> list[dict[str, Any]]:
+    """汇集系统内置、常规、终端配套及动态工具协议。"""
     return [
         *SYSTEM_BUILTIN_TOOL_SCHEMAS,
         *CONFIGURABLE_TOOL_SCHEMAS,
@@ -272,6 +283,7 @@ def _iter_tool_schemas() -> list[dict[str, Any]]:
 
 
 def tool_schema_has_parameter(tool_name: str, parameter_name: str) -> bool:
+    """判断指定工具是否声明给定参数。"""
     for schema in _iter_tool_schemas():
         if schema["function"]["name"] != tool_name:
             continue
@@ -287,6 +299,7 @@ def get_tool_parameters_schema(
     tool_schemas: list[dict[str, Any]] | None = None,
     tool_workflow: str | None = TOOL_WORKFLOW_FOREGROUND,
 ) -> dict[str, Any] | None:
+    """按指定工作场景读取工具参数结构副本。"""
     schemas = tool_schemas if tool_schemas is not None else _iter_tool_schemas()
     if tool_workflow is not None:
         schemas = filter_tools_for_workflow(schemas, tool_workflow)
@@ -301,6 +314,7 @@ def get_tool_parameters_schema(
 
 
 def get_tool_required_parameters(tool_name: str) -> list[str]:
+    """读取工具声明的必填参数名称。"""
     for schema in _iter_tool_schemas():
         if schema["function"]["name"] != tool_name:
             continue
@@ -312,12 +326,14 @@ def get_tool_required_parameters(tool_name: str) -> list[str]:
 
 
 def tool_runs_in_background(tool_name: str, arguments: dict[str, Any] | None = None) -> bool:
+    """结合固定后台工具和执行策略判断是否交给后台任务。"""
     from app.core.background_tasks.policy import requires_background_execution
 
     return tool_name in ALWAYS_BACKGROUND_TOOL_NAMES or requires_background_execution(tool_name, arguments)
 
 
 def is_tool_enabled_for_config(tool_name: str, cfg: ProfileConfig) -> bool:
+    """依据 Profile、记忆开关及终端配套规则判断工具启用情况。"""
     if tool_name in SYSTEM_BUILTIN_TOOL_NAMES:
         return True
     if tool_name == MANAGE_MEMORY_AND_KNOWLEDGE_TOOL_NAME:
@@ -335,6 +351,7 @@ def is_tool_enabled_for_config(tool_name: str, cfg: ProfileConfig) -> bool:
 
 
 async def _is_image_generation_profile_available(db: AsyncSession, profile: Profile) -> bool:
+    """校验图像生成渠道配置并判断是否可选出可用渠道。"""
     configs = profile.configs or {}
     if not isinstance(configs, dict):
         return False

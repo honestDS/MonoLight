@@ -26,6 +26,7 @@ def _normalize_ip_address(
     error_key: str,
     allow_unspecified: bool,
 ) -> str:
+    """校验通知监听或连接地址适用范围并统一 IP 文本格式。"""
     if not isinstance(value, str):
         raise ValueError(t(error_key))
 
@@ -51,6 +52,7 @@ class NotificationConfig:
     server_host: str | None = None
 
     def __post_init__(self) -> None:
+        """规范监听和连接地址，并校验通知端口取值。"""
         object.__setattr__(
             self,
             "host",
@@ -73,6 +75,7 @@ class NotificationConfig:
 
     @property
     def connect_host(self) -> str:
+        """依据显式中心地址或监听地址确定客户端连接目标。"""
         if self.server_host is not None:
             return self.server_host
 

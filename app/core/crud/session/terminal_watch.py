@@ -1,3 +1,8 @@
+"""
+终端观察数据访问层，负责投递归属、消费标记、读取进度与回复续接状态的持久化访问。
+事务提交由上层流程或具体方法参数管理。
+"""
+
 import asyncio
 from typing import Any
 
@@ -48,10 +53,12 @@ _MANUAL_WATCH_STATUSES = (
 
 
 def _is_positive_int(value: Any) -> bool:
+    # 职责：判定值的正整数属性。
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _origin_binding(task: BackgroundTask) -> tuple[int, str] | None:
+    # 职责：提取任务的来源工作 ID 与身份。
     extra = task.extra if isinstance(task.extra, dict) else {}
     work_id = extra.get("origin_work_id")
     identity = extra.get("origin_work_identity")
@@ -61,6 +68,7 @@ def _origin_binding(task: BackgroundTask) -> tuple[int, str] | None:
 
 
 def get_terminal_watch_deliveries(task: BackgroundTask) -> dict[str, dict[str, Any]]:
+    # 职责：将投递账本整理为标准映射，并按来源构建默认映射。
     extra = task.extra if isinstance(task.extra, dict) else {}
     raw_deliveries = extra.get("terminal_watch_deliveries")
     if isinstance(raw_deliveries, dict):
@@ -103,6 +111,7 @@ def get_terminal_watch_deliveries(task: BackgroundTask) -> dict[str, dict[str, A
 
 
 def terminal_watch_pending_delivery_condition(work_id: int, identity: str) -> Any:
+    # 职责：构建待接收结果的查询条件。
     ledger = BackgroundTask.extra["terminal_watch_deliveries"]
     delivery = ledger[str(work_id)]
     return or_(
@@ -119,10 +128,12 @@ def terminal_watch_pending_delivery_condition(work_id: int, identity: str) -> An
 
 
 def _status_value(value: Any) -> Any:
+    # 职责：提取状态值。
     return getattr(value, "value", value)
 
 
 def _contains_task_id(value: Any, task_id: int) -> bool:
+    # 职责：从值中识别目标任务 ID。
     if isinstance(value, dict):
         candidate = value.get("task_id")
         return _is_positive_int(candidate) and candidate == task_id
@@ -132,6 +143,7 @@ def _contains_task_id(value: Any, task_id: int) -> bool:
 
 
 def _state_contains_task_id(state: Any, task_id: int) -> bool:
+    # 职责：从等待状态中识别目标任务 ID。
     if not isinstance(state, dict):
         return False
     return any(_contains_task_id(item, task_id) for key in ("pending_tools", "external_resume_context") for item in (state.get(key) if isinstance(state.get(key), list) else []))
@@ -146,6 +158,7 @@ class CRUDTerminalWatchReply:
         work_id: int | None = None,
         identity: str | None = None,
     ) -> SessionReplyWorkItem | None:
+        # 职责：按来源与归属占用回复工作。
         origin = _origin_binding(task)
         if work_id is None:
             work_id = origin[0] if origin is not None else None
@@ -170,6 +183,7 @@ class CRUDTerminalWatchReply:
         return result.scalars().first()
 
     async def lock_result(self, db: AsyncSession, task: BackgroundTask) -> BackgroundTask | None:
+        # 职责：按任务归属占用观察结果。
         if not _is_positive_int(task.id):
             return None
         statement = (
@@ -188,6 +202,7 @@ class CRUDTerminalWatchReply:
         return result.scalars().first()
 
     async def list_pending_results(self, db: AsyncSession, work: SessionReplyWorkItem) -> list[BackgroundTask]:
+        # 职责：读取指定工作身份的自动观察待交付结果。
         if not _is_positive_int(work.id) or not isinstance(work.dedupe_key, str) or not work.dedupe_key.strip():
             return []
         statement = (
@@ -210,6 +225,7 @@ class CRUDTerminalWatchReply:
         return list(result.scalars().all())
 
     async def supersede_pending_timeouts(self, db: AsyncSession, task: BackgroundTask) -> int:
+        # 职责：以当前观察结果接替同终端、同接收工作的较早到期观察结果，并返回数量。
         if not _is_positive_int(task.id):
             return 0
 
@@ -292,6 +308,7 @@ class CRUDTerminalWatchReply:
         profile_id: int,
         message_work_id: int | None = None,
     ) -> list[dict]:
+        # 职责：按用户、会话、配置及消息工作或子代理范围组装观察与终端状态。
         scoped_work = (
             select(
                 SessionReplyWorkItem.id,
@@ -429,6 +446,7 @@ class CRUDTerminalWatchReply:
         session_id: str,
         profile_id: int,
     ) -> list[SessionReplyWorkItem]:
+        # 职责：返回指定范围内处于等待、就绪与运行状态的工作，具体观察关联由调用方筛选。
         statement = (
             select(SessionReplyWorkItem)
             .where(
@@ -460,6 +478,7 @@ class CRUDTerminalWatchReply:
         start_offset: int,
         next_offset: int,
     ) -> None:
+        # 职责：在有效工作占用下保存并提交读取区间。
         claim = getattr(db, "info", {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
         if not isinstance(claim, tuple) or len(claim) != 2 or not _is_positive_int(claim[0]) or not isinstance(claim[1], str) or not claim[1].strip():
             return
@@ -502,6 +521,7 @@ class CRUDTerminalWatchReply:
         start_offset: int,
         next_offset: int,
     ) -> bool:
+        # 职责：判定已交付助手消息对应工作对目标输出位置的覆盖状态。
         statement = (
             select(SessionReplyWorkItem.id)
             .join(Message, Message.id == SessionReplyWorkItem.result_message_id)
@@ -526,6 +546,7 @@ class CRUDTerminalWatchReply:
         return result.scalar() is not None
 
     async def manual_watch_covers(self, db: AsyncSession, task: BackgroundTask) -> bool:
+        # 职责：判定同终端手动观察或其来源工作持续承接结果的情况。
         arguments = task.arguments if isinstance(task.arguments, dict) else {}
         terminal_session_id = arguments.get("terminal_session_id")
         if not isinstance(terminal_session_id, str) or not terminal_session_id.strip():
@@ -594,6 +615,7 @@ class CRUDTerminalWatchReply:
         work_id: int | None = None,
         identity: str | None = None,
     ) -> bool:
+        # 职责：锁定结果，按工作身份更新消费与路由标记，释放回复占用并刷新状态。
         locked_task = await self.lock_result(db, task)
         if locked_task is None:
             return False
@@ -653,6 +675,7 @@ class CRUDTerminalWatchReply:
         return True
 
     async def reopen_completed(self, db: AsyncSession, work: SessionReplyWorkItem) -> bool:
+        # 职责：复核已完成工作身份，分配新序号、恢复就绪、重设检查点并维护提交通知与看板版本，提交由调用方完成。
         if not _is_positive_int(work.id) or _status_value(work.status) != SessionReplyWorkStatus.SUCCEEDED.value:
             return False
         if not isinstance(work.dedupe_key, str) or not work.dedupe_key.strip():

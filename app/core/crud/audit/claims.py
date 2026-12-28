@@ -1,3 +1,7 @@
+"""
+维护确认占用、用户决定和执行领取凭证，记录准备保存与来源核验的处理结论。
+"""
+
 import uuid
 from typing import Any
 
@@ -39,6 +43,7 @@ class CRUDAuditClaims:
         session_id: str,
         commit: bool = True,
     ) -> bool:
+        # 为匹配用户会话的待确认记录创建或复用确认占用。
         record_result = await db.execute(
             select(AuditRecord.id).where(
                 AuditRecord.id == audit_record_id,
@@ -73,6 +78,7 @@ class CRUDAuditClaims:
         return True
 
     async def mark_persistence_failed(self, db: AsyncSession, *, audit_record_id: int, error_reason: str) -> bool:
+        # 将准备阶段保存诊断写入审计记录并完成该轮处理
         await db.rollback()
         now = get_local_time()
         result = await db.execute(
@@ -94,6 +100,7 @@ class CRUDAuditClaims:
         return (result.rowcount or 0) == 1
 
     async def mark_pending_persistence_failed(self, db: AsyncSession, *, audit_record_id: int, error_reason: str) -> bool:
+        # 为待确认记录登记保存诊断与完成信息并提交
         await db.rollback()
         now = get_local_time()
         result = await db.execute(
@@ -115,6 +122,7 @@ class CRUDAuditClaims:
         return (result.rowcount or 0) == 1
 
     async def get_current_confirmation(self, db: AsyncSession, *, uid: str, session_id: str) -> AuditRecord | None:
+        # 读取有效期内当前待确认记录
         result = await db.execute(
             select(AuditRecord)
             .join(AuditConfirmationClaim, AuditConfirmationClaim.audit_record_id == AuditRecord.id)
@@ -129,6 +137,7 @@ class CRUDAuditClaims:
         return result.scalars().first()
 
     async def get_confirmation_claim(self, db: AsyncSession, *, uid: str, session_id: str) -> AuditRecord | None:
+        # 读取用户会话最新确认占用关联的审计记录
         result = await db.execute(
             select(AuditRecord)
             .join(AuditConfirmationClaim, AuditConfirmationClaim.audit_record_id == AuditRecord.id)
@@ -154,6 +163,7 @@ class CRUDAuditClaims:
         decided_by: str,
         commit: bool = True,
     ) -> tuple[AuditRecord | None, str | None]:
+        # 按有效期内用户决定领取执行权限，保存并返回记录和执行凭证
         claim_token = uuid.uuid4().hex
         now = get_local_time()
         await db.execute(
@@ -187,6 +197,7 @@ class CRUDAuditClaims:
         return await self.get_record(db, audit_record_id), claim_token
 
     async def claim_passed_for_execution(self, db: AsyncSession, *, audit_record_id: int) -> tuple[AuditRecord | None, str | None]:
+        # 核对回复工作后领取已通过审计轮次，返回记录和执行凭证
         await ensure_session_reply_work_claim(db)
         claim_token = uuid.uuid4().hex
         now = get_local_time()
@@ -219,6 +230,7 @@ class CRUDAuditClaims:
         error_reason: str | None = None,
         commit: bool = True,
     ) -> bool:
+        # 保存待确认请求的结束状态与决定信息并回收确认占用
         if status not in {AuditRecordStatus.REJECTED, AuditRecordStatus.CANCELLED, AuditRecordStatus.EXPIRED}:
             raise ValueError(t(ERR_AUDIT_PENDING_CLOSE_STATUS_INVALID))
         now = get_local_time()
@@ -257,6 +269,7 @@ class CRUDAuditClaims:
         return True
 
     async def cancel_confirmation_by_session(self, db: AsyncSession, *, uid: str, session_id: str, error_reason: str, commit: bool = True) -> int:
+        # 按用户会话结束待确认请求并回收占用，返回处理数量
         claim_ids = select(AuditConfirmationClaim.audit_record_id).where(
             AuditConfirmationClaim.uid == uid,
             AuditConfirmationClaim.session_id == session_id,
@@ -289,6 +302,7 @@ class CRUDAuditClaims:
         return result.rowcount or 0
 
     async def mark_source_message_invalid(self, db: AsyncSession, *, audit_record_id: int, claim_token: str, error_reason: str) -> bool:
+        # 按执行凭证登记来源消息核验结论并完成轮次状态保存
         now = get_local_time()
         result = await db.execute(
             update(AuditRecord)
@@ -318,6 +332,7 @@ class CRUDAuditClaims:
         claim_token: str,
         error_reason: str,
     ) -> bool:
+        # 按执行凭证结束当前轮次，为文件重新审计衔接后续处理
         now = get_local_time()
         result = await db.execute(
             update(AuditRecord)

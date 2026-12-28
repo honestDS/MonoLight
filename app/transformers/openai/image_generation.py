@@ -1,3 +1,8 @@
+"""处理 OpenAI 风格的图像生成和参考图编辑请求。
+
+负责请求大小校验、上游异常处理与用量解析，返回上游原始协议响应；图像文件交付由上层处理。
+"""
+
 import json
 from typing import Any
 
@@ -23,6 +28,7 @@ logger = get_logger(__name__)
 class OpenAIImageGenerationTransformer(BaseImageGenerationTransformer):
     @staticmethod
     def extract_usage(response: dict[str, Any]) -> tuple[str | None, int | None, int | None, int | None, int | None]:
+        # 提取响应模型、有效输入/缓存/输出 Token 及图像数量，缓存数按已知输入数限制。
         model = response.get("model")
         model = model if isinstance(model, str) else None
 
@@ -65,6 +71,7 @@ class OpenAIImageGenerationTransformer(BaseImageGenerationTransformer):
         reference_images: list[tuple[str, bytes, str]] | None = None,
         **kwargs,
     ) -> dict[str, Any]:
+        # 按参考图选择生成或编辑接口，校验请求大小并发送 JSON 或表单，记录用量后返回原始响应。
         is_edit = bool(reference_images)
         headers = build_model_request_headers(api_key, custom_headers)
         payload: dict[str, Any] = {
@@ -147,6 +154,7 @@ class OpenAIImageGenerationTransformer(BaseImageGenerationTransformer):
 
     @staticmethod
     def _normalize_image_base_url(base_url: str) -> str:
+        # 去除图像生成或编辑端点后缀，得到基础地址。
         normalized = base_url.rstrip("/")
         for suffix in ("/images/edits", "/images/generations", "/images"):
             if normalized.endswith(suffix):

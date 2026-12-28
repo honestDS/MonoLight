@@ -1,3 +1,7 @@
+"""交互对话运行时负责配置解析与消息准备、恢复状态构建、用户追加输入、前置记忆召回以及生成与工具轮次协调。
+统一处理阶段通知、执行检查点、结果消息与文件整理和回复输出，具体生成与工具执行由对应组件承接。
+"""
+
 import asyncio
 import hashlib
 import json
@@ -103,6 +107,7 @@ async def _save_generated_response(
     turn: int,
     stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None,
 ):
+    # 按去重键保存助手生成消息，协调片段撤回与再次保存
     original_content = display_msg.content
     try:
         return await save_assistant_message(
@@ -149,6 +154,7 @@ async def _restore_pending_resume_messages(
     frozen_context_messages: list[InternalMessage] | None,
     upper_message_id: int | None,
 ) -> int | None:
+    # 依用户会话配置补入后台与子代理恢复通知，按执行范围更新总结边界
     existing_message_ids = {item.id for item in messages if isinstance(item.id, int) and not isinstance(item.id, bool) and item.id > 0}
     pending_rows = []
     for pending_message_id in pending_message_ids:
@@ -225,6 +231,7 @@ async def dispatch_interactive(
     *,
     validate_initial_message_before_save: Callable[..., Awaitable[None]],
 ):
+    # 解析可信身份与配置，构建或恢复上下文，协调追加输入、记忆召回、生成、工具、阶段与检查点，并返回完整回复或外部等待、让出执行结果
     try:
         activity_callback = stream_event_callback
         if reply_activity_callback is not None:
@@ -315,6 +322,7 @@ async def dispatch_interactive(
             state.latest_llm_request_metadata = pending_generation["llm_request_metadata"]
 
         async def _send_yielded_turn_end(saved_msg: Any, response_id: str) -> None:
+            # 发布因新输入让出执行的已保存轮次结束事件
             if stream_event_callback is None:
                 return
             await stream_event_callback(
@@ -336,6 +344,7 @@ async def dispatch_interactive(
             reasoning_content_parts: list[str],
             created_at: datetime,
         ) -> None:
+            # 保存已捕获正文与思考片段，登记让出执行检查点
             content = "".join(content_parts)
             reasoning_content = "".join(reasoning_content_parts)
             if not content.strip() and not reasoning_content.strip():
@@ -387,12 +396,14 @@ async def dispatch_interactive(
             reasoning_content: list[str],
             created_at: datetime,
         ) -> bool:
+            # 查询让出请求并保存已捕获片段
             if not await execution_yield_checker():
                 return False
             await _save_yielded_generation(response_id, content, reasoning_content, created_at)
             return True
 
         async def _yield_to_user_if_requested() -> bool:
+            # 检查用户输入让出条件并保存执行检查点
             if execution_yield_checker is None or not await execution_yield_checker():
                 return False
             await _save_execution_checkpoint(
@@ -405,6 +416,7 @@ async def dispatch_interactive(
             return True
 
         async def _run_generation(response_id: str) -> InteractiveGenerationResult | None:
+            # 协调单轮生成与用户输入唤醒，按需保存阶段输出并让出执行
             if execution_yield_checker is None:
                 return await generate_interactive_turn(
                     state,
@@ -422,6 +434,7 @@ async def dispatch_interactive(
             tasks: list[asyncio.Task] = []
 
             async def _capture_stream_event(event: dict[str, Any]) -> None:
+                # 转发流事件，按当前响应累计正文与思考内容，撤回时同步清理累计
                 nonlocal captured_content, captured_reasoning_content
                 await original_stream_event_callback(event)
                 if event.get("response_id") != response_id:
@@ -437,6 +450,7 @@ async def dispatch_interactive(
                     captured_reasoning_content.append(content)
 
             async def _generate() -> InteractiveGenerationResult:
+                # 以保留恢复通知的方式请求单轮生成
                 return await generate_interactive_turn(
                     state,
                     current_tools=state.tools,
@@ -448,6 +462,7 @@ async def dispatch_interactive(
                 )
 
             async def _run_without_input_wakeup() -> InteractiveGenerationResult | None:
+                # 生成完成后复核用户让出请求并返回本轮结果
                 generation_result = await _generate()
                 if await _yield_captured_generation_if_requested(
                     response_id,
@@ -467,6 +482,7 @@ async def dispatch_interactive(
                     return await _run_without_input_wakeup()
 
                 async def _wait_for_user_input() -> bool:
+                    # 等待输入唤醒并复核让出条件
                     while True:
                         input_wakeup.clear()
                         if await execution_yield_checker():
@@ -515,6 +531,7 @@ async def dispatch_interactive(
                     state.stream_event_callback = original_stream_event_callback
 
         async def append_external_results() -> bool:
+            # 接收主会话外部任务结果通知，更新恢复标记并提取文件
             if state.execution_scope != END_SESSION_SCOPE_FOREGROUND:
                 return False
 
@@ -587,6 +604,7 @@ async def dispatch_interactive(
             return received
 
         async def get_received_task_ids() -> list[int]:
+            # 在当前工作身份范围读取去重后的已接收任务 ID
             claim = getattr(db, "info", {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
             if not isinstance(claim, tuple) or len(claim) != 2 or not isinstance(claim[0], int) or isinstance(claim[0], bool) or claim[0] <= 0 or not isinstance(claim[1], str) or not claim[1].strip():
                 return []
@@ -601,6 +619,7 @@ async def dispatch_interactive(
             return list(dict.fromkeys(task_id for task_id in task_ids if isinstance(task_id, int) and not isinstance(task_id, bool) and task_id > 0))
 
         def build_skip_reply_response() -> dict[str, Any]:
+            # 按静默回复标记组装历史与请求用量回执
             response: dict[str, Any] = {
                 "skip_reply": True,
                 "choices": [],

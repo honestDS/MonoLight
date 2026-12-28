@@ -52,6 +52,7 @@ async def embed_chunks_with_knowledge_base_config(
     *,
     release_connection: bool = False,
 ) -> list[list[float]]:
+    # 按知识库生效配置批量生成文本向量，按参数在外部调用前提交当前事务。
     active_embedding = resolve_active_knowledge_base_embedding(kb)
     config = await load_embedding_runtime_config(db, active_embedding.channel_id, active_embedding.model_id)
     return await embed_texts_with_config(
@@ -169,6 +170,7 @@ async def _build_final_query_response(
     retrieval_mode: str,
     rerank_error: str | None = None,
 ) -> KnowledgeBaseQueryTestResponse:
+    # 还原当前可召回知识条目，按目标数量组装检索响应。
     materialized_hits = await materialize_recallable_managed_hits(
         db,
         uid=profile_uid,

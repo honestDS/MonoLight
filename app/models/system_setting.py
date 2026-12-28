@@ -1,3 +1,8 @@
+"""定义系统设置的持久化记录和运行设置校验结构。
+
+涵盖错误显示、日志、资源与并发配置，设置读写由数据访问层负责。
+"""
+
 from pydantic import ConfigDict, StrictBool, StrictInt
 from sqlmodel import Field, SQLModel
 
@@ -65,6 +70,7 @@ class SystemRuntimeSettings(ErrorDisplaySettings):
     model_config = ConfigDict(validate_assignment=True)
 
     def normalized(self) -> "SystemRuntimeSettings":
+        # 职责：原地规范化日志语言，去除邮箱和自定义提示首尾空白并返回当前对象。
         self.log_locale = normalize_locale(self.log_locale)
         self.audit_report_email = self.audit_report_email.strip()
         self.custom_error_message = self.custom_error_message.strip()

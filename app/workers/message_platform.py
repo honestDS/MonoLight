@@ -1,3 +1,8 @@
+"""
+承载消息平台轮询、发件箱交付与定时任务调度角色。
+角色在租约内运行，默认由 general 合并进程复用，也保留独立调试入口。
+"""
+
 import asyncio
 import os
 
@@ -26,6 +31,7 @@ async def run_owned_message_platform_worker(
     outbox_inbox: NotificationInbox,
     scheduled_inbox: NotificationInbox,
 ) -> None:
+    # 在已持有角色租约时运行平台管理器与定时调度器，并在退出时停止二者。
     manager = MessagePlatformPollingManager()
     scheduler = ScheduledTaskScheduler()
     manager.start(config_inbox=config_inbox, outbox_inbox=outbox_inbox)
@@ -40,6 +46,7 @@ async def run_owned_message_platform_worker(
 
 
 async def run_message_platform_worker() -> None:
+    # 为独立消息平台进程接入通知并通过租约运行角色。
     stop_event = asyncio.Event()
     install_shutdown_signal_handlers(stop_event)
 
@@ -56,6 +63,7 @@ async def run_message_platform_worker() -> None:
     async with notifications:
 
         async def _run_owned(owned_stop_event: asyncio.Event) -> None:
+            # 将配置、发件箱及定时任务通知交给已获租约的平台角色。
             await run_owned_message_platform_worker(
                 owned_stop_event,
                 config_inbox=config_inbox,
@@ -71,6 +79,7 @@ async def run_message_platform_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行消息平台独立进程入口。
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

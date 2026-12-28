@@ -1,3 +1,8 @@
+"""
+恢复或调用记忆整理模型，记录用量，验证计划并保存检查点，
+提交整理子作业与父作业完成结果。
+"""
+
 from __future__ import annotations
 
 import json
@@ -52,6 +57,7 @@ logger = get_logger(__name__)
 
 
 def _deterministic(message: str, *, result: dict[str, Any] | None = None) -> MemoryJobDeterministicError:
+    """组合可供消费器保存的执行提示及结构化结果。"""
     return MemoryJobDeterministicError(message, result=result)
 
 
@@ -60,6 +66,7 @@ def _organization_context_exceeded(
     *,
     external_context_error: bool = False,
 ) -> MemoryJobDeterministicError:
+    """将请求预算和上游容量信息组装为整理容量提示。"""
     budget = request.budget
     result = {
         "status": "organization_context_exceeded",
@@ -83,6 +90,7 @@ def _organization_context_exceeded(
 
 
 def _json_safe(value: Any) -> Any:
+    """将模型、映射和枚举转换为独立 JSON 数据。"""
     if hasattr(value, "model_dump"):
         value = value.model_dump(mode="json")
     elif isinstance(value, Mapping):
@@ -95,6 +103,7 @@ def _json_safe(value: Any) -> Any:
 
 
 def _validate_organization_job(job: LongTermMemoryMutationJob) -> None:
+    """复核整理父作业操作、用户占用及来源身份字段。"""
     try:
         operation = LongTermMemoryMutationOperation(job.operation)
     except (TypeError, ValueError) as exc:
@@ -117,6 +126,7 @@ def _organization_success_result(
     usage: Any,
     plan: MemoryOrganizationValidatedPlan,
 ) -> dict[str, Any]:
+    """汇总整理计划、调用用量、预算与动作统计。"""
     return {
         "status": "succeeded",
         "operation": LongTermMemoryMutationOperation.ORGANIZE.value,
@@ -138,6 +148,7 @@ def _organization_success_result(
 
 
 def _response_metadata(response: Any) -> tuple[dict[str, Any], str | None]:
+    """校验并提取模型响应的用量和结束原因。"""
     usage = _json_safe(response.usage)
     finish_reason = _json_safe(response.finish_reason)
     if not isinstance(usage, dict) or (finish_reason is not None and not isinstance(finish_reason, str)):
@@ -149,6 +160,7 @@ async def _organization_usage_source(
     context: MemoryJobExecutionContext,
     request: MemoryOrganizationExecutionRequest,
 ) -> ProviderUsageSource:
+    """组合冻结模型配置和渠道计量身份形成用量来源。"""
     organization_model = request.organization_model
     channel_key: str | None = None
     try:
@@ -172,6 +184,7 @@ def _log_organization_model_call_failure(
     claimed_job: LongTermMemoryMutationJob,
     exc: Exception,
 ) -> None:
+    """记录模型调用身份及尝试次数对应的处理日志。"""
     organization_model = request.organization_model
     log_message = LOG_MEMORY_ORGANIZATION_MODEL_RETRY if claimed_job.attempt_count < claimed_job.max_attempts else LOG_MEMORY_ORGANIZATION_MODEL_FALLBACK
     error = exc.render_message() if isinstance(exc, LLMException) else t(ERR_MEMORY_ORGANIZATION_MODEL_CALL_FAILED)
@@ -199,6 +212,7 @@ def _organization_plan_invalid_result(
     usage: dict[str, Any],
     finish_reason: str | None,
 ) -> dict[str, Any]:
+    """汇总计划校验提示、统计、预算和调用信息。"""
     return {
         "status": "organization_plan_invalid",
         "operation": LongTermMemoryMutationOperation.ORGANIZE.value,
@@ -223,6 +237,7 @@ def _organization_group_result(
     status: str,
     child_job_id: int | None = None,
 ) -> dict[str, Any]:
+    """组装整理分组的动作、来源及子作业受理情况。"""
     result: dict[str, Any] = {
         "group_index": group_index,
         "action": item.action,
@@ -242,6 +257,7 @@ async def _submit_organization_plan(
     validated_plan: MemoryOrganizationValidatedPlan,
     result: dict[str, Any],
 ) -> MemoryJobExecutionResult:
+    """复核有效领取并逐组提交更新或合并子作业，保存父作业结果及渠道模型收尾。"""
     await context.checkpoint()
     async with context.session_factory() as db:
         try:
@@ -363,6 +379,7 @@ async def _persist_organization_plan_checkpoint(
     usage: dict[str, Any],
     finish_reason: str | None,
 ) -> None:
+    """在有效领取下保存模型输出、用量和结束原因供后续恢复。"""
     if claimed_job.id is None:
         raise MemoryJobLeaseLostError(t(ERR_MEMORY_JOB_LEASE_UNAVAILABLE))
     if not isinstance(claimed_job.payload, dict):
@@ -405,6 +422,7 @@ async def _persist_organization_plan_checkpoint(
 
 
 async def handle_memory_organization(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """恢复已保存计划或调用模型生成计划，登记用量、完成校验和检查点保存后提交子作业。"""
     claimed_job = await context.checkpoint()
     _validate_organization_job(claimed_job)
     try:
@@ -540,6 +558,7 @@ async def handle_memory_organization(context: MemoryJobExecutionContext) -> Memo
 
 
 def create_memory_organization_job_handlers() -> Mapping[LongTermMemoryMutationOperation, Handler]:
+    """返回整理父作业的只读处理器映射。"""
     return MappingProxyType({LongTermMemoryMutationOperation.ORGANIZE: handle_memory_organization})
 
 

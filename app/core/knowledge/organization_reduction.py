@@ -1,3 +1,7 @@
+"""
+将整理计划组合为下一层候选，保留来源与有效动作，按模型预算分组并核对归约容量。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -36,6 +40,8 @@ def _scope_item_from_plan_item(
     *,
     descriptors: Mapping[int, Mapping[str, Any]],
 ) -> KnowledgeOrganizationScopeItem:
+    """结合来源描述将计划动作转换为摘要候选。"""
+
     sources = _source_refs(plan_item)
     source_descriptors = [descriptors[knowledge_id] for knowledge_id, _version in sources if knowledge_id in descriptors]
     if len(source_descriptors) != len(sources):
@@ -75,6 +81,8 @@ def _build_reduction_output_scope_item(
     touched: tuple[KnowledgeOrganizationScopeItem, ...],
     effective_item: KnowledgeOrganizationPlanItem,
 ) -> KnowledgeOrganizationScopeItem:
+    """汇集关联来源并构造带有效动作的归约输出候选。"""
+
     related_ids: set[int] = set()
     for item in touched:
         related_ids.update(item.related_ids)
@@ -111,6 +119,8 @@ def _resolve_reduction_effective_item(
     *,
     touched: tuple[KnowledgeOrganizationScopeItem, ...],
 ) -> KnowledgeOrganizationPlanItem:
+    """按候选来源范围和已有动作确定本层实际生效计划项。"""
+
     if len(touched) > 1:
         if not isinstance(plan_item, (KnowledgeOrganizationMerge, KnowledgeOrganizationConflict)):
             raise ValueError(t("organization reduction cross-candidate action invalid"))
@@ -145,6 +155,8 @@ def _compose_scope_plan(
     *,
     scope: tuple[KnowledgeOrganizationScopeItem, ...],
 ) -> tuple[KnowledgeOrganizationPlan, tuple[KnowledgeOrganizationScopeItem, ...]]:
+    """复核来源覆盖和候选完整性，组合实际计划与输出候选。"""
+
     source_to_scope_index: dict[tuple[int, int], int] = {}
     for scope_index, scope_item in enumerate(scope):
         for source in scope_item.sources:
@@ -195,6 +207,8 @@ def _compose_scope_plan(
 
 
 def _scope_item_from_compact_descriptor(raw: Mapping[str, Any]) -> KnowledgeOrganizationScopeItem:
+    """校验持久化候选描述并还原来源、正文及有效动作。"""
+
     raw_sources = raw.get("sources")
     if not isinstance(raw_sources, list) or not raw_sources:
         raise RuntimeError(t("organization compact descriptor sources invalid"))
@@ -240,6 +254,8 @@ async def _iter_compact_scope_items(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> AsyncIterator[tuple[int, KnowledgeOrganizationScopeItem]]:
+    """逐片读取阶段结果并产出紧凑候选。"""
+
     async for fragment in _iter_stage_fragments(session_factory, stage=stage):
         raw_output_items = fragment.candidate_scope.get("output_items") if isinstance(fragment.candidate_scope, dict) else None
         if isinstance(raw_output_items, list):
@@ -271,10 +287,14 @@ async def _iter_reduction_groups(
     model: KnowledgeOrganizationModelConfig,
     first_index: int = 0,
 ) -> AsyncIterator[KnowledgeOrganizationFragmentInput]:
+    """按模型输入预算组合下层候选并从指定序号产出分组。"""
+
     current: list[KnowledgeOrganizationScopeItem] = []
     fragment_index = 0
 
     async def emit_current() -> AsyncIterator[KnowledgeOrganizationFragmentInput]:
+        """产出当前候选分组并推进片段序号。"""
+
         nonlocal fragment_index
         if not current:
             return
@@ -304,6 +324,8 @@ async def _combine_stage_plan(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> KnowledgeOrganizationPlan:
+    """汇集阶段片段的计划项并校验完整计划。"""
+
     items: list[dict[str, Any]] = []
     async for fragment in _iter_stage_fragments(session_factory, stage=stage):
         plan = KnowledgeOrganizationPlan.model_validate(fragment.result)
@@ -316,6 +338,8 @@ async def _measure_stage_output_tokens(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> int:
+    """累计阶段输出候选的 Token 数。"""
+
     total = 0
     async for _fragment_index, item in _iter_compact_scope_items(session_factory, stage=stage):
         total += _scope_item_tokens(item)
@@ -327,6 +351,8 @@ async def _measure_reduction_input_tokens(
     *,
     lower_stage: KnowledgeOrganizationStage,
 ) -> int:
+    """累计下层候选的归约输入 Token 数。"""
+
     total = 0
     async for _fragment_index, item in _iter_compact_scope_items(session_factory, stage=lower_stage):
         total += _scope_item_tokens(item)
@@ -339,6 +365,8 @@ async def _validate_reduction_decrease(
     lower_stage: KnowledgeOrganizationStage | None,
     output_tokens: int,
 ) -> None:
+    """对照下层输入核对当前输出的压缩效果。"""
+
     if lower_stage is None:
         return
     lower_input_tokens = await _measure_reduction_input_tokens(session_factory, lower_stage=lower_stage)

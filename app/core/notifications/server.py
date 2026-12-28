@@ -51,6 +51,7 @@ class NotificationServer:
     """
 
     def __init__(self, config: NotificationConfig) -> None:
+        """初始化中心监听、连接代次和内存订阅状态。"""
         self._config = config
         self._server: asyncio.Server | None = None
         self._server_id: str | None = None
@@ -64,6 +65,7 @@ class NotificationServer:
 
     @property
     def address(self) -> tuple[str, int]:
+        """返回当前监听套接字的主机与端口。"""
         server = self._server
         if server is None or not server.sockets:
             raise RuntimeError("notification_server_not_started")
@@ -72,6 +74,7 @@ class NotificationServer:
         return str(socket_address[0]), int(socket_address[1])
 
     async def start(self) -> None:
+        """在生命周期锁内创建中心身份并开启 TCP 监听。"""
         async with self._lifecycle_lock:
             if self._server is not None:
                 raise RuntimeError("notification_server_already_started")
@@ -94,6 +97,7 @@ class NotificationServer:
                     self._server_id = None
 
     async def stop(self) -> None:
+        """停止接入、关闭连接及发送任务并清理内存订阅。"""
         async with self._lifecycle_lock:
             self._accepting = False
             self._generation += 1
@@ -131,10 +135,12 @@ class NotificationServer:
             self._subscribers.clear()
 
     async def __aenter__(self) -> "NotificationServer":
+        """启动通知中心并提供上下文内服务实例。"""
         await self.start()
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        """在退出上下文时关闭通知中心。"""
         await self.stop()
 
     def _accept_connection(
@@ -143,6 +149,7 @@ class NotificationServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        """核对监听代次与连接额度后登记连接处理任务。"""
         if generation != self._generation or not self._accepting:
             writer.close()
             return
@@ -159,6 +166,7 @@ class NotificationServer:
 
     @staticmethod
     def _write_busy_and_close(writer: asyncio.StreamWriter) -> None:
+        """向连接发送中心繁忙提示并关闭通道。"""
         try:
             writer.write(encode_frame(ErrorFrame(code="server_busy")))
         except (ConnectionError, OSError, NotificationProtocolError):
@@ -171,6 +179,7 @@ class NotificationServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        """完成握手认证、订阅接入与连接服务并协调资源收尾。"""
         peer: _Peer | None = None
         try:
             hello = await self._authenticate(reader, writer)
@@ -198,6 +207,7 @@ class NotificationServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> HelloFrame | None:
+        """在握手时限内校验客户端认证帧并返回连接身份。"""
         try:
             frame = await asyncio.wait_for(
                 read_frame(reader),
@@ -236,6 +246,7 @@ class NotificationServer:
         code: str,
         request_id: str | None = None,
     ) -> None:
+        """向握手阶段连接发送协议提示码。"""
         await write_frame(writer, ErrorFrame(code=code, request_id=request_id))
 
     def _register_peer(
@@ -245,6 +256,7 @@ class NotificationServer:
         hello: HelloFrame,
         server_id: str,
     ) -> _Peer:
+        """登记认证连接和主题订阅并启动发送循环、排入就绪帧。"""
         subscriptions = frozenset(hello.subscriptions)
         peer = _Peer(
             reader=reader,
@@ -268,6 +280,7 @@ class NotificationServer:
         return peer
 
     async def _serve_peer(self, peer: _Peer) -> None:
+        """接收心跳和发布请求，分发通知并排入对应回执。"""
         while True:
             try:
                 frame = await read_frame(peer.reader)
@@ -312,12 +325,14 @@ class NotificationServer:
         code: str,
         request_id: str | None = None,
     ) -> None:
+        """结束队列发送后向认证连接直接发送协议提示。"""
         await self._stop_sender(peer)
         if peer.writer.is_closing():
             return
         await write_frame(peer.writer, ErrorFrame(code=code, request_id=request_id))
 
     async def _stop_sender(self, peer: _Peer) -> None:
+        """取消连接发送任务并等待其结束。"""
         sender = peer.sender_task
         if sender is None:
             return
@@ -326,6 +341,7 @@ class NotificationServer:
         await asyncio.gather(sender, return_exceptions=True)
 
     async def _send_loop(self, peer: _Peer) -> None:
+        """按队列顺序写出协议帧并协调连接释放。"""
         cancelled = False
         try:
             while True:
@@ -342,6 +358,7 @@ class NotificationServer:
                 self._drop_peer(peer)
 
     def _queue_frame(self, peer: _Peer, frame: NotificationFrame) -> bool:
+        """将协议帧加入有界发送队列并返回入队结果。"""
         sender = peer.sender_task
         if peer.closed or peer.writer.is_closing() or sender is None or sender.done():
             self._drop_peer(peer)
@@ -356,6 +373,7 @@ class NotificationServer:
         return True
 
     def _broadcast(self, notification: Notification) -> int:
+        """向指定主题订阅连接分发通知并返回入队接收方数量。"""
         event = EventFrame(notification=notification)
         encode_frame(event)
 
@@ -371,6 +389,7 @@ class NotificationServer:
         return recipient_count
 
     def _drop_peer(self, peer: _Peer) -> None:
+        """注销连接和主题订阅，关闭通道并结束发送任务。"""
         if peer.closed:
             return
 
@@ -393,6 +412,7 @@ class NotificationServer:
 
     @staticmethod
     async def _wait_writer_closed(writer: asyncio.StreamWriter) -> None:
+        """在关闭时限内等待通道释放并协调传输资源收尾。"""
         try:
             await asyncio.wait_for(
                 writer.wait_closed(),

@@ -1,3 +1,8 @@
+"""
+定义长期记忆嵌入模型选择凭证、配置修订及迁移增量的持久化结构，保存确认来源和迁移应用状态。
+凭证校验、模型切换与增量处理由记忆领域及记忆作业服务负责。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

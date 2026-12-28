@@ -1,3 +1,8 @@
+"""
+统一导出向量集合的同步与异步读写、查询、校验及清理接口和校验结果结构。
+具体客户端管理和存储操作由 Chroma 适配模块实现。
+"""
+
 from .chroma import (
     CollectionValidationResult,
     async_create_collection,

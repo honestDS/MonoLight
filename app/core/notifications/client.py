@@ -36,6 +36,7 @@ class NotificationClient:
     __slots__ = ("_config", "_client_id")
 
     def __init__(self, config: NotificationConfig, client_id: str) -> None:
+        """校验客户端身份与认证配置并绑定通知中心连接参数。"""
         HelloFrame(client_id=client_id, token=config.token)
         self._config = config
         self._client_id = client_id
@@ -76,6 +77,7 @@ class NotificationClient:
         async with self._connection(()) as (reader, writer, _):
 
             async def _publish(notification: Notification) -> PublishedFrame:
+                """使用当前连接发送绑定客户端身份的通知并取得中心回执。"""
                 bound_notification = notification.model_copy(update={"source": self._client_id})
                 publish = PublishFrame(notification=bound_notification)
                 encoded_publish = encode_frame(publish)
@@ -129,6 +131,7 @@ class NotificationClient:
         self,
         subscriptions: tuple[str, ...],
     ) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter, ReadyFrame]]:
+        """建立认证连接并提供读写通道与中心身份，结束后关闭连接。"""
         hello = self._new_hello(subscriptions)
         writer: asyncio.StreamWriter | None = None
 
@@ -161,6 +164,7 @@ class NotificationClient:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> AsyncIterator[Notification]:
+        """接收订阅通知并通过定时心跳维护连接活跃检查。"""
         loop = asyncio.get_running_loop()
         next_ping_at = loop.time() + NOTIFICATION_HEARTBEAT_INTERVAL_SECONDS
         pending_ping: PingFrame | None = None
@@ -203,6 +207,7 @@ class NotificationClient:
             raise NotificationProtocolError("unexpected_message")
 
     def _new_hello(self, subscriptions: tuple[str, ...]) -> HelloFrame:
+        """根据客户端身份和订阅主题构造认证握手帧。"""
         return HelloFrame(
             client_id=self._client_id,
             token=self._config.token,
@@ -214,6 +219,7 @@ class NotificationClient:
         writer: asyncio.StreamWriter,
         frame: HelloFrame | PingFrame,
     ) -> None:
+        """在通信时限内发送握手或心跳帧。"""
         await asyncio.wait_for(
             write_frame(writer, frame),
             timeout=NOTIFICATION_IO_TIMEOUT_SECONDS,
@@ -227,6 +233,7 @@ class NotificationClient:
         encoded_publish: bytes,
         notification_id: str,
     ) -> PublishedFrame:
+        """发送已编码通知并核对发布确认。"""
         writer.write(encoded_publish)
         await asyncio.wait_for(
             writer.drain(),
@@ -244,15 +251,18 @@ class NotificationClient:
         reader: asyncio.StreamReader,
         timeout: float,
     ) -> NotificationFrame:
+        """在指定时限内读取并解析一帧协议消息。"""
         return await asyncio.wait_for(read_frame(reader), timeout=timeout)
 
     @staticmethod
     def _raise_for_error(frame: NotificationFrame) -> None:
+        """将中心提示帧转换为协议处理提示。"""
         if isinstance(frame, ErrorFrame):
             raise NotificationProtocolError(frame.code)
 
     @classmethod
     def _require_ready(cls, frame: NotificationFrame, request_id: str) -> ReadyFrame:
+        """校验握手就绪帧及请求对应关系并返回中心身份。"""
         cls._raise_for_error(frame)
         if not isinstance(frame, ReadyFrame):
             raise NotificationProtocolError("unexpected_message")
@@ -262,6 +272,7 @@ class NotificationClient:
 
     @classmethod
     def _require_pong(cls, frame: NotificationFrame, request_id: str) -> None:
+        """校验心跳响应与当前请求一致。"""
         cls._raise_for_error(frame)
         if not isinstance(frame, PongFrame):
             raise NotificationProtocolError("unexpected_message")
@@ -275,6 +286,7 @@ class NotificationClient:
         request_id: str,
         notification_id: str,
     ) -> PublishedFrame:
+        """校验发布回执中的请求与通知标识并返回确认结果。"""
         cls._raise_for_error(frame)
         if not isinstance(frame, PublishedFrame):
             raise NotificationProtocolError("unexpected_message")

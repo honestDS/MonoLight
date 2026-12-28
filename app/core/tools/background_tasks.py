@@ -1,3 +1,7 @@
+"""
+向模型提供当前用户后台任务的分页查询与取消入口，并协调取消后的确认展示和外部工作记录。
+"""
+
 import json
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -34,6 +38,7 @@ class _CancelBackgroundTaskArguments(BaseModel):
 
 
 def _argument_error(operation: str, detail: object) -> str:
+    """将操作参数校验说明组装为工具结果。"""
     return json.dumps(
         {
             "status": "failed",
@@ -95,6 +100,7 @@ class ManageBackgroundTasksExecutor(BaseExecutor):
     requires_audit = False
 
     async def execute(self, operation: str, **arguments) -> str:
+        """校验操作参数，查询活动任务或取消所属任务，并返回结构化处理结果。"""
         argument_model = {
             "list": _ListBackgroundTasksArguments,
             "cancel": _CancelBackgroundTaskArguments,

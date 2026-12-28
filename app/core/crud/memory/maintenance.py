@@ -1,3 +1,7 @@
+"""
+提供记忆索引重建、嵌入迁移与集合清理的状态存取，按执行占用核对切换条件，并维护来源分页和作业载荷。
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -42,6 +46,7 @@ _MIGRATION_PRE_SWITCH_STATUSES = (
 
 
 async def _finish(db: AsyncSession, *, commit: bool) -> None:
+    # 按参数提交事务或暂存变更
     if commit:
         await db.commit()
     else:
@@ -49,6 +54,7 @@ async def _finish(db: AsyncSession, *, commit: bool) -> None:
 
 
 def _recallable_conditions(uid: str) -> list[Any]:
+    # 构建当前可召回记忆的用户及发布条件
     return [
         LongTermMemoryRecord.uid == uid,
         LongTermMemoryRecord.is_active.is_(True),
@@ -62,6 +68,7 @@ def _recallable_conditions(uid: str) -> list[Any]:
 
 
 def _cleanup_available_condition() -> Any:
+    # 构建旧集合清理进度允许后续维护的条件
     return or_(
         LongTermMemoryStore.old_collection_cleanup_status.is_(None),
         LongTermMemoryStore.old_collection_cleanup_status.notin_(_BLOCKING_CLEANUP_STATUSES),
@@ -69,6 +76,7 @@ def _cleanup_available_condition() -> Any:
 
 
 def _resolve_owner(owner: str | None, worker_id: str | None) -> str:
+    # 统一校验作业领取者与工作进程标识
     if owner is None:
         owner = worker_id
     elif worker_id is not None and worker_id != owner:
@@ -88,6 +96,7 @@ def _active_job_claim_condition(
     owner: str,
     now: datetime,
 ) -> Any:
+    # 按用户作业类型领取者及有效期构建执行占用条件
     return (
         select(LongTermMemoryMutationJob.id)
         .where(
@@ -116,6 +125,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         expected_index_revision: int,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 核对嵌入集合及索引修订和维护进度，登记重建阶段并回读仓库
         result = await db.execute(
             update(LongTermMemoryStore)
             .where(
@@ -152,6 +162,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         commit: bool = True,
         **values: Any,
     ) -> LongTermMemoryStore | None:
+        # 按迁移作业更新允许的阶段统计及增量进度
         data: dict[str, Any] = {}
         if obj_in is not None:
             if isinstance(obj_in, dict):
@@ -202,6 +213,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         new_watermark: int,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 匹配作业和预期进度序号后推进已应用增量序号
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryStore)
@@ -237,6 +249,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 核对索引修订及执行占用后切换活动集合并登记旧集合清理
         owner = _resolve_owner(owner, worker_id)
         now = await get_database_time(db)
         result = await db.execute(
@@ -300,6 +313,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         worker_id: str | None = None,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 核对迁移作业来源配置和执行占用后启用目标嵌入及集合并登记旧集合清理
         owner = _resolve_owner(owner, worker_id)
         now = await get_database_time(db)
         result = await db.execute(
@@ -371,6 +385,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         old_collection_cleanup_at: datetime | None = None,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 按清理作业登记处理状态诊断和完成时间
         result = await db.execute(
             update(LongTermMemoryStore)
             .where(
@@ -400,6 +415,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         retry_cleanup_job_id: int,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 匹配原清理作业后改用新作业重新安排清理
         now = await get_database_time(db)
         result = await db.execute(
             update(LongTermMemoryStore)
@@ -437,6 +453,7 @@ class CRUDLongTermMemoryMaintenanceStore:
         error: str,
         commit: bool = True,
     ) -> LongTermMemoryStore | None:
+        # 核对重建或迁移阶段，为目标集合保留后续清理所需归属及诊断
         try:
             operation = LongTermMemoryMutationOperation(operation)
         except (TypeError, ValueError):
@@ -478,6 +495,7 @@ class CRUDLongTermMemoryMaintenanceStore:
 
 class CRUDLongTermMemoryMaintenanceRecord:
     async def get_recallable_snapshot(self, db: AsyncSession, *, uid: str) -> tuple[int, int]:
+        # 读取当前可召回记忆的编号上界和数量。
         result = await db.execute(select(func.max(LongTermMemoryRecord.id), func.count()).select_from(LongTermMemoryRecord).where(*_recallable_conditions(uid)))
         boundary, count = result.one()
         return int(boundary or 0), int(count or 0)
@@ -491,6 +509,7 @@ class CRUDLongTermMemoryMaintenanceRecord:
         boundary: int,
         limit: int = 100,
     ) -> list[LongTermMemoryRecord]:
+        # 按固定上界与编号翻页读取当前可召回记忆
         result = await db.execute(
             select(LongTermMemoryRecord)
             .where(
@@ -510,6 +529,7 @@ class CRUDLongTermMemoryMaintenanceRecord:
         uid: str,
         memory_id: int,
     ) -> LongTermMemoryRecord | None:
+        # 按用户编号读取当前可召回记忆
         conditions = _recallable_conditions(uid)
         conditions.append(LongTermMemoryRecord.id == memory_id)
         result = await db.execute(select(LongTermMemoryRecord).where(*conditions).execution_options(populate_existing=True))
@@ -529,6 +549,7 @@ class CRUDLongTermMemoryMaintenanceJob:
         require_cancel_not_requested: bool = True,
         commit: bool = True,
     ) -> LongTermMemoryMutationJob | None:
+        # 在有效执行占用下按停止处理策略更新运行载荷
         owner = _resolve_owner(owner, worker_id)
         now = await get_database_time(db)
         conditions: list[Any] = [
@@ -563,6 +584,7 @@ class CRUDLongTermMemoryMaintenanceJob:
         payload: dict[str, Any],
         commit: bool = True,
     ) -> LongTermMemoryMutationJob | None:
+        # 为进入收尾处理的作业保存后续维护载荷并回读记录
         result = await db.execute(
             update(LongTermMemoryMutationJob)
             .where(

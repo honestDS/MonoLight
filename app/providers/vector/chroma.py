@@ -1,3 +1,8 @@
+"""
+本文件封装 Chroma 持久化客户端，提供同步/异步集合访问、批量读写及校验清理。
+异步接口在线程中执行同步操作，并在取消时等待线程收尾；向量生成与有效数据范围由上层领域决定。
+"""
+
 import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,6 +23,7 @@ _chroma_client_lock = Lock()
 
 
 async def _to_thread_and_wait(func, /, *args, **kwargs):
+    # 在线程执行同步操作，取消时等待线程结束后再传回取消。
     thread_task = asyncio.create_task(asyncio.to_thread(func, *args, **kwargs))
     try:
         return await asyncio.shield(thread_task)
@@ -44,6 +50,7 @@ class CollectionValidationResult:
     errors: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
+        # 转换集合校验结果为字典，并将错误转为列表。
         return {
             "exists": self.exists,
             "valid": self.valid,
@@ -55,6 +62,7 @@ class CollectionValidationResult:
 
 
 def get_chroma_client():
+    # 在锁保护下按需创建并复用本地持久化客户端。
     global chroma_client
     if chroma_client is not None:
         return chroma_client
@@ -74,6 +82,7 @@ def get_chroma_client():
 
 
 def is_collection_not_found_error(exc: BaseException) -> bool:
+    # 判断异常是否表示集合不存在。
     error_type = ChromaNotFoundError
     if error_type is None:
         from chromadb.errors import NotFoundError
@@ -83,6 +92,7 @@ def is_collection_not_found_error(exc: BaseException) -> bool:
 
 
 def _collection_metadata(metadata: dict[str, Any] | None = None, distance: str | None = None) -> dict[str, Any] | None:
+    # 复制集合元数据，并按需设置距离度量。
     if metadata is None and distance is None:
         return None
     normalized = dict(metadata or {})
@@ -92,6 +102,7 @@ def _collection_metadata(metadata: dict[str, Any] | None = None, distance: str |
 
 
 def create_collection(collection_name: str, metadata: dict[str, Any] | None = None, distance: str | None = None):
+    # 创建指定元数据与距离的集合。
     collection_metadata = _collection_metadata(metadata, distance)
     client = get_chroma_client()
     if collection_metadata is None:
@@ -100,6 +111,7 @@ def create_collection(collection_name: str, metadata: dict[str, Any] | None = No
 
 
 def get_or_create_collection(collection_name: str, metadata: dict[str, Any] | None = None, distance: str | None = None):
+    # 获取已有集合或按指定配置创建集合。
     collection_metadata = _collection_metadata(metadata, distance)
     client = get_chroma_client()
     if collection_metadata is None:
@@ -108,14 +120,17 @@ def get_or_create_collection(collection_name: str, metadata: dict[str, Any] | No
 
 
 def get_collection(collection_name: str):
+    # 按名称取得集合。
     return get_chroma_client().get_collection(name=collection_name)
 
 
 def delete_collection(collection_name: str):
+    # 删除指定集合。
     get_chroma_client().delete_collection(name=collection_name)
 
 
 def delete_collection_items(collection_name: str, ids: list[str]):
+    # 删除指定条目，空列表直接返回。
     if not ids:
         return
     collection = get_collection(collection_name)
@@ -123,11 +138,13 @@ def delete_collection_items(collection_name: str, ids: list[str]):
 
 
 def get_collection_items(collection_name: str, include: list[str] | None = None):
+    # 读取集合条目及指定附加字段。
     collection = get_collection(collection_name)
     return collection.get(include=include or ["documents", "metadatas"])
 
 
 def _validate_item_lengths(item_ids: Sequence[str], documents: Sequence[str], embeddings: Sequence[Sequence[float]], metadatas: Sequence[dict[str, Any]]) -> int:
+    # 校验标识、文档、向量与元数据数量一致，并返回条目数。
     lengths = {len(item_ids), len(documents), len(embeddings), len(metadatas)}
     if len(lengths) != 1:
         raise ValueError(t(ERR_VECTOR_ITEM_LENGTH_MISMATCH))
@@ -142,6 +159,7 @@ def _upsert_collection_items_sync(
     metadatas: Sequence[dict[str, Any]],
     batch_size: int,
 ) -> int:
+    # 校验批量参数并分批写入或更新向量条目。
     item_count = _validate_item_lengths(item_ids, documents, embeddings, metadatas)
     if not item_count:
         return 0
@@ -161,22 +179,27 @@ def _upsert_collection_items_sync(
 
 
 async def async_create_collection(collection_name: str, metadata: dict[str, Any] | None = None, distance: str | None = None):
+    # 在线程创建集合。
     return await _to_thread_and_wait(create_collection, collection_name, metadata, distance)
 
 
 async def async_get_or_create_collection(collection_name: str, metadata: dict[str, Any] | None = None, distance: str | None = None):
+    # 在线程获取或创建集合。
     return await _to_thread_and_wait(get_or_create_collection, collection_name, metadata, distance)
 
 
 async def async_get_collection(collection_name: str):
+    # 在线程读取集合。
     return await _to_thread_and_wait(get_collection, collection_name)
 
 
 async def async_delete_collection(collection_name: str) -> None:
+    # 在线程删除集合。
     await _to_thread_and_wait(delete_collection, collection_name)
 
 
 async def async_delete_collection_if_exists(collection_name: str) -> bool:
+    # 尝试删除集合，并以布尔结果区分原本不存在。
     try:
         await _to_thread_and_wait(delete_collection, collection_name)
     except Exception as exc:
@@ -194,6 +217,7 @@ async def async_upsert_collection_items(
     metadatas: Sequence[dict[str, Any]],
     batch_size: int = 100,
 ) -> int:
+    # 校验参数并在线程分批写入更新条目，返回数量。
     _validate_item_lengths(item_ids, documents, embeddings, metadatas)
     if batch_size <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="batch_size"))
@@ -209,6 +233,7 @@ async def async_upsert_collection_items(
 
 
 def _get_collection_items_page_sync(collection_name: str, offset: int, limit: int | None, include: list[str] | None):
+    # 校验分页边界并读取指定字段。
     if offset < 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_NON_NEGATIVE, field="offset"))
     if limit is not None and limit <= 0:
@@ -226,10 +251,12 @@ async def async_get_collection_items(
     limit: int | None = None,
     include: list[str] | None = None,
 ):
+    # 在线程分页读取条目。
     return await _to_thread_and_wait(_get_collection_items_page_sync, collection_name, offset, limit, include)
 
 
 def _get_collection_items_by_ids_sync(collection_name: str, ids: Sequence[str], include: list[str] | None):
+    # 按标识读取条目和附加字段。
     collection = get_collection(collection_name)
     return collection.get(ids=list(ids), include=include or ["documents", "metadatas"])
 
@@ -239,6 +266,7 @@ async def async_get_collection_items_by_ids(
     ids: Sequence[str],
     include: list[str] | None = None,
 ):
+    # 在线程按标识读取，空标识列表返回空结果。
     if not ids:
         return {"ids": []}
     return await _to_thread_and_wait(_get_collection_items_by_ids_sync, collection_name, ids, include)
@@ -250,6 +278,7 @@ def _query_collection_sync(
     n_results: int,
     include: list[str] | None,
 ):
+    # 校验结果数并执行向量近邻查询。
     if n_results <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="n_results"))
     collection = get_collection(collection_name)
@@ -266,6 +295,7 @@ async def async_query_collection(
     n_results: int = 1,
     include: list[str] | None = None,
 ):
+    # 在线程执行近邻查询。
     return await _to_thread_and_wait(
         _query_collection_sync,
         collection_name,
@@ -276,6 +306,7 @@ async def async_query_collection(
 
 
 async def async_delete_collection_items(collection_name: str, ids: Sequence[str], batch_size: int = 100) -> int:
+    # 校验批量参数并在线程分批删除指定条目，返回数量。
     if batch_size <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="batch_size"))
     item_ids = list(ids)
@@ -283,6 +314,7 @@ async def async_delete_collection_items(collection_name: str, ids: Sequence[str]
         return 0
 
     def delete_items() -> int:
+        # 按待删除的标识列表分批删除条目，并返回数量。
         collection = get_collection(collection_name)
         for start in range(0, len(item_ids), batch_size):
             collection.delete(ids=item_ids[start : start + batch_size])
@@ -298,6 +330,7 @@ def _validate_collection_sync(
     expected_dimension: int | None,
     sample_size: int,
 ) -> CollectionValidationResult:
+    # 检查集合存在性、条目数和元数据，并抽样检查向量维度，汇总校验结果。
     if sample_size <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="sample_size"))
     try:
@@ -358,6 +391,7 @@ async def async_validate_collection(
     expected_dimension: int | None = None,
     sample_size: int = 1,
 ) -> CollectionValidationResult:
+    # 在线程执行集合校验。
     return await _to_thread_and_wait(
         _validate_collection_sync,
         collection_name,
@@ -369,6 +403,7 @@ async def async_validate_collection(
 
 
 def _delete_orphan_items_sync(collection_name: str, valid_item_ids: set[str], batch_size: int) -> int:
+    # 分页找出不在有效标识集合中的条目并分批删除，返回数量。
     if batch_size <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="batch_size"))
     collection = get_collection(collection_name)
@@ -384,6 +419,7 @@ def _delete_orphan_items_sync(collection_name: str, valid_item_ids: set[str], ba
 
 
 async def async_delete_orphan_items(collection_name: str, valid_item_ids: set[str], batch_size: int = 100) -> int:
+    # 复制调用方有效标识集合，并在线程清理孤立向量。
     return await _to_thread_and_wait(_delete_orphan_items_sync, collection_name, set(valid_item_ids), batch_size)
 
 

@@ -1,3 +1,8 @@
+"""
+定义微信适配器内部使用的入站消息与直接回复结果结构。
+承载用户会话、协议上下文、附件及原始消息，供消息解析和对话分发共享。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

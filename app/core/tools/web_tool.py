@@ -1,3 +1,7 @@
+"""
+定义网页搜索与抓取工具协议，校验对应操作参数，并将请求交给配置选定的网页服务。
+"""
+
 import json
 from typing import Literal
 
@@ -28,6 +32,7 @@ class _WebScrapeArguments(BaseModel):
 
 
 def _argument_error(operation: str, detail: str) -> str:
+    """将操作参数校验提示组装为工具结果。"""
     error = t(ERR_TOOL_ARGUMENT_SCHEMA_INVALID, tool_name=WEB_TOOL_NAME, detail=detail)
     return json.dumps({"status": "failed", "operation": operation, "error": error}, ensure_ascii=False, default=str)
 
@@ -36,6 +41,7 @@ class WebToolExecutor(BaseExecutor):
     requires_audit = False
 
     async def execute(self, operation: str, **arguments) -> str:
+        """校验搜索或抓取参数，调用网页服务并返回结构化响应。"""
         argument_model = {
             "search": _WebSearchArguments,
             "scrape": _WebScrapeArguments,

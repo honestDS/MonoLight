@@ -1,3 +1,7 @@
+"""
+负责托管知识参数规范化、主记录创建更新与软删除、版本历史及迁移增量登记，向作业层返回变更状态。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -48,6 +52,7 @@ _UID_MAX_CHARS = 50
 
 
 def _normalize_uid(value: Any) -> str:
+    """校验知识操作用户标识及长度。"""
     if not isinstance(value, str):
         raise ManagedKnowledgeValidationError(ERR_MANAGED_KNOWLEDGE_FIELD_TYPE_INVALID, field="uid")
     if not value.strip():
@@ -58,12 +63,14 @@ def _normalize_uid(value: Any) -> str:
 
 
 def _positive_integer(value: Any, *, field: str) -> int:
+    """校验业务编号或版本为正整数。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ManagedKnowledgeValidationError(ERR_MANAGED_KNOWLEDGE_FIELD_TYPE_INVALID, field=field)
     return value
 
 
 def normalize_managed_knowledge_key(value: Any) -> str:
+    """统一知识键字符和空白并校验长度。"""
     if not isinstance(value, str):
         raise ManagedKnowledgeValidationError(ERR_MANAGED_KNOWLEDGE_FIELD_TYPE_INVALID, field="knowledge_key")
     normalized = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).strip())
@@ -75,6 +82,7 @@ def normalize_managed_knowledge_key(value: Any) -> str:
 
 
 def _normalize_content(value: Any) -> tuple[str, int, str]:
+    """校验正文容量并返回原文、Token 数与内容校验值。"""
     if not isinstance(value, str):
         raise ManagedKnowledgeValidationError(ERR_MANAGED_KNOWLEDGE_FIELD_TYPE_INVALID, field="content")
     validate_knowledge_content(value)
@@ -87,6 +95,7 @@ def _normalize_content(value: Any) -> tuple[str, int, str]:
 
 
 def _normalize_enum(value: Any, enum_type: type[StrEnum], *, field: str) -> StrEnum:
+    """将字段值转为指定业务枚举。"""
     try:
         return enum_type(value)
     except (TypeError, ValueError) as exc:
@@ -94,6 +103,7 @@ def _normalize_enum(value: Any, enum_type: type[StrEnum], *, field: str) -> StrE
 
 
 def _normalize_source_reference(value: Any) -> dict[str, Any] | None:
+    """校验来源引用并复制为 JSON 数据。"""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -106,24 +116,29 @@ def _normalize_source_reference(value: Any) -> dict[str, Any] | None:
 
 
 def _normalize_optional_job_id(value: Any) -> int | None:
+    """按传入值规范化可选来源作业编号。"""
     return None if value is None else _positive_integer(value, field="source_job_id")
 
 
 def _normalize_bool(value: Any, *, field: str) -> bool:
+    """校验业务开关字段。"""
     if not isinstance(value, bool):
         raise ManagedKnowledgeValidationError(ERR_MANAGED_KNOWLEDGE_FIELD_TYPE_INVALID, field=field)
     return value
 
 
 def _enum_value(value: Any) -> Any:
+    """提取业务枚举的存储值。"""
     return value.value if isinstance(value, StrEnum) else value
 
 
 def _time_value(value: datetime | None) -> str | None:
+    """将可选时间转为 ISO 文本。"""
     return value.isoformat() if value is not None else None
 
 
 def build_managed_knowledge_snapshot(item: ManagedKnowledgeItem) -> dict[str, Any]:
+    """汇集知识条目正文、版本、来源、索引和时间信息供修订保存。"""
     return {
         "knowledge_id": item.id,
         "knowledge_base_id": item.knowledge_base_id,
@@ -155,6 +170,7 @@ def _ensure_not_organization_locked(
     *,
     organization_lock_token: str | None = None,
 ) -> None:
+    """按整理持有令牌校验条目写入资格。"""
     if organization_lock_token is None:
         locked = item.organization_lock_token is not None
     else:
@@ -164,6 +180,7 @@ def _ensure_not_organization_locked(
 
 
 async def _finish(db: AsyncSession, *, commit: bool) -> None:
+    """按选项提交事务或暂存变更。"""
     if not isinstance(commit, bool):
         raise ManagedKnowledgeValidationError(ERR_MANAGED_KNOWLEDGE_FIELD_TYPE_INVALID, field="commit")
     if commit:
@@ -173,6 +190,7 @@ async def _finish(db: AsyncSession, *, commit: bool) -> None:
 
 
 async def _load_managed_container(db: AsyncSession, *, uid: str, knowledge_base_id: int) -> KnowledgeBase:
+    """校验用户归属并加载托管知识库。"""
     knowledge_base = await knowledge_base_crud.get(db, knowledge_base_id)
     if knowledge_base is None or knowledge_base.uid != uid:
         raise ManagedKnowledgeNotFoundError(ERR_MANAGED_KNOWLEDGE_BASE_NOT_FOUND)
@@ -182,6 +200,7 @@ async def _load_managed_container(db: AsyncSession, *, uid: str, knowledge_base_
 
 
 async def _lock_managed_container(db: AsyncSession, *, uid: str, knowledge_base_id: int) -> KnowledgeBase:
+    """按用户归属锁定托管知识库并复核类型。"""
     knowledge_base = await knowledge_base_crud.lock_owned_by_id(
         db,
         uid=uid,
@@ -204,6 +223,7 @@ async def _duplicate_result(
     exclude_id: int | None = None,
     current_read: bool = False,
 ) -> ManagedKnowledgeMutationResult | None:
+    """按知识键或内容校验值查找已有条目并返回对应变更结果。"""
     by_key = await managed_knowledge_item_crud.get_by_key(
         db,
         uid=uid,
@@ -241,6 +261,7 @@ class ManagedKnowledgeService:
         llm_maintainable: bool | None = None,
         commit: bool = True,
     ) -> ManagedKnowledgeMutationResult:
+        """校验并创建知识主记录、保存首版历史和迁移增量，复用已有知识键或正文的条目并按选项提交。"""
         try:
             normalized_uid = _normalize_uid(uid)
             normalized_kb_id = _positive_integer(knowledge_base_id, field="knowledge_base_id")
@@ -348,6 +369,7 @@ class ManagedKnowledgeService:
         commit: bool = True,
         organization_lock_token: str | None = None,
     ) -> ManagedKnowledgeMutationResult:
+        """复核版本、维护权限和整理持有关系后更新条目，保存修订历史和迁移增量并按选项提交。"""
         try:
             normalized_uid = _normalize_uid(uid)
             normalized_kb_id = _positive_integer(knowledge_base_id, field="knowledge_base_id")
@@ -483,6 +505,7 @@ class ManagedKnowledgeService:
         commit: bool = True,
         organization_lock_token: str | None = None,
     ) -> ManagedKnowledgeMutationResult:
+        """复核版本和维护权限后标记条目删除，保存修订历史和迁移增量并按选项提交。"""
         try:
             normalized_uid = _normalize_uid(uid)
             normalized_kb_id = _positive_integer(knowledge_base_id, field="knowledge_base_id")
@@ -570,6 +593,7 @@ class ManagedKnowledgeService:
             raise
 
     async def list_history(self, db: AsyncSession, *, uid: str, knowledge_base_id: int, knowledge_id: int, skip: int = 0, limit: int = 100):
+        """校验用户归属和分页参数，分页读取知识修订记录。"""
         normalized_uid = _normalize_uid(uid)
         normalized_kb_id = _positive_integer(knowledge_base_id, field="knowledge_base_id")
         normalized_id = _positive_integer(knowledge_id, field="knowledge_id")

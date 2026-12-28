@@ -77,6 +77,7 @@ def get_password_hash(password: str) -> str:
 
 
 def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
+    # 签发 JWT 访问令牌，并写入指定或系统配置的过期时间。
     to_encode = data.copy()
     if expires_delta:
         expire = datetime.now(UTC) + expires_delta
@@ -88,6 +89,7 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
 
 
 async def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
+    # 校验访问令牌并查询仍启用的用户，返回当前认证账号。
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail=ERR_UNAUTHORIZED,

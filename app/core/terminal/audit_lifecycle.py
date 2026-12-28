@@ -1,3 +1,7 @@
+"""
+协调终端结束后的审计记录、进程资源与观察任务清理，并支持按所属聊天会话批量收尾。
+"""
+
 import asyncio
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +39,8 @@ __all__ = [
 
 
 async def _update_terminal_confirmation_status(db: AsyncSession, *, audit_record_id: int) -> None:
+    """同步终端关联确认消息的展示状态。"""
+
     from app.core.confirmation import update_confirmation_message_status
 
     await update_confirmation_message_status(db, audit_record_id=audit_record_id)
@@ -47,6 +53,8 @@ async def _cleanup_terminal_session_process(
     uid: str,
     skip_unidentified_starting: bool = False,
 ) -> None:
+    """依据保存的进程身份清理终端相关进程。"""
+
     skip_process_cleanup = terminal_session.process_identity is None and (terminal_session.status in TERMINAL_SESSION_FINAL_STATUSES or (terminal_session.status is TerminalSessionStatus.STARTING and (skip_unidentified_starting or terminal_session.locked_by is None)))
     if skip_process_cleanup:
         return
@@ -91,6 +99,8 @@ async def finalize_terminal_session_audit(
     exit_code: int | None,
     failure_reason: str | None,
 ) -> int | None:
+    """依据终端结束结果更新匹配的审计执行与轮次，返回可同步确认状态的审计记录标识。"""
+
     audit_record_id = terminal_session.audit_record_id
     audit_execution_record_id = terminal_session.audit_execution_record_id
     if (audit_record_id is None) != (audit_execution_record_id is None):
@@ -219,6 +229,8 @@ async def cleanup_terminal_session(
     process_closed: bool = False,
     cancel_watch: bool = True,
 ) -> int | None:
+    """协调进程、观察任务和审计收尾，并在当前事务中删除终端记录。"""
+
     uid = terminal_session.uid
     session_id = terminal_session.session_id
     terminal_session_id = terminal_session.terminal_session_id
@@ -283,6 +295,8 @@ async def cleanup_terminal_sessions_by_chat_session(
     session_id: str,
     uid: str,
 ) -> int:
+    """清理指定用户在聊天会话内的全部终端，并返回处理数量。"""
+
     terminal_sessions = await terminal_session_crud.list_by_chat_session(
         db,
         session_id=session_id,
@@ -307,6 +321,8 @@ async def stop_terminal_sessions(
     terminal_sessions: list[TerminalSession],
     failure_reason: str,
 ) -> list[int]:
+    """核对归属后停止指定终端并清理关联数据，返回待同步的审计记录标识。"""
+
     if not terminal_sessions:
         return []
 

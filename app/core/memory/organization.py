@@ -1,3 +1,7 @@
+"""
+统一导出记忆整理的配置、快照、模型调用、执行恢复、固定策略和计划校验能力及共享数据结构，供领域服务和作业组件使用。
+"""
+
 from app.core.memory.organization_types import MemoryOrganizationConflict as MemoryOrganizationConflict
 from app.core.memory.organization_types import MemoryOrganizationKeep as MemoryOrganizationKeep
 from app.core.memory.organization_types import MemoryOrganizationMerge as MemoryOrganizationMerge

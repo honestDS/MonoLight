@@ -1,3 +1,7 @@
+"""
+负责按用户配置复用或创建托管知识库，复制长期记忆当前生效嵌入配置并维护配置绑定。
+"""
+
 from __future__ import annotations
 
 import uuid
@@ -43,6 +47,7 @@ class _MemoryEmbeddingSnapshot:
 
 
 def _is_managed_profile_unique_error(exc: IntegrityError) -> bool:
+    """识别配置对应托管知识库的唯一约束校验结果。"""
     return is_unique_constraint_violation(
         exc,
         constraint_names=(_MANAGED_PROFILE_CONSTRAINT,),
@@ -51,6 +56,7 @@ def _is_managed_profile_unique_error(exc: IntegrityError) -> bool:
 
 
 def _is_profile_binding_unique_error(exc: IntegrityError) -> bool:
+    """识别知识库与配置绑定的唯一约束校验结果。"""
     return is_unique_constraint_violation(
         exc,
         constraint_names=(_PROFILE_BINDING_CONSTRAINT,),
@@ -64,6 +70,7 @@ def _is_profile_binding_unique_error(exc: IntegrityError) -> bool:
 
 
 def _memory_embedding_snapshot(store: LongTermMemoryStore | None) -> _MemoryEmbeddingSnapshot:
+    """校验并提取长期记忆当前生效嵌入快照。"""
     if store is None:
         raise ManagedKnowledgeRuntimeUnavailableError()
     channel_id = store.active_embedding_channel_id
@@ -105,6 +112,7 @@ async def _lock_memory_embedding_channel(
     *,
     uid: str,
 ) -> tuple[_MemoryEmbeddingSnapshot, int | None]:
+    """加锁加载记忆嵌入模型配置，返回初始快照与声明维度。"""
     initial = _memory_embedding_snapshot(await memory_store_crud.get_snapshot_by_uid(db, uid=uid))
     try:
         runtime_config = await load_embedding_runtime_config(
@@ -125,6 +133,7 @@ async def _lock_current_memory_embedding(
     expected: _MemoryEmbeddingSnapshot,
     declared_dimensions: int | None,
 ) -> _MemoryEmbeddingSnapshot:
+    """锁定记忆仓库并复核快照与维度一致性。"""
     current = _memory_embedding_snapshot(await memory_store_crud.lock_for_mutation(db, uid=uid, commit=False))
     if current != expected:
         raise ManagedKnowledgeContainerConflictError()
@@ -134,10 +143,12 @@ async def _lock_current_memory_embedding(
 
 
 def _managed_collection_name() -> str:
+    """生成托管知识库独立向量集合名称。"""
     return f"managed_kb_{uuid.uuid4().hex}"
 
 
 def _managed_display_name(profile_name: str) -> str:
+    """按配置名称生成本地化知识库展示名称。"""
     return t(MSG_MANAGED_KNOWLEDGE_BASE_DEFAULT_NAME, profile_name=profile_name)[:100]
 
 
@@ -148,6 +159,7 @@ async def _ensure_profile_binding(
     knowledge_base_id: int,
     profile_id: int,
 ) -> None:
+    """补齐知识库与配置绑定并复核并发创建结果。"""
     if await knowledge_base_profile_binding_crud.get(
         db,
         uid=uid,
@@ -184,6 +196,7 @@ async def get_or_create_managed_knowledge_base(
     uid: str,
     profile_id: int,
 ) -> ManagedKnowledgeContainerResult:
+    """复用或按当前记忆嵌入配置创建托管知识库、维护绑定，返回知识库和创建标志，最终事务提交由调用方负责。"""
     profile_snapshot = await profile_crud.get_snapshot(db, profile_id)
     if profile_snapshot is None or profile_snapshot.uid != uid or profile_snapshot.id is None:
         raise ResourceNotFoundException(ERR_PROFILE_NOT_FOUND)

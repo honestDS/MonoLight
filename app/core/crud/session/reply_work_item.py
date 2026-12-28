@@ -1,3 +1,7 @@
+"""
+会话回复与独立工作的入队、领取、队列序号、并发筛选、租约、检查点及恢复/历史清理数据访问；执行与交付由上层承接。
+"""
+
 import asyncio
 import time
 from copy import deepcopy
@@ -54,6 +58,7 @@ _TERMINAL_STATUS_VALUES = [status.value for status in SESSION_REPLY_TERMINAL_STA
 
 
 def _sqlite_background_task_cte() -> Any:
+    # 构造 SQLite 外部任务关联数据集，供历史清理保留条件读取任务范围、状态与交付信息。
     background_task = BackgroundTask.__table__
     return (
         select(
@@ -77,6 +82,7 @@ def _sqlite_background_task_cte() -> Any:
 
 
 def _sqlite_protected_work_ids() -> Any:
+    # 表达 SQLite 外部任务待交付与可恢复关联的工作保留条件。
     work = SessionReplyWorkItem.__table__
     task = _sqlite_background_task_cte()
     task_scope = and_(
@@ -90,6 +96,7 @@ def _sqlite_protected_work_ids() -> Any:
     )
 
     def _waiting_slot_contains_task_id(field: str) -> Any:
+        # 检查指定等待槽中的任务标识，形成外部任务关联条件。
         path = f"$.{field}"
         slot = func.json_each(work.c.execution_state, literal(path)).table_valued("value").alias()
         return exists(select(1).select_from(slot).where(func.json_extract(slot.c.value, literal("$.task_id")) == task.c.task_id).correlate(work, task))
@@ -165,6 +172,7 @@ def _sqlite_protected_work_ids() -> Any:
 
 
 def _mysql_external_task_protection(work: Any) -> Any:
+    # 表达 MySQL 外部任务待交付与可恢复关联的工作保留条件。
     terminal_delivery_ledger = BackgroundTask.extra["terminal_watch_deliveries"]
     terminal_delivery_path = literal('$.terminal_watch_deliveries."') + cast(work.id, String) + literal('"')
     terminal_delivery = type_coerce(
@@ -194,6 +202,7 @@ def _mysql_external_task_protection(work: Any) -> Any:
     )
 
     def _waiting_slot_contains_task_id(field: str) -> Any:
+        # 检查指定等待槽中的任务标识，形成外部任务关联条件。
         path = f"$.{field}"
         return func.json_contains(work.execution_state, func.json_object("task_id", BackgroundTask.id), literal(path)) == 1
 
@@ -244,6 +253,7 @@ def _mysql_external_task_protection(work: Any) -> Any:
 
 
 def _external_task_protection(work: Any, *, dialect_name: str) -> Any:
+    # 按数据库方言选择外部任务关联的工作保留条件。
     if dialect_name == "sqlite":
         return and_(
             work.status.in_([SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.MERGED]),
@@ -253,6 +263,7 @@ def _external_task_protection(work: Any, *, dialect_name: str) -> Any:
 
 
 def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
+    # 汇总工作状态与占用、审计与确认执行、子代理、终端及外部任务依赖的保留条件。
     audit_record = (
         select(1)
         .select_from(AuditRecord)
@@ -358,6 +369,7 @@ def reply_work_is_protected(work: Any, *, dialect_name: str) -> Any:
 
 
 def _terminal_non_subagent_conditions() -> list[Any]:
+    # 组合已结束普通工作的基础筛选条件。
     return [
         SessionReplyWorkItem.status.in_(_TERMINAL_STATUS_VALUES),
         SessionReplyWorkItem.subagent_id.is_(None),
@@ -365,6 +377,7 @@ def _terminal_non_subagent_conditions() -> list[Any]:
 
 
 def _completed_work_cleanup_conditions(*, dialect_name: str) -> list[Any]:
+    # 组合已结束普通工作且关联已释放的清理条件。
     target_work = SessionReplyWorkItem.__table__.alias("cleanup_target_work")
     merged_into_active = (
         select(1)
@@ -386,6 +399,7 @@ def _completed_work_cleanup_conditions(*, dialect_name: str) -> list[Any]:
 
 
 def _work_category_expression(table: Any) -> Any:
+    # 表达工作分类的数据库筛选条件。
     return case(
         (
             table.c.work_type == SessionReplyWorkType.AGENT_WORK,
@@ -409,6 +423,7 @@ def _dispatch_scope_conditions(
     session_ids: set[str] | None,
     profile_ids: set[int] | None,
 ) -> list[Any]:
+    # 表达指定调度范围的数据库筛选条件。
     if session_ids is None and profile_ids is None:
         return []
     conditions: list[Any] = []
@@ -422,10 +437,12 @@ def _dispatch_scope_conditions(
 
 
 def _is_subagent_board_review() -> Any:
+    # 读取子代理看板复核标记的数据库筛选条件。
     return SessionReplyWorkItem.execution_state["subagent_board_review_pending"].as_boolean().is_(True)
 
 
 async def _bump_subagent_board_revision_for_work(db: AsyncSession, work_id: int) -> None:
+    # 更新指定工作的子代理看板版本。
     result = await db.execute(
         select(SessionReplyWorkItem.session_id).where(
             SessionReplyWorkItem.id == work_id,
@@ -447,6 +464,7 @@ async def _notify_work_change(
     profile_id: int | None = None,
     event: str = "capacity",
 ) -> None:
+    # 登记工作变更通知，交由事务提交后发送。
     resource_type: str | None = None
     resource_id: int | None = None
     work_scope = None
@@ -481,19 +499,23 @@ class SessionReplyCleanupResult:
 
     @property
     def total(self) -> int:
+        # 汇总本次清理涉及的各类数据数量。
         return self.work_items + self.stream_events + self.private_messages + self.sequences + self.checkpoint_messages + self.checkpoints
 
 
 class CRUDSessionReplyWorkItem:
     async def get(self, db: AsyncSession, work_id: int) -> SessionReplyWorkItem | None:
+        # 按工作编号读取会话回复工作记录。
         result = await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id == work_id))
         return result.scalars().first()
 
     async def _get_checkpoint_payload(self, db: AsyncSession, work_id: int) -> dict[str, Any] | None:
+        # 按工作编号读取检查点存储正文与消息引用。
         result = await db.execute(select(SessionReplyWorkCheckpoint.checkpoint).where(SessionReplyWorkCheckpoint.work_id == work_id))
         return result.scalar_one_or_none()
 
     async def _save_checkpoint_payload(self, db: AsyncSession, work_id: int, checkpoint: dict[str, Any]) -> None:
+        # 按工作编号保存检查点正文与消息引用。
         existing_checkpoint = await self._get_checkpoint_payload(db, work_id)
         if existing_checkpoint is None:
             db.add(SessionReplyWorkCheckpoint(work_id=work_id, checkpoint=checkpoint))
@@ -504,6 +526,7 @@ class CRUDSessionReplyWorkItem:
         await db.execute(update(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id == work_id).values(checkpoint=checkpoint))
 
     async def get_checkpoint(self, db: AsyncSession, work_id: int) -> dict[str, Any] | None:
+        # 读取检查点并恢复其中的消息正文。
         checkpoint = await self._get_checkpoint_payload(db, work_id)
         if checkpoint is None:
             return None
@@ -529,6 +552,7 @@ class CRUDSessionReplyWorkItem:
         return restored_checkpoint
 
     async def get_checkpoint_metadata(self, db: AsyncSession, work_id: int) -> dict[str, Any] | None:
+        # 读取检查点状态元数据，消息正文由完整检查点读取接口承接。
         checkpoint = await self._get_checkpoint_payload(db, work_id)
         if checkpoint is None:
             return None
@@ -539,6 +563,7 @@ class CRUDSessionReplyWorkItem:
         return metadata
 
     async def save_checkpoint(self, db: AsyncSession, work_id: int, checkpoint: dict[str, Any]) -> None:
+        # 保存检查点正文，复用消息表存储其中的消息内容。
         # 调用方须在同一事务内先完成工作行条件写入或持有行锁，以串行化多执行者更新。
         lightweight_checkpoint: dict[str, Any] = {}
         message_keys: list[str] = []
@@ -563,6 +588,7 @@ class CRUDSessionReplyWorkItem:
         await self._save_checkpoint_payload(db, work_id, lightweight_checkpoint)
 
     async def save_checkpoint_metadata(self, db: AsyncSession, work_id: int, metadata: dict[str, Any]) -> None:
+        # 保存检查点元数据并保留既有正文引用。
         if "messages" in metadata or "turn_messages" in metadata:
             raise ValueError(t(ERR_SESSION_REPLY_CHECKPOINT_INVALID))
 
@@ -577,10 +603,12 @@ class CRUDSessionReplyWorkItem:
         await self._save_checkpoint_payload(db, work_id, lightweight_checkpoint)
 
     async def save_frozen_context(self, db: AsyncSession, work_id: int, messages: list[dict[str, Any]]) -> list[int]:
+        # 保存冻结上下文消息并返回消息编号。
         message_id_groups = await session_reply_checkpoint_message_crud.save_groups(db, work_id, "frozen", [messages])
         return message_id_groups[0]
 
     async def get_frozen_context(self, db: AsyncSession, work: SessionReplyWorkItem) -> list[dict[str, Any]] | None:
+        # 读取工作记录关联的冻结消息正文。
         execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
         if "frozen_context_message_ids" not in execution_state:
             return None
@@ -591,6 +619,7 @@ class CRUDSessionReplyWorkItem:
         )
 
     async def delete_checkpoint(self, db: AsyncSession, work_id: int) -> None:
+        # 删除工作检查点正文及消息引用。
         # 调用方须在同一事务内先完成工作行条件写入或持有行锁，以串行化多执行者更新。
         await db.execute(delete(SessionReplyWorkCheckpoint).where(SessionReplyWorkCheckpoint.work_id == work_id))
         await session_reply_checkpoint_message_crud.delete_references(db, work_id, "checkpoint")
@@ -604,6 +633,7 @@ class CRUDSessionReplyWorkItem:
         session_id: str,
         profile_id: int,
     ) -> SessionReplyWorkItem | None:
+        # 按审计记录、用户会话与配置范围读取来源工作。
         result = await db.execute(
             select(SessionReplyWorkItem)
             .join(AuditRecord, AuditRecord.source_work_id == SessionReplyWorkItem.id)
@@ -619,6 +649,7 @@ class CRUDSessionReplyWorkItem:
         return result.scalars().first()
 
     async def get_message_work_id(self, db: AsyncSession, work: SessionReplyWorkItem) -> int | None:
+        # 返回本次工作存储消息的归属范围。
         if work.work_type == SessionReplyWorkType.AGENT_WORK:
             return work.id
         if work.work_type != SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION or work.source_type != SessionReplySourceType.AUDIT_RECORD:
@@ -646,10 +677,12 @@ class CRUDSessionReplyWorkItem:
         return work.id if result.scalar() is not None else None
 
     async def get_by_dedupe_key(self, db: AsyncSession, dedupe_key: str) -> SessionReplyWorkItem | None:
+        # 按去重键读取会话回复工作记录。
         result = await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.dedupe_key == dedupe_key))
         return result.scalars().first()
 
     async def get_by_ids(self, db: AsyncSession, work_ids: set[int]) -> list[SessionReplyWorkItem]:
+        # 按工作编号集合读取会话回复工作记录。
         if not work_ids:
             return []
         result = await db.execute(select(SessionReplyWorkItem).where(SessionReplyWorkItem.id.in_(work_ids)))
@@ -663,6 +696,7 @@ class CRUDSessionReplyWorkItem:
         session_id: str,
         message_id: int,
     ) -> SessionReplyWorkItem | None:
+        # 按用户会话与输入消息读取对应工作记录。
         result = await db.execute(
             select(SessionReplyWorkItem).where(
                 SessionReplyWorkItem.uid == uid,
@@ -689,6 +723,7 @@ class CRUDSessionReplyWorkItem:
         uid: str,
         session_id: str,
     ) -> bool:
+        # 查询用户会话中处于活动状态的前台回复与已确认工具工作。
         result = await db.execute(
             select(SessionReplyWorkItem.id)
             .where(
@@ -707,6 +742,7 @@ class CRUDSessionReplyWorkItem:
         return result.scalar() is not None
 
     async def list_active_interactive_scopes(self, db: AsyncSession) -> list[tuple[str, str]]:
+        # 按工作分类与运行状态读取活跃交互工作的用户会话范围。
         result = await db.execute(
             select(SessionReplyWorkItem.uid, SessionReplyWorkItem.session_id)
             .where(
@@ -733,6 +769,7 @@ class CRUDSessionReplyWorkItem:
         session_ids: list[str],
         limit_per_session: int = 30,
     ) -> list[SessionReplyWorkItem]:
+        # 按 HTTP 消息来源、用户会话、工作状态与队列序号读取近期交互工作。
         if not session_ids:
             return []
 
@@ -788,6 +825,7 @@ class CRUDSessionReplyWorkItem:
         after_sequence_no: int,
         interactive_only: bool = False,
     ) -> SessionReplyWorkItem | None:
+        # 按用户会话、历史消息、工作状态与队列序号读取可恢复工作。
         unseen_turn = exists(
             select(SessionReplyStreamEvent.id).where(
                 SessionReplyStreamEvent.work_id == SessionReplyWorkItem.id,
@@ -825,6 +863,7 @@ class CRUDSessionReplyWorkItem:
         return result.scalars().first()
 
     async def allocate_sequence_no(self, db: AsyncSession, session_id: str) -> int:
+        # 原子分配会话队列序号。
         now = get_local_time()
         statement = (
             sqlite_insert(SessionReplySequence)
@@ -842,6 +881,7 @@ class CRUDSessionReplyWorkItem:
         return int(result.scalar_one()) - 1
 
     async def has_pending_user_input(self, db: AsyncSession, *, uid: str, session_id: str) -> bool:
+        # 按用户会话与前台分类读取待处理用户输入。
         result = await db.execute(
             select(SessionReplyWorkItem.id)
             .where(
@@ -858,6 +898,7 @@ class CRUDSessionReplyWorkItem:
         return result.scalar() is not None
 
     async def defer_ready_board_reviews(self, db: AsyncSession, *, uid: str, session_id: str) -> None:
+        # 将复核工作排到用户输入之后，更新其队列序号。
         pending_user_input = SessionReplyWorkItem.__table__.alias("pending_user_input")
         pending_user_input_category = _work_category_expression(pending_user_input)
         max_pending_user_input_sequence = (
@@ -905,6 +946,7 @@ class CRUDSessionReplyWorkItem:
         expired_at: int | None = None,
         commit: bool = True,
     ) -> bool:
+        # 在当前租约占用下让出复核工作队列，恢复就绪并重新分配序号。
         conditions = [
             SessionReplyWorkItem.id == work_id,
             SessionReplyWorkItem.status == SessionReplyWorkStatus.RUNNING,
@@ -955,6 +997,7 @@ class CRUDSessionReplyWorkItem:
         work_category: SessionReplyWorkCategory | None = None,
         commit: bool = True,
     ) -> tuple[SessionReplyWorkItem, bool]:
+        # 按去重键保存工作分类与队列序号，返回工作及新增标记，登记就绪通知并按参数提交。
         resolved_work_category = work_category
         if resolved_work_category is None:
             if work_type == SessionReplyWorkType.AGENT_WORK:
@@ -1021,6 +1064,7 @@ class CRUDSessionReplyWorkItem:
         db: AsyncSession,
         work: SessionReplyWorkItem,
     ) -> bool:
+        # 查询当前工作之前仍需先执行的前台工作。
         if work.id is None or work.sequence_no is None or work.work_category != SessionReplyWorkCategory.FOREGROUND:
             return False
         work_category = _work_category_expression(SessionReplyWorkItem.__table__)
@@ -1052,6 +1096,7 @@ class CRUDSessionReplyWorkItem:
         session_ids: set[str] | None = None,
         profile_ids: set[int] | None = None,
     ) -> SessionReplyWorkItem | None:
+        # 按前台顺序、独立任务总并发、配置内定时与子代理并发及指定调度范围领取工作并提交租约。
         now = int(time.time())
         earlier_work = SessionReplyWorkItem.__table__.alias("earlier_session_reply_work")
         active_running = SessionReplyWorkItem.__table__.alias("active_running_session_reply_work")
@@ -1188,6 +1233,7 @@ class CRUDSessionReplyWorkItem:
         db: AsyncSession,
         claims: dict[int, str],
     ) -> set[tuple[int, str]]:
+        # 按运行状态与执行者匹配读取有效工作占用。
         if not claims:
             return set()
         claim_conditions = [
@@ -1212,6 +1258,7 @@ class CRUDSessionReplyWorkItem:
         claims: dict[int, str],
         lease_seconds: int,
     ) -> set[tuple[int, str]]:
+        # 续期匹配工作租约，提交更新并刷新相关看板。
         active_claims = await self.get_active_claims(db, claims)
         if not active_claims:
             return active_claims
@@ -1258,6 +1305,7 @@ class CRUDSessionReplyWorkItem:
         session_ids: set[str] | None = None,
         profile_ids: set[int] | None = None,
     ) -> set[int]:
+        # 按工作分类与指定调度范围读取就绪独立工作的配置编号。
         result = await db.execute(
             select(SessionReplyWorkItem.profile_id)
             .where(
@@ -1276,6 +1324,7 @@ class CRUDSessionReplyWorkItem:
         session_ids: set[str] | None = None,
         profile_ids: set[int] | None = None,
     ) -> int | None:
+        # 按指定调度范围读取就绪工作的下一可用时间。
         result = await db.execute(
             select(func.min(SessionReplyWorkItem.available_at)).where(
                 SessionReplyWorkItem.status == SessionReplyWorkStatus.READY_FOR_LLM,
@@ -1293,6 +1342,7 @@ class CRUDSessionReplyWorkItem:
         worker_id: str,
         lease_seconds: int,
     ) -> bool:
+        # 按工作与执行者匹配条件续期租约并提交更新。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -1314,6 +1364,7 @@ class CRUDSessionReplyWorkItem:
         error: str,
         delay_seconds: int,
     ) -> bool:
+        # 恢复工作就绪状态，安排再次执行，登记容量通知并提交。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -1346,6 +1397,7 @@ class CRUDSessionReplyWorkItem:
         is_admin: bool = False,
         commit: bool = True,
     ) -> int:
+        # 清理指定会话范围的工作、事件与会话序号，按参数提交并登记容量通知。
         work_conditions = [SessionReplyWorkItem.session_id == session_id]
         if not is_admin:
             work_conditions.append(SessionReplyWorkItem.uid == uid)
@@ -1371,6 +1423,7 @@ class CRUDSessionReplyWorkItem:
         work_ids: list[int] | None = None,
         batch_size: int = SESSION_REPLY_CLEANUP_BATCH_SIZE,
     ) -> int:
+        # 批量释放符合保留条件的已结束普通工作检查点、正文引用与冻结消息编号，由调用方提交。
         if batch_size <= 0 or work_ids == []:
             return 0
 
@@ -1420,6 +1473,7 @@ class CRUDSessionReplyWorkItem:
         retention_limit: int,
         batch_size: int,
     ) -> tuple[int, int, int]:
+        # 按每用户保留数与批量预算依次清理事件、工作专属消息与工作，返回三个数量。
         if batch_size <= 0:
             return 0, 0, 0
 
@@ -1576,6 +1630,7 @@ class CRUDSessionReplyWorkItem:
         conditions: list[Any],
         limit: int,
     ) -> int:
+        # 按条件限量删除关联已释放的数据行。
         orphan_result = await db.execute(select(primary_key).where(*conditions).order_by(primary_key).limit(limit).with_for_update())
         orphan_ids = [value for value in orphan_result.scalars().all() if value is not None]
         if not orphan_ids:
@@ -1591,6 +1646,7 @@ class CRUDSessionReplyWorkItem:
         retention_limit: int = SESSION_REPLY_WORK_RETENTION_LIMIT,
         batch_size: int = SESSION_REPLY_CLEANUP_BATCH_SIZE,
     ) -> SessionReplyCleanupResult:
+        # 按总批量预算清理已结束历史及关联已释放的数据，提交更新并返回各类数量。
         if batch_size <= 0:
             return SessionReplyCleanupResult()
 
@@ -1659,6 +1715,7 @@ class CRUDSessionReplyWorkItem:
         uid: str,
         session_id: str,
     ) -> list[SessionReplyWorkItem]:
+        # 按用户会话与已结束状态读取带工具调用的工作。
         result = await db.execute(
             select(SessionReplyWorkItem)
             .where(
@@ -1689,6 +1746,7 @@ class CRUDSessionReplyWorkItem:
         commit: bool = True,
         interactive_only: bool = False,
     ) -> int:
+        # 结束指定会话范围工作并释放占用，登记容量通知并按参数提交。
         scope_conditions = [SessionReplyWorkItem.session_id == session_id]
         if not is_admin:
             scope_conditions.append(SessionReplyWorkItem.uid == uid)
@@ -1737,6 +1795,7 @@ class CRUDSessionReplyWorkItem:
         profile_id: int,
         commit: bool = False,
     ) -> int:
+        # 结束指定配置范围工作并释放占用，登记容量通知并按参数提交。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -1769,6 +1828,7 @@ class CRUDSessionReplyWorkItem:
         before: datetime | None = None,
         commit: bool = True,
     ) -> int:
+        # 结束后台摘要与恢复工作并释放占用，保存处理说明、登记容量通知并按参数提交。
         snapshot_conditions = [
             SessionReplyWorkItem.work_type.in_([SessionReplyWorkType.BACKGROUND_TOOL_SUMMARY, SessionReplyWorkType.BACKGROUND_TASK_RESUME]),
             SessionReplyWorkItem.status.not_in(_TERMINAL_STATUS_VALUES),
@@ -1807,6 +1867,7 @@ class CRUDSessionReplyWorkItem:
         *,
         before: datetime | None = None,
     ) -> list[SessionReplyWorkItem]:
+        # 按创建时间范围读取启动清理涉及的后台摘要、恢复及外部等待工作。
         snapshot_conditions = [
             or_(
                 and_(
@@ -1822,6 +1883,7 @@ class CRUDSessionReplyWorkItem:
         return list(result.scalars().all())
 
     async def recover_expired(self, db: AsyncSession) -> tuple[int, list[tuple[int, str, str]]]:
+        # 按租约到期工作及输出、审计、确认与尝试次数判断恢复就绪或交上层结束，返回处理数量与待结束占用列表。
         now = int(time.time())
         expired_conditions = [
             SessionReplyWorkItem.status == SessionReplyWorkStatus.RUNNING,
@@ -1908,6 +1970,7 @@ class CRUDSessionReplyWorkItem:
         return recovered_count + len(terminal_claims), terminal_claims
 
     async def _notify_claimed_status_change(self, db: AsyncSession, *, work_id: int, status: SessionReplyWorkStatus) -> None:
+        # 按工作状态登记容量或空闲通知，交由事务提交后发送。
         scope_result = await db.execute(select(SessionReplyWorkItem.uid, SessionReplyWorkItem.session_id).where(SessionReplyWorkItem.id == work_id))
         uid, session_id = scope_result.one()
         event = "capacity"
@@ -1925,6 +1988,7 @@ class CRUDSessionReplyWorkItem:
         checkpoint: dict[str, Any] | None = None,
         commit: bool = True,
     ) -> bool:
+        # 以当前执行者条件保存工作与检查点，更新看板和通知，已结束时释放可释放检查点。
         result = await db.execute(
             update(SessionReplyWorkItem)
             .where(
@@ -1955,6 +2019,7 @@ class CRUDSessionReplyWorkItem:
         work_ids: list[int],
         merged_into_id: int,
     ) -> list[int]:
+        # 合并就绪前台工作并登记容量通知。
         if not work_ids:
             return []
         result = await db.execute(
@@ -1990,6 +2055,7 @@ class CRUDSessionReplyWorkItem:
         event_sent: bool | None = None,
         commit: bool = True,
     ) -> bool:
+        # 保存执行结束状态与结果并释放工作占用。
         values: dict[str, Any] = {
             "status": status,
             "result_message_id": result_message_id,
@@ -2008,6 +2074,7 @@ class CRUDSessionReplyWorkItem:
         )
 
     async def resolve_merged_target(self, db: AsyncSession, work_id: int) -> SessionReplyWorkItem | None:
+        # 沿合并链定位实际工作。
         current = await self.get(db, work_id)
         visited: set[int] = set()
         while current and current.status == SessionReplyWorkStatus.MERGED and current.merged_into_id:
@@ -2023,6 +2090,7 @@ class CRUDSessionReplyWorkItem:
         *,
         work: SessionReplyWorkItem,
     ) -> list[SessionReplyWorkItem]:
+        # 按同会话、配置与队列边界读取连续可合并前台工作。
         work_category = _work_category_expression(SessionReplyWorkItem.__table__)
         blocking_sequence_result = await db.execute(
             select(SessionReplyWorkItem.sequence_no)
@@ -2070,6 +2138,7 @@ session_reply_work_item_crud = CRUDSessionReplyWorkItem()
 
 # 校验队列回复事务仍持有工作项租约。
 async def ensure_session_reply_work_claim(db: AsyncSession, *, commit: bool = False) -> None:
+    # 按事务中的工作项租约校验并刷新占用，按参数提交事务。
     claim = getattr(db, "info", {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
     if not claim:
         return

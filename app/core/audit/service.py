@@ -1,3 +1,8 @@
+"""
+负责工具调用的模型风险评估、文件与命令取证及待确认事项摘要。
+汇总本地限制、模型结论和证据检查结果；审计记录保存与用户确认由其他模块负责。
+"""
+
 import asyncio
 import json
 import os
@@ -83,9 +88,11 @@ class AuditReadBudget:
 
     @property
     def remaining(self) -> int:
+        # 返回当前共享取证额度的剩余次数。
         return max(0, self.limit - self.calls)
 
     def consume(self, *, shell: bool = False) -> bool:
+        # 消耗共享取证额度并登记命令取证次数，额度用尽时返回失败。
         if self.remaining <= 0:
             return False
         self.calls += 1
@@ -106,12 +113,14 @@ class AuditEvaluation:
 
 
 def is_audit_configured(cfg: ProfileConfig) -> bool:
+    # 检查审计渠道编号和模型名称配置是否齐备。
     channel_id = cfg.security.audit_channel_id
     model_id = cfg.security.audit_model_id
     return isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0 and isinstance(model_id, str) and bool(model_id.strip())
 
 
 def _tool_payload(tool_calls: list[InternalToolCall]) -> list[dict[str, Any]]:
+    # 将内部工具调用整理为审计请求结构。
     payload: list[dict[str, Any]] = []
     for item in tool_calls:
         payload.append({"id": item.id, "name": item.name, "arguments": dict(item.arguments or {})})
@@ -119,6 +128,7 @@ def _tool_payload(tool_calls: list[InternalToolCall]) -> list[dict[str, Any]]:
 
 
 def _set_terminal_write_audit_arguments(tool_call_payload: dict[str, Any], arguments: dict[str, Any]) -> None:
+    # 将终端写入参数转换为审计使用的实际输入文本。
     audit_arguments = arguments.copy()
     audit_arguments.pop("lines", None)
     audit_arguments.pop("data", None)
@@ -131,6 +141,7 @@ def _round_conflict_ids(
     working_directory: Path,
     allowed_operation_dirs: list[str],
 ) -> set[str]:
+    # 找出本轮对同一文件多次写入的调用编号。
     writers: dict[str, list[str]] = {}
     for tool_call in tool_calls:
         arguments = tool_call.arguments or {}
@@ -156,6 +167,7 @@ def _collect_local_block_reasons(
     *,
     protect_system_directories: bool = True,
 ) -> dict[str, str]:
+    # 检查文件写入冲突、命令黑名单和系统目录保护，返回本地拦截原因。
     conflict_ids = _round_conflict_ids(tool_calls, working_directory, allowed_operation_dirs)
     if conflict_ids:
         return {tool_call.id: t(ERR_AUDIT_ROUND_FILE_CONFLICT) for tool_call in tool_calls if tool_call.id in conflict_ids}
@@ -187,6 +199,7 @@ def _collect_file_mutation_snapshots(
     working_directory: Path,
     allowed_operation_dirs: list[str],
 ) -> dict[str, list[dict[str, Any]]]:
+    # 收集编辑和补丁目标的文件快照与读取状态。
     database_snapshots: dict[str, list[dict[str, Any]]] = {}
     for tool_call in tool_calls:
         arguments = tool_call.arguments or {}
@@ -238,6 +251,7 @@ def _read_for_audit_sync(
     working_directory: Path,
     max_tokens: int,
 ) -> dict[str, Any]:
+    # 校验取证所属工具调用并读取文件证据。
     if original_tool_call_id not in expected_tool_call_ids:
         return {"path": path, "tool_call_id": original_tool_call_id, "status": "invalid", "error": "tool_call_id does not belong to this audit round"}
     # 审计 LLM 必须拥有系统内最高且高于其他 LLM 的文件读取权限，否则可能因证据不可达而无法正常审计。
@@ -253,6 +267,7 @@ async def _execute_audit_read_tool_call(
     read_budget: AuditReadBudget,
     max_tokens: int,
 ) -> dict[str, Any]:
+    # 校验文件取证参数与额度，异步收集证据并附带剩余额度。
     arguments = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
     if not read_budget.consume():
         return {
@@ -291,6 +306,7 @@ async def _execute_audit_read_tool_call(
 
 
 def _remaining_evidence_call_fields(read_budget: AuditReadBudget) -> dict[str, int]:
+    # 组装文件和命令共享的剩余取证次数。
     remaining = read_budget.remaining
     return {
         "remaining_file_reads": remaining,
@@ -307,12 +323,14 @@ async def _execute_audit_shell_tool_call(
     read_budget: AuditReadBudget,
     cfg: ProfileConfig,
 ) -> dict[str, Any]:
+    # 校验命令取证参数与额度，执行命令并封装证据结果。
     consumed = read_budget.consume(shell=True)
     arguments = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
     command = arguments.get("command")
     original_tool_call_id = arguments.get("tool_call_id")
 
     def evidence_result(status: str, content: str) -> dict[str, Any]:
+        # 统一封装命令证据正文、大小、状态和剩余额度。
         content_size = len(content.encode("utf-8"))
         return {
             "tool_name": tool_call.name,
@@ -377,6 +395,7 @@ async def _execute_audit_shell_tool_call(
 
 
 def _file_snapshots_from_reads(file_reads: list[dict[str, Any]], expected_tool_call_ids: set[str]) -> dict[str, list[dict[str, Any]]]:
+    # 按原工具调用筛选并去重有效的文件证据快照。
     snapshots: dict[str, list[dict[str, Any]]] = {}
     seen: dict[str, set[tuple[Any, ...]]] = {}
     for file_read in file_reads:
@@ -406,6 +425,7 @@ def _file_snapshots_from_reads(file_reads: list[dict[str, Any]], expected_tool_c
 
 
 def _path_aliases(value: dict[str, Any]) -> set[str]:
+    # 收集同一文件证据的各类路径表示。
     return {str(value[key]) for key in ("path", "original_path", "absolute_path", "resolved_path") if value.get(key)}
 
 
@@ -414,6 +434,7 @@ def _file_checks_are_sufficient(
     file_reads: list[dict[str, Any]],
     model_file_checks: Any,
 ) -> bool:
+    # 核对模型逐文件检查与实际读取证据、快照是否逐一对应且一致。
     if not isinstance(model_file_checks, list) or len(model_file_checks) != len(snapshots) or any(not isinstance(item, dict) for item in model_file_checks):
         return False
     remaining_checks = list(model_file_checks)
@@ -440,6 +461,7 @@ def _file_checks_are_sufficient(
 
 
 def _extract_json_object(content: str | None) -> dict[str, Any]:
+    # 从模型正文提取并解析 JSON 对象。
     text = (content or "").strip()
     start = text.find("{")
     end = text.rfind("}")
@@ -455,6 +477,7 @@ def _parse_results(
     payload: dict[str, Any],
     expected_ids: list[str],
 ) -> list[dict[str, Any]]:
+    # 校验结果映射、分数、理由与证据字段，并按原调用顺序返回。
     raw_results = payload.get("results")
     if not isinstance(raw_results, list) or len(raw_results) != len(expected_ids):
         raise ValueError(t(ERR_AUDIT_RESULT_COUNT_MISMATCH))
@@ -495,6 +518,7 @@ def _requires_confirmation_from_evidence(
     file_reads: list[dict[str, Any]],
     model_file_checks: list[Any],
 ) -> bool:
+    # 判断文件证据是否不足以直接执行而需要用户确认。
     if not file_reads:
         return bool(snapshots) or bool(model_file_checks)
     if any(item.get("status") != "ok" or not isinstance(item.get("content"), str) for item in file_reads):
@@ -510,6 +534,7 @@ def _evidence_confirmation_reason(
     file_reads: list[dict[str, Any]],
     model_file_checks: Any,
 ) -> dict[str, Any] | None:
+    # 为证据不足生成结构化确认原因。
     if not _requires_confirmation_from_evidence(tool_call, snapshots, file_reads, model_file_checks):
         return None
     return {
@@ -524,6 +549,7 @@ def _evidence_confirmation_reason(
 
 
 def classify_audit_score(score: int, threshold: int) -> AuditToolConclusion:
+    # 根据高风险界限和配置阈值判断是否需要确认。
     if score >= AUDIT_HIGH_RISK_SCORE:
         return AuditToolConclusion.PENDING
     if threshold > 0 and score >= threshold:
@@ -542,6 +568,7 @@ async def _run_audit_model(
     *,
     result_ids: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    # 调用审计模型并协调取证、结果格式纠正和用量记录，返回请求与响应上下文。
     channel_id = cfg.security.audit_channel_id
     model_id = cfg.security.audit_model_id
     if not is_audit_configured(cfg):
@@ -708,6 +735,7 @@ async def _call_auditor(
     *,
     read_budget: AuditReadBudget | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    # 选择审计提示并调用模型，解析结构化评估结果。
     if read_budget is None:
         read_budget = AuditReadBudget(limit=cfg.security.audit_depth)
     expected_tool_call_ids = {item.get("tool_call_id") for item in request_payload.get("tool_calls", []) if isinstance(item, dict) and isinstance(item.get("tool_call_id"), str)}
@@ -742,6 +770,7 @@ async def _summarize_pending(
     shell_results: list[dict[str, Any]] | None = None,
     task_instruction: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
+    # 结合工具与证据生成确认摘要，失败时使用默认摘要。
     fallback_summary = t(MSG_AUDIT_CONFIRMATION_SUMMARY_FALLBACK, locale=cfg.security.audit_report_language)
     workdir = Path(working_directory or os.getcwd()).resolve(strict=False)
     summary_payload = {
@@ -794,6 +823,7 @@ async def evaluate_tool_calls(
     task_instruction: str | None = None,
     is_scheduled_task: bool = False,
 ) -> AuditEvaluation:
+    # 结合本地限制、模型结论和证据检查生成本轮评估，并收集文件与终端快照。
     if not tool_calls:
         return AuditEvaluation(
             results={},
@@ -985,6 +1015,7 @@ async def summarize_evaluation(
     read_budget: AuditReadBudget,
     task_instruction: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
+    # 根据评估结果、工具参数和取证上下文生成确认摘要。
     summary_tool_calls = _tool_payload(tool_calls)
     for tool_call_payload in summary_tool_calls:
         arguments = tool_call_payload.get("arguments") or {}

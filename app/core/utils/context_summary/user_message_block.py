@@ -18,6 +18,7 @@ class CoveredUserMessage:
 
 
 def split_covered_user_message(summary: str | None) -> tuple[str | None, CoveredUserMessage | None]:
+    """解析历史摘要末尾的用户原文包装，返回摘要正文与用户消息编号及原文。"""
     if not summary:
         return summary, None
     match = USER_MESSAGE_BLOCK_PATTERN.search(summary)

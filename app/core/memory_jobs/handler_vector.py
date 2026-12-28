@@ -1,3 +1,7 @@
+"""
+构建记忆集合与条目元数据，校验嵌入结果，并协调发布流程中的向量清理。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -34,6 +38,7 @@ __all__ = []
 def _collection_metadata(
     snapshot: _MemoryPublicationSnapshot | _MemoryReplacementSnapshot | _MemoryOrganizationMergeSnapshot,
 ) -> dict[str, Any]:
+    """生成用户摘要和生效嵌入修订关联的集合元数据。"""
     return {
         "memory_type": "long_term_memory",
         "uid_sha256": hashlib.sha256(snapshot.uid.encode("utf-8")).hexdigest(),
@@ -43,6 +48,7 @@ def _collection_metadata(
 
 
 def _validate_embedding_result(embeddings: Any, dimensions: int) -> list[float]:
+    """校验单条嵌入的数值与维度并返回浮点向量。"""
     if not isinstance(embeddings, list) or len(embeddings) != 1:
         raise _deterministic(ERR_MEMORY_EMBEDDING_VECTOR_INVALID)
     vector = embeddings[0]
@@ -56,6 +62,7 @@ def _validate_embedding_result(embeddings: Any, dimensions: int) -> list[float]:
 
 
 def _build_vector_metadata(snapshot: _MemoryPublicationSnapshot | _MemoryReplacementSnapshot, version: int) -> dict[str, Any]:
+    """生成记忆条目身份、来源、版本及嵌入修订元数据。"""
     payload = snapshot.payload if isinstance(snapshot, _MemoryPublicationSnapshot) else snapshot.publication
     metadata: dict[str, Any] = {
         "memory_id": snapshot.memory_id,
@@ -79,6 +86,7 @@ async def _best_effort_delete_item(
     *,
     context: MemoryJobExecutionContext | None = None,
 ) -> None:
+    """在可选领取校验后尝试清理集合条目并记录处理提示。"""
     try:
         if context is not None:
             async with context.session_factory() as db:
@@ -112,6 +120,7 @@ async def _shield_best_effort_delete_item(
     *,
     context: MemoryJobExecutionContext | None = None,
 ) -> None:
+    """在执行取消期间协调向量清理任务并等待资源收尾。"""
     cleanup_task = asyncio.create_task(
         _best_effort_delete_item(
             uid,

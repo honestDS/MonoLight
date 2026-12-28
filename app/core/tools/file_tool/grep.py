@@ -1,3 +1,7 @@
+"""
+将文件正则检索交给串行隔离的搜索子进程，控制结果大小，并在调用结束时回收进程与临时资源。
+"""
+
 import asyncio
 import hashlib
 import json
@@ -23,10 +27,12 @@ from app.core.i18n.context import get_current_locale
 
 
 def _failed_search(error: str) -> dict:
+    """将搜索过程的处理提示组装为工具结果。"""
     return {"status": "failed", "operation": "grep", "error": t(ERR_FILE_TOOL_SEARCH_FAILED, error=error)}
 
 
 async def _read_stdout(stdout: asyncio.StreamReader) -> bytes:
+    """分块收集搜索子进程响应并核验整体字节预算。"""
     output = bytearray()
     while True:
         read_size = min(FILE_TOOL_READ_CHUNK_BYTES, FILE_TOOL_GREP_MAX_OUTPUT_BYTES + 1 - len(output))
@@ -39,6 +45,7 @@ async def _read_stdout(stdout: asyncio.StreamReader) -> bytes:
 
 
 def _kill_windows_process_tree(pid: int) -> None:
+    """暂停 Windows 搜索进程后结束其后代与自身，并等待进程回收。"""
     try:
         worker = psutil.Process(pid)
         worker.suspend()
@@ -60,6 +67,7 @@ def _kill_windows_process_tree(pid: int) -> None:
 
 
 async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
+    """按平台结束搜索进程树并等待主进程回收。"""
     try:
         if os.name == "nt":
             await asyncio.to_thread(_kill_windows_process_tree, process.pid)
@@ -73,6 +81,7 @@ async def _terminate_process_tree(process: asyncio.subprocess.Process) -> None:
 
 
 async def _await_cleanup(awaitable) -> None:
+    """等待清理任务完成，并在清理后传递取消请求。"""
     cleanup_task = asyncio.ensure_future(awaitable)
     cancellation = None
     while not cleanup_task.done():
@@ -98,6 +107,7 @@ async def grep_files(
     before_chars: int | None = None,
     after_chars: int | None = None,
 ) -> dict:
+    """校验搜索参数，协调互斥子进程检索、结果接收及调用结束后的资源清理。"""
     if not isinstance(pattern, str) or not pattern:
         return {"status": "failed", "operation": "grep", "error": t(ERR_FILE_TOOL_PATTERN_REQUIRED)}
     if (

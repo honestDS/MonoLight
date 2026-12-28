@@ -23,10 +23,12 @@ class LongTermMemoryChannelModelReference:
 
 
 def _value(value: object) -> object:
+    """统一枚举值表示。"""
     return getattr(value, "value", value)
 
 
 def _as_channel_id(value: object) -> int | None:
+    """提取渠道整数标识。"""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -37,6 +39,7 @@ def _as_channel_id(value: object) -> int | None:
 
 
 def _as_model_id(value: object) -> str | None:
+    """整理模型标识文本。"""
     if not isinstance(value, str):
         return None
     model_id = value.strip()
@@ -44,6 +47,7 @@ def _as_model_id(value: object) -> str | None:
 
 
 def _payload_value(payload: dict[str, Any], keys: tuple[str, ...]) -> object:
+    """按字段优先顺序读取作业载荷值。"""
     for key in keys:
         if key in payload:
             return payload[key]
@@ -51,12 +55,14 @@ def _payload_value(payload: dict[str, Any], keys: tuple[str, ...]) -> object:
 
 
 def _payload_pairs(payload: object) -> list[tuple[int, str | None]]:
+    """汇总嵌入作业及嵌套快照的渠道模型组合。"""
     if not isinstance(payload, dict):
         return []
 
     pairs: set[tuple[int, str | None]] = set()
 
     def add_pair(data: object, channel_keys: tuple[str, ...], model_keys: tuple[str, ...]) -> None:
+        """提取指定字段并收集渠道模型组合。"""
         if not isinstance(data, dict):
             return
         channel_id = _as_channel_id(_payload_value(data, channel_keys))
@@ -116,6 +122,7 @@ def _payload_pairs(payload: object) -> list[tuple[int, str | None]]:
 
 
 def _organization_payload_pairs(payload: object) -> list[tuple[int, str | None]]:
+    """读取整理作业的聊天模型组合。"""
     if not isinstance(payload, dict):
         return []
 
@@ -140,6 +147,7 @@ def _add_reference(
     usage: str,
     is_adaptable: bool = False,
 ) -> None:
+    """按目标渠道筛选并汇总用户模型引用及可调整标记。"""
     current_channel_id = _as_channel_id(raw_channel_id)
     if current_channel_id is None or (channel_id is not None and current_channel_id != channel_id):
         return
@@ -147,6 +155,7 @@ def _add_reference(
 
 
 def _group_by_uid(items: list[Any]) -> dict[str, list[Any]]:
+    """按用户分组仓库相关记录。"""
     grouped: dict[str, list[Any]] = {}
     for item in items:
         grouped.setdefault(item.uid, []).append(item)
@@ -158,6 +167,7 @@ async def list_memory_channel_references(
     *,
     channel_id: int | None = None,
 ) -> list[LongTermMemoryChannelModelReference]:
+    """汇总仓库当前/目标嵌入、整理配置、活动作业及旧集合清理相关渠道模型引用，供管理员引用保护。"""
     stores = await memory_reference_crud.list_all_stores_for_admin(db)
     stores_by_uid = {store.uid: store for store in stores}
     revisions_by_uid = _group_by_uid(await memory_reference_crud.list_all_embedding_revisions_for_admin(db))

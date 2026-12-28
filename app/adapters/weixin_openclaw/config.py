@@ -1,3 +1,8 @@
+"""
+定义微信 OpenClaw 的默认配置、配置规范化和运行配置结构。
+将外部配置转换为协议调用所需的超时、轮询与媒体限制参数。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,6 +23,7 @@ from app.core.constants import DEFAULT_MESSAGE_PLATFORM_MERGE_WAIT_MS
 
 
 def default_weixin_openclaw_config() -> dict[str, Any]:
+    # 构建平台可持久化配置的默认字段集合
     return {
         "bot_type": DEFAULT_BOT_TYPE,
         "channel_version": DEFAULT_CHANNEL_VERSION,
@@ -32,6 +38,7 @@ def default_weixin_openclaw_config() -> dict[str, Any]:
 
 
 def normalize_bool(value: Any, default: bool = False) -> bool:
+    # 按平台配置接受的布尔表示转换输入，并为缺省值采用默认设置
     if isinstance(value, bool):
         return value
     if value is None or value == "":
@@ -42,6 +49,7 @@ def normalize_bool(value: Any, default: bool = False) -> bool:
 
 
 def normalize_weixin_openclaw_config(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    # 合并默认配置，固定协议标识并规范地址、超时、轮询与媒体大小限制
     normalized = {**default_weixin_openclaw_config(), **dict(config or {})}
     normalized["bot_type"] = DEFAULT_BOT_TYPE
     normalized["channel_version"] = DEFAULT_CHANNEL_VERSION

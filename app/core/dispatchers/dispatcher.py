@@ -1,3 +1,8 @@
+"""
+组合对话校验、完整响应、流式回复和后台分发能力，提供统一的 ChatDispatcher 入口；
+集中导出分发所用的渠道、工具、消息及上下文辅助能力，具体流程由对应组件承接。
+"""
+
 from app.core.channel.router import select_channel
 from app.core.context import ContextManager
 from app.core.dispatchers.background import BackgroundDispatcherMixin

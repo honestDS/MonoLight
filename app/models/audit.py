@@ -1,3 +1,8 @@
+"""
+定义模型审计、系统规则确认与工具执行记录的持久化结构。
+保存审计轮次、工具明细、确认归属、执行尝试和工具结果版本，并声明关联约束。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any

@@ -1,3 +1,7 @@
+"""
+提供会话归属与 Web 写入检查，并依据会话所选 Profile 的辅助渠道协调标题生成、用量记录和结果保存。
+"""
+
 from copy import deepcopy
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,6 +40,7 @@ async def get_session_for_user(
     is_admin: bool = False,
     require_exists: bool = True,
 ) -> ChatSession | None:
+    """读取会话并按用户或管理员身份核验访问范围。"""
     session = await session_crud.get_by_session_id(db, session_id)
     if session is None:
         if require_exists:
@@ -53,6 +58,7 @@ async def ensure_web_session_writable(
     uid: str,
     is_admin: bool = False,
 ) -> ChatSession | None:
+    """核验会话归属及 Web 来源，返回可写会话或待创建结果。"""
     session = await get_session_for_user(db, session_id=session_id, uid=uid, is_admin=is_admin, require_exists=False)
     if session is None:
         return None
@@ -146,6 +152,7 @@ async def generate_session_title_for_selected_profile(
     first_message: str,
     message_platform_id: int | None = None,
 ) -> str | None:
+    """复用已有标题，或按会话所选 Profile 的辅助渠道优先级生成并保存标题。"""
     first_message = first_message.strip()
     if not first_message:
         return None

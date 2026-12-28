@@ -1,3 +1,7 @@
+"""
+组织集合向量检索与关键词检索，协调分词缓存和候选融合，并提供知识库查询结果包装。
+"""
+
 import asyncio
 import time
 
@@ -22,6 +26,7 @@ logger = get_logger(__name__)
 
 
 def parse_chroma_query_result(result: dict) -> list[RetrievalHit]:
+    """将向量查询结果转换为携带距离和排名的检索候选。"""
     ids = result.get("ids", [[]])[0] if result.get("ids") else []
     documents = result.get("documents", [[]])[0] if result.get("documents") else []
     metadatas = result.get("metadatas", [[]])[0] if result.get("metadatas") else []
@@ -42,6 +47,7 @@ def parse_chroma_query_result(result: dict) -> list[RetrievalHit]:
 
 
 def parse_chroma_collection_items(result: dict) -> list[RetrievalChunk]:
+    """将集合正文与元数据转换为关键词检索片段。"""
     ids = result.get("ids") or []
     documents = result.get("documents") or []
     metadatas = result.get("metadatas") or []
@@ -62,6 +68,7 @@ def parse_chroma_collection_items(result: dict) -> list[RetrievalChunk]:
 
 
 def dense_search(collection_name: str, query_embedding: list[float], candidate_k: int) -> list[RetrievalHit]:
+    """查询指定向量集合并返回向量相似候选。"""
     collection = get_collection(collection_name)
     dense_raw = collection.query(
         query_embeddings=[query_embedding],
@@ -73,6 +80,7 @@ def dense_search(collection_name: str, query_embedding: list[float], candidate_k
 
 
 async def sparse_search(collection_name: str, query: str, candidate_k: int) -> list[RetrievalHit]:
+    """读取集合片段并复用分词缓存，返回关键词相关候选。"""
     try:
         generation = await collection_cache_generation(collection_name)
     except SQLAlchemyError as exc:

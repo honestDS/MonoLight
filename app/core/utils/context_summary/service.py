@@ -1,3 +1,7 @@
+"""
+协调会话上下文总结的触发、覆盖范围、生成精炼与版本校验保存，并发布生命周期事件及回收阶段记录。
+"""
+
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 
@@ -90,6 +94,7 @@ async def emit_context_summary_lifecycle_event(
     event_type: str,
     state: ContextSummaryState | None = None,
 ) -> bool:
+    """通过调用方回调发布总结开始或结束事件并反馈发送结果。"""
     if lifecycle.event_callback is None:
         return False
     try:
@@ -146,6 +151,7 @@ async def _load_covered_user_request(
     uid: str,
     message_id: int,
 ) -> InternalMessage | None:
+    """按用户和会话读取摘要所保留用户请求的环境与指导信息。"""
     page = await message_crud.get_history_forward_by_id(
         db,
         session_id=session_id,
@@ -172,6 +178,7 @@ def _find_live_covered_user_request(
     message_id: int,
     previous_request: InternalMessage | None,
 ) -> InternalMessage | None:
+    """从当前消息还原指定用户请求并继承其执行上下文。"""
     inherited_messages = [previous_request] if previous_request is not None else []
     for message in messages:
         if message.role != MessageRole.USER or message.type not in (MessageType.TEXT, None) or message.id is None:
@@ -193,6 +200,7 @@ async def get_context_summary_state(
     session_id: str,
     uid: str,
 ) -> ContextSummaryState:
+    """读取会话摘要、版本和已覆盖用户请求的上下文。"""
     session = await session_crud.get_by_session_id(db, session_id)
     if session is None or session.uid != uid:
         return ContextSummaryState(content=None, message_id=None)
@@ -228,6 +236,7 @@ async def generate_summary_text(
     session_id: str,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> str | None:
+    """按总结渠道优先级选择模型生成文本并处理渠道切换。"""
     excluded_priorities: set[int] = set()
     call_context = "context_summary"
     last_model_error: LLMRequestRejectedException | ContextSummaryOutputBudgetError | None = None
@@ -321,6 +330,7 @@ async def _ensure_context_summary(
     lifecycle: ContextSummaryLifecycle,
     force: bool = False,
 ) -> ContextSummaryState:
+    """按触发用量确定总结范围、生成并精炼摘要，再按版本条件保存。"""
     await ensure_context_summary_work_valid(work_validity_checker)
     state = await get_context_summary_state(db, session_id=session_id, uid=uid)
     summary_message = state.as_message()
@@ -342,6 +352,7 @@ async def _ensure_context_summary(
     can_refine_existing_summary = force and summary_message is not None and summary_message.conversation_summary is not None and bool(summary_message.conversation_summary.content)
 
     async def combined_work_validity_checker() -> bool:
+        """联合复核上层任务资格和当前会话内容、摘要版本。"""
         if work_validity_checker is not None and not await work_validity_checker():
             return False
         if not isinstance(db, AsyncSession):
@@ -641,6 +652,7 @@ async def _ensure_context_summary(
     recent_messages = list(snapshot.recent_messages)
 
     def build_summary_content(candidate: str) -> str:
+        """组装摘要、原始用户请求和当前任务快照的持久化内容。"""
         return StoredConversationSummary(
             conversation_summary=candidate,
             user_message=covered_user_message_content,
@@ -650,6 +662,7 @@ async def _ensure_context_summary(
         ).model_dump_json(exclude_none=True)
 
     def measure_final_request_tokens(candidate: str) -> int:
+        """估算候选摘要替换后完整模型请求的输入用量。"""
         summary_content = build_summary_content(candidate)
         if fixed_request_messages_for_budget is not None:
             candidate_message_id = snapshot.persistent_summary_target_id or state.message_id
@@ -688,6 +701,7 @@ async def _ensure_context_summary(
         )["required_tokens"]
 
     async def refine_candidate(candidate: str, refinement_index: int) -> str:
+        """通过已完成阶段或总结渠道再次压缩候选摘要。"""
         nonlocal completed_stage
         await ensure_context_summary_work_valid(combined_work_validity_checker)
         if completed_stage is not None:
@@ -854,6 +868,7 @@ async def ensure_context_summary(
     lifecycle_event_callback: ContextSummaryLifecycleCallback | None = None,
     force: bool = False,
 ) -> ContextSummaryState:
+    """对外协调总结执行、生命周期通知和任务阶段记录回收。"""
     lifecycle = ContextSummaryLifecycle(event_callback=lifecycle_event_callback)
     result_state: ContextSummaryState | None = None
     try:

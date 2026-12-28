@@ -1,3 +1,7 @@
+"""
+本维护作业通过批量嵌入生成向量，执行集合写入与核对，进行向量诊断，并验证样例召回结果。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -54,6 +58,7 @@ _VECTOR_COMPARISON_ABS_TOL = 1e-6
 
 
 def _vector_digest(vector: list[float]) -> str:
+    """为向量数值生成稳定的诊断摘要。"""
     hasher = hashlib.sha256()
     for value in vector:
         hasher.update(struct.pack("!d", value))
@@ -61,6 +66,7 @@ def _vector_digest(vector: list[float]) -> str:
 
 
 def _vector_norm(vector: list[float]) -> float:
+    """计算向量长度用于诊断。"""
     return math.hypot(*vector)
 
 
@@ -70,6 +76,7 @@ def _cosine_similarity(
     actual_norm: float,
     expected_norm: float,
 ) -> float | None:
+    """按向量长度计算余弦相似度。"""
     if actual_norm == 0.0 or expected_norm == 0.0:
         return None
     return math.fsum((actual_value / actual_norm) * (expected_value / expected_norm) for actual_value, expected_value in zip(actual_vector, expected_vector))
@@ -79,6 +86,7 @@ def _batch_vector_diagnostics(
     records: list[LongTermMemoryRecord],
     vectors: list[list[float]],
 ) -> list[dict[str, Any]]:
+    """汇总批次记忆与向量摘要、长度和维度。"""
     diagnostics: list[dict[str, Any]] = []
     for record, vector in zip(records, vectors):
         diagnostics.append(
@@ -102,6 +110,7 @@ def _raise_collection_validation_failure(
     difference_summary: str,
     cause: BaseException | None = None,
 ) -> NoReturn:
+    """记录集合校验阶段及差异摘要，并交回消费器安排重试。"""
     logger.bind(
         uid=context.job.uid,
         job_id=context.job.id,
@@ -121,6 +130,7 @@ async def embed_records(
     records: list[LongTermMemoryRecord],
     config: dict[str, Any],
 ) -> list[list[float]]:
+    """按目标嵌入配置批量生成并校验记忆向量。"""
     runtime = await load_runtime(context, config["channel_id"], config["model_id"])
     if runtime.channel_id != config["channel_id"] or runtime.model_id != config["model_id"]:
         raise retryable(ERR_MEMORY_JOB_ACTIVE_CONFIG_CHANGED)
@@ -162,6 +172,7 @@ async def upsert_records(
     records: list[LongTermMemoryRecord],
     config: dict[str, Any],
 ) -> None:
+    """写入记忆正文、向量及元数据，并记录批次诊断。"""
     if not records:
         return
     vectors = await embed_records(context, records, config)
@@ -203,6 +214,7 @@ async def ensure_collection(
     purpose: str,
     reset: bool,
 ) -> None:
+    """按目标配置创建或重置维护集合。"""
     collection_name = config["collection"]
     try:
         validation = await async_validate_collection(collection_name)
@@ -228,6 +240,7 @@ async def ensure_collection(
 async def collection_items(
     collection_name: str,
 ) -> dict[str, tuple[str, dict[str, Any], list[float]]]:
+    """读取并校验集合条目结构、唯一标识和向量，按标识返回条目。"""
     try:
         raw = await async_get_collection_items(
             collection_name,
@@ -286,6 +299,7 @@ async def reconcile_collection(
     config: dict[str, Any],
     purpose: str,
 ) -> ValidationSnapshot:
+    """对照当前记忆补齐集合内容、清理额外条目，复核元数据及重生成向量后返回验证快照。"""
     collection_name = config["collection"]
     expected_collection_metadata = collection_metadata(context.job.uid, config, purpose)
     try:
@@ -537,6 +551,7 @@ async def validate_sample_query(
     snapshot: ValidationSnapshot,
     config: dict[str, Any],
 ) -> None:
+    """以样例记忆执行混合检索，并核对返回来源与目标嵌入修订。"""
     if not records:
         return
     query_vectors = await embed_records(context, [records[0]], config)

@@ -1,3 +1,7 @@
+"""
+识别日志中的凭证及业务敏感字段，统一遮蔽 JSON、嵌入文本、认证信息和连接地址中的敏感内容。
+"""
+
 import json
 import re
 
@@ -53,6 +57,7 @@ _PEM_PRIVATE_KEY_RE = re.compile(
 
 
 def _redact_key_value_match(text: str, match: re.Match, decoder: json.JSONDecoder) -> tuple[str, int]:
+    """识别字段值的完整文本或 JSON 范围，生成遮蔽内容并返回处理终点。"""
     value = match.group("value") or ""
     if value == LOG_REDACTION_PLACEHOLDER:
         return match.group(0), match.end()
@@ -78,6 +83,7 @@ def _redact_key_value_match(text: str, match: re.Match, decoder: json.JSONDecode
 
 
 def _redact_embedded_json(text: str) -> str:
+    """分段解析日志中的嵌入 JSON 及键值文本并组合脱敏内容。"""
     text = _HEADER_RE.sub(lambda match: match.group("prefix") + LOG_REDACTION_PLACEHOLDER, text)
     parts: list[str] = []
     cursor = 0
@@ -121,6 +127,7 @@ def _redact_embedded_json(text: str) -> str:
 
 
 def _redact_plain_text(text: str) -> str:
+    """遮蔽文本中的私钥、认证凭证及地址密码。"""
     text = _PEM_PRIVATE_KEY_RE.sub(LOG_REDACTION_PLACEHOLDER, text)
     text = _AUTH_SCHEME_RE.sub(lambda match: f"{match.group(1)} {LOG_REDACTION_PLACEHOLDER}", text)
     text = _URL_PASSWORD_RE.sub(lambda match: f"{match.group(1)}{LOG_REDACTION_PLACEHOLDER}{match.group(3)}", text)
@@ -128,6 +135,7 @@ def _redact_plain_text(text: str) -> str:
 
 
 def _redact_json_value(value):
+    """递归处理字典、列表与文本中的敏感字段和嵌入内容。"""
     if isinstance(value, dict):
         return {key: LOG_REDACTION_PLACEHOLDER if isinstance(key, str) and _is_sensitive_key(key) else _redact_json_value(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -146,11 +154,13 @@ def _redact_json_value(value):
 
 
 def _is_sensitive_key(key: str) -> bool:
+    """统一键名格式并识别敏感字段或凭证后缀。"""
     normalized = re.sub(r"[^a-z0-9]", "", key.lower())
     return normalized in _SENSITIVE_KEYS or any(normalized.endswith(credential) for credential in _CREDENTIAL_KEYS)
 
 
 def redact_log_text(value: str) -> str:
+    """根据日志内容结构执行脱敏并尽量保留原文本表达。"""
     if not value:
         return value
 

@@ -1,3 +1,8 @@
+"""
+定义系统日志的持久化记录及创建、查询数据结构。
+保存日志级别、模块、账号和会话归属，并声明按创建时间与编号检索的索引。
+"""
+
 from datetime import datetime
 
 from sqlalchemy import Index

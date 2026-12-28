@@ -1,3 +1,7 @@
+"""
+分页读取已完成阶段的摘要片段，校验顺序与覆盖范围，并按下一轮模型预算拆分、分组合并输入。
+"""
+
 import json
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -38,6 +42,7 @@ def _format_completed_fragment(
     part_index: int | None = None,
     content: str | None = None,
 ) -> dict[str, object]:
+    """组装包含来源范围和分段编号的摘要片段。"""
     formatted_fragment: dict[str, object] = {
         "index": fragment.fragment_index,
         "from_message_id": fragment.message_start_id,
@@ -53,6 +58,7 @@ def _format_completed_fragment(
 
 
 def _serialize_summary_fragments(fragments: list[dict[str, object]]) -> str:
+    """序列化结构化摘要片段集合。"""
     return json.dumps({"summary_fragments": fragments}, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -62,6 +68,7 @@ def _split_completed_fragment(
     max_group_tokens: int,
     token_counter: Callable[[str], int],
 ) -> list[dict[str, object]]:
+    """按完整包装用量将摘要片段切分至单组预算内。"""
     whole = _format_completed_fragment(fragment)
     if token_counter(_serialize_summary_fragments([whole])) <= max_group_tokens:
         return [whole]
@@ -105,6 +112,7 @@ async def iter_completed_lower_stage_fragments(
     lower_stage_key: str,
     page_size: int = CONTEXT_SUMMARY_FRAGMENT_PAGE_SIZE,
 ) -> AsyncIterator[CompletedSummaryFragment]:
+    """分页读取已完成下层阶段片段并复核阶段身份、次序与覆盖范围。"""
     page_after_fragment_index: int | None = None
     expected_fragment_index = 0
     expected_fragment_count: int | None = None
@@ -190,6 +198,7 @@ async def group_completed_summary_fragments(
     first_group_index: int = 0,
     token_counter: Callable[[str], int] = estimate_tokens,
 ) -> AsyncIterator[SummaryFragmentInput]:
+    """按输入预算分组摘要片段并保持来源范围关联。"""
     if max_group_tokens <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="max_group_tokens"))
     if first_group_index < 0:
@@ -206,6 +215,7 @@ async def group_completed_summary_fragments(
     previous_fragment_isolated = False
 
     def build_group() -> SummaryFragmentInput:
+        """将当前摘要片段组组装为下一阶段输入。"""
         if group_start_id is None or group_end_id is None:
             raise RuntimeError(t(ERR_CONTEXT_SUMMARY_MERGE_GROUP_EMPTY))
         content = _serialize_summary_fragments(group_parts)
@@ -283,6 +293,7 @@ async def count_lower_stage_merge_groups(
     page_size: int = CONTEXT_SUMMARY_FRAGMENT_PAGE_SIZE,
     token_counter: Callable[[str], int] = estimate_tokens,
 ) -> int:
+    """统计下层阶段按目标预算形成的合并输入组数。"""
     group_count = 0
     async for _ in iter_lower_stage_merge_groups(
         work_dedupe_key=work_dedupe_key,
@@ -304,6 +315,7 @@ async def iter_lower_stage_merge_groups(
     first_group_index: int = 0,
     token_counter: Callable[[str], int] = estimate_tokens,
 ) -> AsyncIterator[SummaryFragmentInput]:
+    """读取下层完成片段并从指定组位置产出合并输入。"""
     fragments = iter_completed_lower_stage_fragments(
         work_dedupe_key=work_dedupe_key,
         lower_stage_key=lower_stage_key,

@@ -1,3 +1,7 @@
+"""
+校验模型整理计划的结构、来源版本、固定策略与目标唯一性，生成可发布的整理计划，并测算整理请求的输入与输出 Token 预算。
+"""
+
 from __future__ import annotations
 
 import json
@@ -50,6 +54,7 @@ __all__ = [
 
 
 def _empty_organization_plan_summary() -> dict[str, Any]:
+    """构建初始整理计划摘要。"""
     return {"items": [], "final_record_count": 0}
 
 
@@ -63,6 +68,7 @@ class MemoryOrganizationPlanInvalidError(MemoryValidationError):
         validation_error_count: int | None = None,
         validation_errors_truncated: bool = False,
     ) -> None:
+        """汇总经过字段筛选的校验提示、动作计数、计划摘要与总量信息。"""
         if action_counts is None:
             counts = MemoryOrganizationPlanCounts()
         elif isinstance(action_counts, MemoryOrganizationPlanCounts):
@@ -109,6 +115,7 @@ class _OrganizationPlanValidationCollector:
     __slots__ = ("errors", "total")
 
     def __init__(self) -> None:
+        """初始化校验提示集合与总量。"""
         self.errors: list[dict[str, Any]] = []
         self.total = 0
 
@@ -121,6 +128,7 @@ class _OrganizationPlanValidationCollector:
         memory_id: int | None = None,
         field: str | None = None,
     ) -> None:
+        """记录校验位置并在保留数量范围内收集提示，同时累计总量。"""
         self.total += 1
         if len(self.errors) >= _PLAN_VALIDATION_ERROR_LIMIT:
             return
@@ -137,6 +145,7 @@ class _OrganizationPlanValidationCollector:
 
 
 def _safe_schema_validation_errors(exc: ValidationError) -> tuple[list[dict[str, Any]], int, bool]:
+    """仅提取结构校验提示的类型及字段路径并返回总数与截取标记。"""
     errors: list[dict[str, Any]] = []
     raw_errors = exc.errors()
     for error in raw_errors[:_PLAN_VALIDATION_ERROR_LIMIT]:
@@ -155,6 +164,7 @@ def _safe_schema_validation_errors(exc: ValidationError) -> tuple[list[dict[str,
 
 
 def _organization_plan_counts(plan: MemoryOrganizationPlan) -> MemoryOrganizationPlanCounts:
+    """统计保留、更新、合并及需协调动作数量。"""
     counts = {"keep": 0, "update": 0, "merge": 0, "conflict": 0}
     for item in plan.items:
         counts[item.action] += 1
@@ -172,6 +182,7 @@ def _normalize_organization_target(
     collector: _OrganizationPlanValidationCollector,
     item_index: int,
 ) -> MemoryOrganizationValidatedTarget | None:
+    """规范化目标正文、记忆键和类别并收集校验提示。"""
     content_result = None
     normalized_key = None
     normalized_type = None
@@ -201,6 +212,7 @@ def _normalize_organization_target(
 
 
 def _snapshot_record_identity(item: MemoryOrganizationSnapshotItem) -> tuple[str, str]:
+    """提取快照记忆键与正文摘要用于唯一性校验。"""
     return item.memory_key, build_memory_content_hash(item.content)
 
 
@@ -208,6 +220,7 @@ def validate_organization_model_output(
     model_output: Any,
     snapshot: MemoryOrganizationSnapshot,
 ) -> MemoryOrganizationValidatedPlan:
+    """校验计划来源覆盖、版本、固定记忆策略及整理后键和正文唯一性，返回可发布计划。"""
     collector = _OrganizationPlanValidationCollector()
     if not isinstance(model_output, str):
         collector.add("model_output_not_string", field="model_output")
@@ -398,6 +411,7 @@ def validate_organization_model_output(
 
 
 def calculate_organization_required_output_tokens(snapshot_count: int) -> int:
+    """按快照数量估算完整整理结果的输出 Token 需求。"""
     if isinstance(snapshot_count, bool) or not isinstance(snapshot_count, int):
         raise MemoryValidationError(ERR_MEMORY_FIELD_TYPE_INVALID, params={"field": "snapshot_count"})
     if snapshot_count < 0:
@@ -408,6 +422,7 @@ def calculate_organization_required_output_tokens(snapshot_count: int) -> int:
 def _build_organization_execution_messages(
     snapshot_items: Iterable[MemoryOrganizationSnapshotItem],
 ) -> tuple[InternalMessage, ...]:
+    """组合整理系统提示和记忆快照 JSON 为标准模型消息。"""
     return (
         InternalMessage(role=MessageRole.SYSTEM, content=MEMORY_ORGANIZATION_SYSTEM_PROMPT),
         InternalMessage(
@@ -424,6 +439,7 @@ def _build_organization_execution_messages(
 def calculate_organization_required_input_tokens(
     snapshot_items: Iterable[MemoryOrganizationSnapshotItem],
 ) -> int:
+    """根据实际整理消息测算输入 Token 数。"""
     items = tuple(snapshot_items)
     messages = _build_organization_execution_messages(items)
     usage = measure_context_request_usage(

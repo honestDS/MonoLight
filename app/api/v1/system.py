@@ -1,3 +1,8 @@
+"""
+提供管理员使用的系统设置、语言选项、共享技能和日志监控接口。
+通过公共配置、技能和日志服务完成管理操作，并衔接日志历史快照与实时订阅。
+"""
+
 import asyncio
 import json
 
@@ -37,6 +42,7 @@ router = APIRouter(prefix="/system", tags=["System Monitoring"], dependencies=[D
 
 @router.get("/i18n/locales", response_model=StandardResponse)
 async def get_i18n_locales():
+    # 返回系统默认语言与可选语言列表
     data = {
         "default": DEFAULT_LOCALE,
         "items": list(get_available_locales()),
@@ -46,12 +52,14 @@ async def get_i18n_locales():
 
 @router.get("/settings", response_model=StandardResponse[SystemRuntimeSettings])
 async def get_system_settings(db: AsyncSession = Depends(get_db)):
+    # 读取当前系统运行设置
     settings = await system_setting_crud.get_runtime_settings(db)
     return StandardResponse.success(data=settings)
 
 
 @router.post("/settings", response_model=StandardResponse[SystemRuntimeSettings])
 async def update_system_settings(settings_in: SystemRuntimeSettings, db: AsyncSession = Depends(get_db)):
+    # 保存系统运行设置并返回生效配置
     settings = await system_setting_crud.update_runtime_settings(db, settings_in)
     return StandardResponse.success(data=settings)
 
@@ -61,6 +69,7 @@ async def get_skills(
     page: int = Query(1, ge=1),
     size: int = Query(10, ge=1, le=SKILL_PAGE_MAX_LIMIT),
 ):
+    # 分页列出共享技能并补充技能市场安装状态
     try:
         result = await asyncio.to_thread(
             list_skills,
@@ -84,12 +93,14 @@ async def get_skills(
 
 @router.post("/skills/marketplace/restore", response_model=StandardResponse)
 async def restore_marketplace():
+    # 为管理员恢复随发布包分发的技能市场入口
     await asyncio.to_thread(restore_skill_marketplace)
     return StandardResponse.success(message=MSG_SKILL_MARKETPLACE_RESTORED)
 
 
 @router.post("/skills/delete", response_model=StandardResponse)
 async def remove_skill(skill_id: str = Query(..., min_length=1)):
+    # 按技能标识删除共享目录中的技能
     await asyncio.to_thread(delete_skill, paths.SKILLS_DIR, skill_id)
     return StandardResponse.success(message=MSG_SKILL_DELETED)
 
@@ -133,6 +144,7 @@ async def system_logs_websocket(
     locale_token = set_current_locale(normalize_locale(lang_param if lang_param is not None else ""))
 
     async def build_history_snapshot() -> tuple[int, dict]:
+        # 按当前最高日志编号构建最近一百条的有序历史快照，供实时订阅衔接
         latest_history_id = await system_log_crud.get_latest_id(db)
         history_logs = await system_log_crud.get_recent_through_id(db, through_id=latest_history_id, limit=100)
         history_logs.reverse()

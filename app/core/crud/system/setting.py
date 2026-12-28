@@ -1,3 +1,8 @@
+"""
+系统设置 CRUD 负责系统键值设置、初始化状态与会话记录、管理员标记，以及运行设置的读取与保存。
+初始化流程与事务协调由上层流程承接，配置解析、持久化读写及提交后通知在本模块完成。
+"""
+
 from sqlalchemy import delete, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -49,6 +54,7 @@ DEFAULT_SYSTEM_SETTINGS = {
 
 
 def _parse_llm_request_max_size_mb(value: str | None) -> int:
+    # 解析 LLM 请求大小，应用默认值与范围限制。
     return _parse_bounded_int(
         value,
         default=DEFAULT_LLM_REQUEST_MAX_SIZE_MB,
@@ -57,10 +63,12 @@ def _parse_llm_request_max_size_mb(value: str | None) -> int:
 
 
 def _parse_log_redaction_enabled(value: str | None) -> bool:
+    # 解析日志脱敏开关。
     return value is not None and value.strip().lower() == "true"
 
 
 def _parse_bounded_int(value: str | None, *, default: int, upper_bound: int) -> int:
+    # 解析带默认值和上限的整数配置。
     try:
         parsed = int(value) if value is not None else None
     except (TypeError, ValueError):
@@ -71,6 +79,7 @@ def _parse_bounded_int(value: str | None, *, default: int, upper_bound: int) -> 
 
 
 def _parse_log_retention(values: dict[str, str | None]) -> tuple[int, int]:
+    # 解析日志保留天数与日志条数，应用默认值和范围限制。
     return (
         _parse_bounded_int(
             values.get("log_retention_days"),
@@ -86,6 +95,7 @@ def _parse_log_retention(values: dict[str, str | None]) -> tuple[int, int]:
 
 
 def _parse_audit_retention_days(value: str | None) -> int:
+    # 解析审计保留天数并应用默认值。
     try:
         return int(value) if value is not None else int(DEFAULT_SYSTEM_SETTINGS["audit_retention_days"])
     except (TypeError, ValueError):
@@ -93,6 +103,7 @@ def _parse_audit_retention_days(value: str | None) -> int:
 
 
 def _parse_error_display_settings(values: dict[str, str | None]) -> ErrorDisplaySettings:
+    # 解析详细信息与自定义提示展示配置。
     show_error_details = values.get("show_error_details", "true")
     custom_error_message = values.get("custom_error_message", "")
     return ErrorDisplaySettings(
@@ -103,10 +114,12 @@ def _parse_error_display_settings(values: dict[str, str | None]) -> ErrorDisplay
 
 class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
     async def get_by_key(self, db: AsyncSession, key: str) -> SystemSetting | None:
+        # 按键读取系统设置记录。
         result = await db.execute(select(SystemSetting).where(SystemSetting.key == key))
         return result.scalars().first()
 
     async def _insert_if_missing(self, db: AsyncSession, *, key: str, value: str) -> SystemSetting:
+        # 按数据库方言创建初始记录或保留已有值，返回当前记录交调用方提交。
         dialect_name = db.get_bind().dialect.name
         if dialect_name == "sqlite":
             statement = sqlite_insert(SystemSetting).values(key=key, value=value).on_conflict_do_nothing(index_elements=["key"])
@@ -121,39 +134,48 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         return db_obj
 
     async def get_setup_status(self, db: AsyncSession) -> str | None:
+        # 读取初始化状态设置并返回当前状态值。
         db_obj = await self.get_by_key(db, SETUP_STATUS_KEY)
         return db_obj.value if db_obj else None
 
     async def get_setup_session_record(self, db: AsyncSession) -> str | None:
+        # 读取初始化会话记录并返回当前会话值。
         db_obj = await self.get_by_key(db, SETUP_SESSION_RECORD_KEY)
         return db_obj.value if db_obj else None
 
     async def initialize_setup_session_record(self, db: AsyncSession, *, value: str) -> str:
+        # 读取或创建初始化会话记录，返回当前会话值。
         db_obj = await self._insert_if_missing(db, key=SETUP_SESSION_RECORD_KEY, value=value)
         return db_obj.value
 
     async def replace_setup_session_record(self, db: AsyncSession, *, expected_value: str, new_value: str) -> bool:
+        # 按期望值替换初始化会话记录，返回条件更新结果。
         result = await db.execute(update(SystemSetting).where(SystemSetting.key == SETUP_SESSION_RECORD_KEY, SystemSetting.value == expected_value).values(value=new_value).execution_options(synchronize_session=False))
         return (result.rowcount or 0) == 1
 
     async def clear_setup_session_record(self, db: AsyncSession) -> None:
+        # 清理初始化会话记录，交调用方完成事务提交。
         await db.execute(delete(SystemSetting).where(SystemSetting.key == SETUP_SESSION_RECORD_KEY))
 
     async def get_setup_admin_uid(self, db: AsyncSession) -> str | None:
+        # 读取确认管理员标记并返回管理员标识。
         db_obj = await self.get_by_key(db, SETUP_ADMIN_UID_KEY)
         if db_obj is None or db_obj.value == "":
             return None
         return db_obj.value
 
     async def get_llm_request_max_size_mb(self, db: AsyncSession) -> int:
+        # 读取并解析 LLM 请求大小配置，应用默认值与范围限制。
         db_obj = await self.get_by_key(db, "llm_request_max_size_mb")
         return _parse_llm_request_max_size_mb(db_obj.value if db_obj else None)
 
     async def get_log_redaction_enabled(self, db: AsyncSession) -> bool:
+        # 读取并解析日志脱敏开关。
         result = await db.execute(select(SystemSetting.value).where(SystemSetting.key == "log_redaction_enabled"))
         return _parse_log_redaction_enabled(result.scalar_one_or_none())
 
     async def get_error_display_settings(self, db: AsyncSession, *, lock_for_update: bool = False) -> ErrorDisplaySettings:
+        # 读取并解析详细信息与自定义提示展示配置，按需加锁。
         statement = select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(("show_error_details", "custom_error_message")))
         if lock_for_update:
             statement = statement.with_for_update()
@@ -161,6 +183,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         return _parse_error_display_settings(dict(result.all()))
 
     async def get_log_retention(self, db: AsyncSession, *, lock_for_update: bool = False) -> tuple[int, int]:
+        # 读取并解析日志保留天数与条数配置，按需加锁。
         statement = select(SystemSetting.key, SystemSetting.value).where(SystemSetting.key.in_(("log_retention_days", "log_max_entries")))
         if lock_for_update:
             statement = statement.with_for_update()
@@ -168,6 +191,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         return _parse_log_retention(dict(result.all()))
 
     async def get_audit_retention_days(self, db: AsyncSession, *, lock_for_update: bool = False) -> int:
+        # 读取并解析审计保留天数配置，按需加锁并归一化为运行设置值。
         statement = select(SystemSetting.value).where(SystemSetting.key == "audit_retention_days")
         if lock_for_update:
             statement = statement.with_for_update()
@@ -176,6 +200,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         return SystemRuntimeSettings(audit_retention_days=days).audit_retention_days
 
     async def initialize_setup_state(self, db: AsyncSession, *, admin_uid: str | None) -> tuple[str, str | None]:
+        # 根据管理员标识设置初始化状态，返回当前状态与管理员标识，交调用方提交。
         initial_status = SETUP_STATUS_COMPLETED if admin_uid else SETUP_STATUS_PENDING
         await self._insert_if_missing(db, key=SETUP_STATUS_KEY, value=initial_status)
         await self._insert_if_missing(db, key=SETUP_ADMIN_UID_KEY, value=admin_uid or "")
@@ -188,23 +213,28 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         return status, await self.get_setup_admin_uid(db)
 
     async def claim_setup(self, db: AsyncSession) -> bool:
+        # 按当前阶段领取初始化流程并推进至配置阶段，返回领取结果。
         result = await db.execute(update(SystemSetting).where(SystemSetting.key == SETUP_STATUS_KEY, SystemSetting.value == SETUP_STATUS_PENDING).values(value=SETUP_STATUS_CONFIGURING).execution_options(synchronize_session=False))
         return (result.rowcount or 0) == 1
 
     async def claim_skill_marketplace_initialization(self, db: AsyncSession) -> bool:
+        # 领取技能市场首次安装标记，交上层执行安装并返回领取结果。
         await self._insert_if_missing(db, key=SKILL_MARKETPLACE_INITIALIZED_KEY, value="false")
         result = await db.execute(update(SystemSetting).where(SystemSetting.key == SKILL_MARKETPLACE_INITIALIZED_KEY, SystemSetting.value == "false").values(value="true").execution_options(synchronize_session=False))
         return (result.rowcount or 0) == 1
 
     async def set_setup_admin_uid(self, db: AsyncSession, *, admin_uid: str) -> bool:
+        # 写入确认管理员标记，返回条件更新结果，交调用方提交。
         result = await db.execute(update(SystemSetting).where(SystemSetting.key == SETUP_ADMIN_UID_KEY).values(value=admin_uid).execution_options(synchronize_session=False))
         return (result.rowcount or 0) == 1
 
     async def complete_setup(self, db: AsyncSession) -> bool:
+        # 按当前配置阶段推进初始化完成状态，返回推进结果。
         result = await db.execute(update(SystemSetting).where(SystemSetting.key == SETUP_STATUS_KEY, SystemSetting.value == SETUP_STATUS_CONFIGURING).values(value=SETUP_STATUS_COMPLETED).execution_options(synchronize_session=False))
         return (result.rowcount or 0) == 1
 
     async def get_runtime_settings(self, db: AsyncSession) -> SystemRuntimeSettings:
+        # 读取并解析系统设置，归一化为运行设置模型。
         result = await db.execute(select(SystemSetting))
         values = {item.key: item.value for item in result.scalars().all()}
         raw_log_locale = values.get("log_locale", DEFAULT_SYSTEM_SETTINGS["log_locale"])
@@ -247,6 +277,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         )
 
     async def update_runtime_settings(self, db: AsyncSession, settings: SystemRuntimeSettings) -> SystemRuntimeSettings:
+        # 规范运行设置并更新常规字段，校验提示展示组合，登记事务后通知、提交并返回当前设置。
         provided_fields = set(settings.model_fields_set)
         error_display_fields_provided = bool(provided_fields.intersection({"show_error_details", "custom_error_message"}))
         normalized = settings.normalized()
@@ -296,6 +327,7 @@ class CRUDSystemSetting(CRUDBase[SystemSetting, SystemSetting, SystemSetting]):
         return await self.get_runtime_settings(db)
 
     async def ensure_defaults(self, db: AsyncSession) -> None:
+        # 补齐系统初始设置，交调用方提交。
         for key, value in DEFAULT_SYSTEM_SETTINGS.items():
             if not await self.get_by_key(db, key):
                 db.add(SystemSetting(key=key, value=value))

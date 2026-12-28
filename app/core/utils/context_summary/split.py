@@ -1,3 +1,7 @@
+"""
+将超长消息和对话轮次切分为符合模型输入预算的来源片段，保留消息范围与片段顺序。
+"""
+
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -28,6 +32,7 @@ def _message_chunk_content(
     part_index: int,
     payload: str,
 ) -> str:
+    """组装携带消息编号、角色和分段序号的结构化片段。"""
     if message.id is None:
         raise RuntimeError(t(ERR_CONTEXT_SUMMARY_MESSAGE_ID_REQUIRED))
     return json.dumps(
@@ -54,6 +59,7 @@ def _largest_fitting_prefix(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> int:
+    """按完整包装用量查找符合预算的最长文本前缀。"""
     low = 1
     high = len(text)
     best = 0
@@ -81,6 +87,7 @@ def split_oversized_message(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> Iterator[SummarySourceUnit]:
+    """按输入预算产出完整消息或带顺序的文本分片。"""
     if max_unit_tokens <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="max_unit_tokens"))
     if message.id is None:
@@ -110,6 +117,7 @@ def split_oversized_message(
     while remaining:
 
         def content_builder(payload: str) -> str:
+            """将当前消息分段包装为可计量的总结输入。"""
             return _message_chunk_content(
                 message=message,
                 part_index=part_index,
@@ -149,6 +157,7 @@ def iter_round_source_units(
     model_id: str | None = None,
     protocol: str | None = None,
 ) -> Iterator[SummarySourceUnit]:
+    """依轮次中的消息顺序产出符合预算的来源片段。"""
     if max_unit_tokens <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="max_unit_tokens"))
 

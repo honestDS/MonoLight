@@ -1,3 +1,8 @@
+"""
+负责用户知识库文档解码、分块嵌入、向量与主记录保存，
+并协调提交确认和写入补偿。
+"""
+
 import asyncio
 import uuid
 
@@ -40,6 +45,8 @@ logger = get_logger(__name__)
 
 
 async def _wait_for_commit_task(task: asyncio.Task[None] | None) -> bool:
+    """等待已有提交任务结束并返回提交完成标志，在等待期间保持提交任务执行。"""
+
     if task is None:
         return False
 
@@ -62,6 +69,8 @@ async def _recover_or_compensate_document_write(
     chunk_ids: list[str],
     document_id: int | None = None,
 ) -> KnowledgeBaseDocument | None:
+    """结束当前事务后通过独立会话核对文档提交结果，按文档标识决定保留向量或清理本次向量。"""
+
     await db.rollback()
 
     document = None
@@ -99,6 +108,8 @@ async def _recover_or_compensate_document_write(
 
 
 def decode_knowledge_document(raw_content: bytes) -> str:
+    """按 UTF-8 或 GBK 解码上传文档并校验正文容量与有效内容。"""
+
     try:
         content = raw_content.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -120,6 +131,8 @@ async def embed_document_with_stable_knowledge_base_config(
     chunks: list[str],
     batch_size: int,
 ) -> tuple[KnowledgeBase, list[list[float]]]:
+    """按当前生效配置生成分块向量并加锁复核配置，返回知识库与匹配向量。"""
+
     knowledge_base_uid = knowledge_base.uid
     knowledge_base_id = knowledge_base.id
     if knowledge_base_id is None:
@@ -168,6 +181,8 @@ async def create_user_knowledge_document(
     batch_size: int = 16,
     metadata: dict | None = None,
 ) -> KnowledgeBaseDocument:
+    """校验并分块用户文档、写入向量与文档记录、登记迁移增量并提交，协调提交确认与向量清理。"""
+
     knowledge_base_id = knowledge_base.id
     if knowledge_base_id is None:
         raise ResourceNotFoundException(ERR_KB_NOT_FOUND)

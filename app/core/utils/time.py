@@ -1,3 +1,7 @@
+"""
+按应用时区配置提供本地时间，并将数据库时间转换为时间戳。
+"""
+
 import os
 from datetime import datetime, timedelta, timezone
 

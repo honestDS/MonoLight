@@ -1,3 +1,7 @@
+"""
+校验模型查询的知识库是否属于运行时允许范围，调用知识召回服务，并整理内容来源及托管知识的维护信息。
+"""
+
 import json
 
 from app.core.constants import (
@@ -26,6 +30,7 @@ _MANAGED_SOURCE_DISPLAY_FIELDS = (
 
 
 def _managed_source(metadata: dict) -> str:
+    """按来源引用、知识标识与默认提示的顺序确定托管知识来源展示。"""
     source_reference = metadata.get("managed_knowledge_source_reference")
     if isinstance(source_reference, dict):
         for field in _MANAGED_SOURCE_DISPLAY_FIELDS:
@@ -57,6 +62,7 @@ class KnowledgeBaseQueryExecutor(BaseExecutor):
     requires_audit = False
 
     async def execute(self, **kwargs) -> str:
+        """校验查询参数和知识库范围，按 Profile 设置召回并返回内容及来源信息。"""
         kb_id = kwargs.get("knowledge_base_id")
         query = kwargs.get("query")
 

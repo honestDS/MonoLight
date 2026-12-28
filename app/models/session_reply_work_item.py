@@ -1,3 +1,8 @@
+"""
+定义前台回复和独立任务工作队列、执行检查点及消息快照引用。
+保存会话内工作顺序、执行来源、租约与恢复数据，供队列领取和断点续接使用。
+"""
+
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -95,6 +100,7 @@ class SessionReplyWorkItem(SQLModel, table=True):
 
     @property
     def work_category(self) -> SessionReplyWorkCategory:
+        # 根据执行类型、来源和运行快照判定前台、定时任务或子代理工作类别。
         if self.work_type == SessionReplyWorkType.AGENT_WORK:
             if self.source_type == SessionReplySourceType.PARENT_WORK:
                 return SessionReplyWorkCategory.SUBAGENT

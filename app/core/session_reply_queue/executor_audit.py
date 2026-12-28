@@ -1,3 +1,7 @@
+"""
+协调回复工作与审计执行轮次的绑定和收尾，维护待核实执行状态、确认消息及工具结果，并校验确认文件快照。
+"""
+
 import asyncio
 from typing import Any
 
@@ -54,6 +58,7 @@ async def _mark_audit_execution_unknown_reliably(
     error_reason: str,
     commit: bool = True,
 ) -> bool:
+    """核对整轮执行完成情况，登记待核实结果并同步确认消息与工具回执。"""
     round_status = await audit_crud.finish_execution_round_if_complete(
         db,
         audit_record_id=audit_record_id,
@@ -111,6 +116,7 @@ async def _mark_new_confirmed_execution_unknown_without_masking(
     audit_record_id: int,
     claim_token: str,
 ) -> None:
+    """尝试登记新确认执行的待核实结果，保留上层处理流程。"""
     try:
         await _mark_audit_execution_unknown_reliably(
             db,
@@ -130,6 +136,7 @@ async def _persist_confirmed_work_audit_execution_binding(
     audit_record_id: int,
     claim_token: str,
 ) -> None:
+    """将确认工作绑定到审计轮次和执行占用凭据，并协调绑定过程的审计收尾。"""
     state = dict(work.execution_state) if isinstance(work.execution_state, dict) else {}
     state["audit_claim_token"] = claim_token
     values = {

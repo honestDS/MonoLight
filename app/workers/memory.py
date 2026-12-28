@@ -1,3 +1,8 @@
+"""
+承载长期记忆与知识作业的通知接入和消费进程。
+同时维护检索分词缓存，并在停止时等待缓存维护及两个作业消费者退出。
+"""
+
 import asyncio
 import os
 
@@ -19,6 +24,7 @@ MEMORY_WORKER_NAME = "memory"
 
 
 async def _rebuild_search_cache(stop_event: asyncio.Event) -> None:
+    # 补齐检索分词缓存并记录维护异常。
     try:
         await rebuild_search_token_cache(stop_event)
     except Exception:
@@ -26,6 +32,7 @@ async def _rebuild_search_cache(stop_event: asyncio.Event) -> None:
 
 
 async def run_memory_worker() -> None:
+    # 建立作业通知订阅，运行记忆、知识消费者和分词缓存维护并统一收尾。
     stop_event = asyncio.Event()
     install_shutdown_signal_handlers(stop_event)
     await create_database_tables()
@@ -54,6 +61,7 @@ async def run_memory_worker() -> None:
 
 
 def main() -> None:
+    # 配置日志并运行记忆与知识作业进程。
     LogManager.setup(
         log_path=os.getenv("LOG_FILE_PATH", str(DEFAULT_LOG_FILE_PATH)),
         level=os.getenv("LOG_LEVEL", "INFO"),

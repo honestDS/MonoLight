@@ -50,6 +50,7 @@ class WindowsPtyDriver(PtyDriver):
     """Drive a process through a Windows ConPTY instance."""
 
     def __init__(self, config: PtyProcessConfig) -> None:
+        """初始化 ConPTY 引用、进程身份、输出任务和关闭协调状态。"""
         super().__init__(config)
         self._pty: Any | None = None
         self._pid: int | None = None
@@ -219,6 +220,7 @@ class WindowsPtyDriver(PtyDriver):
         return self._exit_code
 
     async def _drain_output(self) -> None:
+        """持续读取 ConPTY 输出、跟踪进程树并在输出结束后收集退出状态。"""
         pty = self._pty
         if pty is None:
             return
@@ -251,6 +253,7 @@ class WindowsPtyDriver(PtyDriver):
         await self._finish_drain(pty)
 
     async def _confirmed_end(self, pty: Any) -> bool:
+        """查询 ConPTY 输出与进程状态以确认结束情况。"""
         is_eof = False
         try:
             is_eof = bool(await asyncio.to_thread(pty.iseof))
@@ -265,6 +268,7 @@ class WindowsPtyDriver(PtyDriver):
         return is_eof or not is_alive
 
     async def _finish_drain(self, pty: Any) -> None:
+        """收集退出码并发布输出收集完成信号。"""
         try:
             status = await asyncio.to_thread(pty.get_exitstatus)
         except BaseException as error:
@@ -279,12 +283,14 @@ class WindowsPtyDriver(PtyDriver):
         self._completion_event.set()
 
     def _record_drain_exception(self, error: BaseException) -> None:
+        """保存输出收集的结束原因并按关闭阶段唤醒等待。"""
         self._drain_exception = error
         self._alive = False
         if not self._closing:
             self._completion_event.set()
 
     async def _close_impl(self, force: bool) -> None:
+        """按关闭策略结束进程树、收回输入输出操作并释放 ConPTY。"""
         self._closing = True
         try:
             if force:
@@ -306,6 +312,7 @@ class WindowsPtyDriver(PtyDriver):
             self._closing = False
 
     async def _converge_close_state(self) -> None:
+        """在关闭等待时限内刷新进程存活情况并收集退出状态。"""
         if self._exit_code is not None or self._pty is None:
             return
 
@@ -350,6 +357,7 @@ class WindowsPtyDriver(PtyDriver):
             )
 
     async def _complete_cancelled_close(self) -> None:
+        """在取消请求到达后等待独立的强制清理任务完成。"""
         cleanup_task = asyncio.create_task(self._force_cleanup())
         while True:
             try:
@@ -359,6 +367,7 @@ class WindowsPtyDriver(PtyDriver):
                 continue
 
     async def _force_cleanup(self) -> None:
+        """逐项完成进程树结束、输入输出取消及 ConPTY 释放。"""
         try:
             await self._signal_process_tree("kill")
         except BaseException:
@@ -378,6 +387,7 @@ class WindowsPtyDriver(PtyDriver):
             self._cleanup_complete = True
 
     async def _wait_for_completion(self, timeout: float) -> None:
+        """在给定时限内等待进程完成信号。"""
         if timeout <= 0 or self._completion_event.is_set():
             return
         try:
@@ -389,6 +399,7 @@ class WindowsPtyDriver(PtyDriver):
             return
 
     async def _cancel_io(self) -> None:
+        """向当前 ConPTY 发出输入输出取消请求。"""
         pty = self._pty
         if pty is None:
             return
@@ -399,6 +410,7 @@ class WindowsPtyDriver(PtyDriver):
                 raise
 
     async def _wait_for_drain(self) -> None:
+        """等待已有输出收集任务完成收尾。"""
         task = self._drain_task
         if task is None:
             return
@@ -409,12 +421,14 @@ class WindowsPtyDriver(PtyDriver):
                 return
 
     async def _release_pty(self) -> None:
+        """收回输入输出操作并释放驱动持有的 ConPTY 引用。"""
         await self._cancel_io()
         self._pty = None
         self._alive = False
         self._cleanup_complete = True
 
     async def _signal_process_tree(self, action: str) -> None:
+        """根据根进程身份向进程树发送结束操作并更新已知进程。"""
         if self._pid is None or self._root_create_time is None:
             return
         snapshot = await asyncio.to_thread(
@@ -433,6 +447,7 @@ class WindowsPtyDriver(PtyDriver):
         action: str,
         known_processes: dict[int, float] | None = None,
     ) -> dict[int, float]:
+        """核验创建时间后收集根进程及其子进程并执行指定结束操作。"""
         known_processes = known_processes or {}
         try:
             root = psutil.Process(pid)
@@ -494,6 +509,7 @@ class WindowsPtyDriver(PtyDriver):
         processes: list[tuple[int, psutil.Process]],
         action: str,
     ) -> None:
+        """对已确定的进程列表执行正常结束或强制结束。"""
         for _, process in processes:
             try:
                 if action == "terminate":
@@ -506,6 +522,7 @@ class WindowsPtyDriver(PtyDriver):
                 continue
 
     async def _remember_process_tree(self) -> None:
+        """采集当前根进程及其后代的身份并合并到已知进程。"""
         if self._pid is None or self._root_create_time is None:
             return
         snapshot = await asyncio.to_thread(
@@ -520,6 +537,7 @@ class WindowsPtyDriver(PtyDriver):
         pid: int,
         root_create_time: float,
     ) -> dict[int, float]:
+        """核验根进程创建时间后收集进程树的创建时间快照。"""
         try:
             root = psutil.Process(pid)
             if root.create_time() != root_create_time:
@@ -552,6 +570,7 @@ class WindowsPtyDriver(PtyDriver):
         return snapshot
 
     async def _discard_pty_after_start_failure(self, pty: Any) -> None:
+        """收回本次启动所用的 ConPTY 输入输出并释放驱动引用。"""
         try:
             await asyncio.to_thread(pty.cancel_io)
         except BaseException:
@@ -561,10 +580,12 @@ class WindowsPtyDriver(PtyDriver):
 
     @staticmethod
     def _valid_dimension(value: object) -> bool:
+        """判断终端行列尺寸是否处于支持范围。"""
         return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= _MAX_TERMINAL_DIMENSION
 
     @staticmethod
     def _normalize_exit_code(status: int | None) -> int | None:
+        """将 Windows 退出状态转换为有符号退出码。"""
         if status is None:
             return None
         code = int(status)
