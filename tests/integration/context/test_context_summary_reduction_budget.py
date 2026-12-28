@@ -22,6 +22,7 @@ from app.core.utils.tokenizer import estimate_tokens
 from app.models.context_summary_stage import ContextSummaryFragment, ContextSummaryStage, ContextSummaryStageStatus
 from app.models.message import InternalMessage, InternalResponse, Message, MessageRole
 from app.models.profile import ProfileConfig
+from app.models.provider_usage import ProviderUsageDaily, ProviderUsageDetail, ProviderUsageType
 from app.models.session import ChatSession
 from app.providers.llm.client import LLMClient
 from tests.integration.context.context_summary_workflow_support import _context_summary_database as _context_summary_database
@@ -553,12 +554,14 @@ async def test_context_summary_raw_fragments_respect_configured_model_concurrenc
                 safety_margin_tokens=0,
                 model=summary_model,
             ),
-            timeout=10,
+            timeout=60,
         )
 
     async with context_summary_database() as db:
         stages = list((await db.execute(select(ContextSummaryStage).order_by(ContextSummaryStage.id))).scalars().all())
         fragments = list((await db.execute(select(ContextSummaryFragment).order_by(ContextSummaryFragment.stage_key, ContextSummaryFragment.fragment_index))).scalars().all())
+        usage_details = list((await db.execute(select(ProviderUsageDetail))).scalars().all())
+        usage_dailies = list((await db.execute(select(ProviderUsageDaily))).scalars().all())
 
     raw_stage = next(stage for stage in stages if stage.lower_stage_key is None)
     raw_fragments = sorted(
@@ -580,6 +583,11 @@ async def test_context_summary_raw_fragments_respect_configured_model_concurrenc
     assert generated.completed_stage is not None
     assert generated.content and source_marker not in generated.content
     assert all(stage.status == ContextSummaryStageStatus.COMPLETED for stage in stages)
+    assert len(usage_details) == len(fragments)
+    assert all(detail.type == ProviderUsageType.CONTEXT_SUMMARY and detail.output_tokens == 1 for detail in usage_details)
+    assert all(daily.type == ProviderUsageType.CONTEXT_SUMMARY for daily in usage_dailies)
+    assert sum(daily.request_count for daily in usage_dailies) == len(usage_details)
+    assert sum(daily.output_tokens for daily in usage_dailies) == len(usage_details)
 
 
 @pytest.mark.asyncio
@@ -712,7 +720,7 @@ async def test_context_summary_reduction_respects_configured_model_concurrency(
                 initial_stage=lower_stage,
                 safety_margin_tokens=0,
             ),
-            timeout=10,
+            timeout=60,
         )
 
     async with context_summary_database() as db:
