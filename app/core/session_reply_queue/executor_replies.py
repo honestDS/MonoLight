@@ -1,3 +1,7 @@
+"""
+承接前台输入、外部结果和后台工具回复，恢复对应工作检查点与冻结上下文，并交由对话流程生成结果。
+"""
+
 import asyncio
 import json
 from typing import Any
@@ -38,6 +42,7 @@ __all__ = []
 
 
 async def _execute_foreground(db, work: SessionReplyWorkItem, worker_id: str) -> dict[str, Any]:
+    """冻结前台输入并按确认反馈或普通对话场景恢复生成流程。"""
     content, attachments, message_ids = await session_reply_queue_manager.freeze_foreground_input(db, work=work, worker_id=worker_id)
     await db.refresh(work)
     execution_state = work.execution_state or {}
@@ -115,6 +120,7 @@ async def _execute_foreground(db, work: SessionReplyWorkItem, worker_id: str) ->
 
 
 async def _execute_external_resume(db, work: SessionReplyWorkItem, worker_id: str) -> dict[str, Any]:
+    """按工作类型恢复外部结果处理及原有输入上下文。"""
     if work.work_type == SessionReplyWorkType.AGENT_WORK:
         return await execute_agent_work(db, work, worker_id)
     if work.work_type == SessionReplyWorkType.BACKGROUND_TASK_RESUME:
@@ -178,6 +184,7 @@ async def _persist_work_audit_execution_binding_callback(
     work: SessionReplyWorkItem,
     worker_id: str,
 ) -> None:
+    """将当前执行的审计绑定交给工作状态保存服务。"""
     await _persist_work_audit_execution_binding(
         db,
         work=work,
@@ -187,6 +194,7 @@ async def _persist_work_audit_execution_binding_callback(
 
 
 def _load_background_request_context(task) -> list[InternalMessage]:
+    """将后台任务保存的请求上下文还原为内部消息。"""
     extra = task.extra if isinstance(task.extra, dict) else {}
     raw_context = extra.get("request_context")
     if not isinstance(raw_context, list):
@@ -195,6 +203,7 @@ def _load_background_request_context(task) -> list[InternalMessage]:
 
 
 def _background_context_boundary(task, request_context: list[InternalMessage]) -> int | None:
+    """按持久化边界或请求内用户消息确定后台总结历史范围。"""
     extra = task.extra if isinstance(task.extra, dict) else {}
     boundary = extra.get("context_summary_user_boundary_message_id")
     if isinstance(boundary, int) and not isinstance(boundary, bool) and boundary > 0:
@@ -203,6 +212,7 @@ def _background_context_boundary(task, request_context: list[InternalMessage]) -
 
 
 def _build_background_summary_messages(task) -> list[InternalMessage]:
+    """组装后台工具原调用、执行结果与总结指引。"""
     task_result = task.result or {"status": task.status, "tool_name": task.tool_name, "error": task.error}
     return [
         InternalMessage(

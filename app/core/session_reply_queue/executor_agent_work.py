@@ -1,3 +1,7 @@
+"""
+校验独立工作指令及父子代理关联，恢复专属执行上下文，并通过交互流程生成独立工作结果。
+"""
+
 from typing import Any
 
 from pydantic import ValidationError
@@ -23,6 +27,7 @@ __all__ = ["execute_agent_work", "load_agent_work_spec"]
 
 
 def load_agent_work_spec(work: SessionReplyWorkItem) -> AgentWorkSpec:
+    """从工作执行状态读取并校验独立任务说明。"""
     state = work.execution_state if isinstance(work.execution_state, dict) else {}
     try:
         return AgentWorkSpec.model_validate(state.get("agent_work"))
@@ -31,6 +36,7 @@ def load_agent_work_spec(work: SessionReplyWorkItem) -> AgentWorkSpec:
 
 
 async def _load_instruction_message(db, work: SessionReplyWorkItem, spec: AgentWorkSpec) -> InternalMessage:
+    """核对指令消息归属并构建当前工作实际执行的用户指令。"""
     message_id = spec.instruction_message_id
     if message_id is None:
         return InternalMessage(role=MessageRole.USER, content=spec.instruction)
@@ -50,6 +56,7 @@ async def _load_instruction_message(db, work: SessionReplyWorkItem, spec: AgentW
 
 
 async def execute_agent_work(db, work: SessionReplyWorkItem, worker_id: str = "") -> dict[str, Any]:
+    """核对配置与子代理轮次，恢复检查点后执行指令并整理返回结果。"""
     profile = await profile_crud.get_with_relations(db, work.profile_id)
     if profile is None or profile.uid != work.uid:
         raise RuntimeError(t(ERR_LLM_UNEXPECTED_ERROR))

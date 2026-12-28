@@ -1,3 +1,7 @@
+"""
+统一接收用户消息与确认决定，协调重复请求复用、系统操作权限、确认状态更新和回复工作提交，并继承原工作上下文。
+"""
+
 import hashlib
 import json
 from typing import Any
@@ -73,6 +77,7 @@ async def _validate_system_confirmation_actor(
     audit_record_id: int,
     actor_uid: str,
 ) -> None:
+    """核对当前确认者对记录中系统操作的执行权限。"""
     details = await audit_crud.list_tool_details(db, audit_record_id)
     system_details = [detail for detail in details if detail.decision_source == "system_rule"]
     if not system_details:
@@ -108,6 +113,7 @@ class SessionReplySubmission:
         actor_uid: str | None = None,
         actor_username: str | None = None,
     ) -> tuple[InternalMessage, SessionReplyWorkItem, str, list[dict[str, Any]]]:
+        """按当前确认状态处理用户输入，保存或复用消息并返回工作、提交状态和确认更新事件。"""
         actor_uid = uid if actor_uid is None else actor_uid
         profile_id = profile.id if profile and profile.id else -1
         content_format = MessageContentFormat.PARTS if isinstance(message, list) else MessageContentFormat.TEXT
@@ -116,12 +122,14 @@ class SessionReplySubmission:
         idempotent_dedupe_key = f"http:{request_digest[:58]}"
 
         def validate_idempotent_message(message_row: Message) -> None:
+            """核对重复请求对应消息的用户、会话、正文格式及附件一致。"""
             if message_row.uid != uid or message_row.session_id != session_id or message_row.content_format != content_format or message_row.content != serialized_message or (message_row.attachments or []) != (attachments or []):
                 raise ParameterException(ERR_CHAT_REQUEST_ID_CONFLICT)
 
         async def existing_idempotent_submission(
             message_row: Message,
         ) -> tuple[InternalMessage, SessionReplyWorkItem, str, list[dict[str, Any]]]:
+            """读取已有输入对应工作并还原本次提交回执。"""
             validate_idempotent_message(message_row)
             if message_row.id is None:
                 raise ParameterException(ERR_CHAT_REQUEST_WORK_UNAVAILABLE)
@@ -152,6 +160,7 @@ class SessionReplySubmission:
             )
 
         async def persist_idempotent_message() -> tuple[Message, bool]:
+            """按请求识别键保存或复用输入消息，并返回已有记录标记。"""
             existing_message_row = await message_crud.get_by_dedupe_key(db, idempotent_dedupe_key)
             if existing_message_row is not None:
                 message_row = existing_message_row

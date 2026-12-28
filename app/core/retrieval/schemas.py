@@ -1,3 +1,7 @@
+"""
+定义检索片段和候选结果的数据结构，承载正文、来源元数据及向量、关键词、融合和重排依据。
+"""
+
 from dataclasses import dataclass, field
 from typing import Any
 

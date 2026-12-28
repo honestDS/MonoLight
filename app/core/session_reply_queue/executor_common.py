@@ -1,3 +1,7 @@
+"""
+提供回复工作身份、结果读取、事件组装及顺序元数据辅助，统一前台与独立工作的结果展示。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -20,18 +24,22 @@ SESSION_REPLY_WORK_MESSAGE_KEY_PREFIX = "session-reply-work"
 
 
 def _work_identity(work: SessionReplyWorkItem) -> str:
+    """取得工作记录的稳定业务身份。"""
     return build_session_reply_work_identity(work)
 
 
 def _result_message_dedupe_key(work: SessionReplyWorkItem) -> str:
+    """按工作身份生成结果消息的重复保存识别键。"""
     return f"{SESSION_REPLY_WORK_MESSAGE_KEY_PREFIX}:{_work_identity(work)}:result"
 
 
 def _error_message_dedupe_key(work: SessionReplyWorkItem) -> str:
+    """按工作身份生成提示消息的重复保存识别键。"""
     return f"{SESSION_REPLY_WORK_MESSAGE_KEY_PREFIX}:{_work_identity(work)}:error"
 
 
 def _message_belongs_to_work(message: Message, work: SessionReplyWorkItem) -> bool:
+    """核对消息用户、会话、配置及创建时间是否属于工作范围。"""
     if message.uid != work.uid or message.session_id != work.session_id or message.profile_id != work.profile_id:
         return False
     if not isinstance(message.created_at, datetime) or not isinstance(work.created_at, datetime):
@@ -40,6 +48,7 @@ def _message_belongs_to_work(message: Message, work: SessionReplyWorkItem) -> bo
 
 
 async def _get_persisted_result(db, work: SessionReplyWorkItem) -> Message | None:
+    """按结果引用或工作识别键读取归属匹配的已保存消息。"""
     persisted_result = await db.get(Message, work.result_message_id) if work.result_message_id else None
     if persisted_result is not None and _message_belongs_to_work(persisted_result, work):
         return persisted_result
@@ -52,6 +61,7 @@ async def _get_persisted_result(db, work: SessionReplyWorkItem) -> Message | Non
 
 
 def _response_from_persisted_message(work: SessionReplyWorkItem, message: Message) -> dict[str, Any]:
+    """按前台或独立工作格式还原已保存结果。"""
     content = parse_assistant_files_content(message.content)
     if work.work_type == SessionReplyWorkType.FOREGROUND_REPLY:
         return {
@@ -76,6 +86,7 @@ def _response_from_persisted_message(work: SessionReplyWorkItem, message: Messag
 
 
 def _response_content(response: dict[str, Any]) -> str:
+    """从通用正文或模型选择项中提取回复文本。"""
     if isinstance(response.get("content"), str):
         return response["content"]
     choices = response.get("choices")
@@ -87,6 +98,7 @@ def _response_content(response: dict[str, Any]) -> str:
 
 
 def _event_for_work(work: SessionReplyWorkItem, response: dict[str, Any], *, error: bool = False) -> dict[str, Any]:
+    """根据工作类型和来源构建主动回复事件并补充请求及任务关联。"""
     source = {
         SessionReplyWorkType.FOREGROUND_REPLY: "foreground",
         SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION: "confirmed_tool_execution",
@@ -130,6 +142,7 @@ def _metadata_with_work_order(
     *,
     update_session_context: bool = True,
 ) -> Any:
+    """按上下文更新范围筛选展示字段并补充工作与事件顺序。"""
     if not isinstance(metadata, dict):
         return metadata
     if update_session_context:

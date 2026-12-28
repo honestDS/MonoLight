@@ -41,12 +41,14 @@ class OrderedNotificationPublisher:
     """Publish notifications in order through one reconnectable sender task."""
 
     def __init__(self, client: NotificationClient) -> None:
+        """绑定通知客户端并初始化有序发送队列及字节统计。"""
         self._client = client
         self._queue: asyncio.Queue[tuple[Notification, bytes]] = asyncio.Queue()
         self._sender_task: asyncio.Task[None] | None = None
         self._pending_bytes = 0
 
     def start(self) -> None:
+        """创建实时流发送任务。"""
         if self._sender_task is not None and not self._sender_task.done():
             return
         self._sender_task = asyncio.create_task(
@@ -55,6 +57,7 @@ class OrderedNotificationPublisher:
         )
 
     def enqueue(self, notification: Notification) -> bool:
+        """序列化通知数据并按单条和队列字节预算接收待发布项。"""
         try:
             data_bytes = json.dumps(
                 notification.data,
@@ -87,9 +90,11 @@ class OrderedNotificationPublisher:
         return True
 
     async def flush(self) -> None:
+        """等待当前发送队列全部处理完成。"""
         await self._queue.join()
 
     async def stop(self) -> None:
+        """在收尾时限内处理发送队列并结束任务、释放积累项。"""
         task = self._sender_task
         if task is None:
             self._discard_queued_items()
@@ -115,11 +120,13 @@ class OrderedNotificationPublisher:
             self._discard_queued_items()
 
     async def _send_loop(self) -> None:
+        """依次取得队列项并交给连接发送流程。"""
         while True:
             item = await self._queue.get()
             await self._send_connection(item)
 
     async def _send_connection(self, item: tuple[Notification, bytes]) -> None:
+        """通过当前发布连接顺序处理通知并完成队列项记账。"""
         current_item: tuple[Notification, bytes] | None = item
         try:
             async with self._client.publisher() as publish:
@@ -161,6 +168,7 @@ class OrderedNotificationPublisher:
         notification: Notification,
         data_bytes: bytes,
     ) -> None:
+        """按帧大小选择整条通知发送或分包发送。"""
         try:
             encode_frame(PublishFrame(notification=notification))
         except NotificationProtocolError as error:
@@ -177,6 +185,7 @@ class OrderedNotificationPublisher:
         notification: Notification,
         data_bytes: bytes,
     ) -> None:
+        """按字节切分通知数据并以共同关联标识顺序发送分包。"""
         correlation_id = str(uuid4())
         chunk_count = (len(data_bytes) + NOTIFICATION_STREAM_CHUNK_BYTES - 1) // NOTIFICATION_STREAM_CHUNK_BYTES
 
@@ -198,10 +207,12 @@ class OrderedNotificationPublisher:
             await publish(chunk_notification)
 
     def _finish_item(self, item: tuple[Notification, bytes]) -> None:
+        """扣减待发送字节并完成队列项计数。"""
         self._pending_bytes -= len(item[1])
         self._queue.task_done()
 
     def _discard_queued_items(self) -> None:
+        """释放积累队列项并同步发送计数。"""
         while True:
             try:
                 item = self._queue.get_nowait()
@@ -214,6 +225,7 @@ class NotificationStreamInbox:
     """Keep ordered notification deliveries and reassemble bounded stream chunks."""
 
     def __init__(self) -> None:
+        """初始化顺序通知、分包组装缓存与字节预算状态。"""
         self._event = asyncio.Event()
         self._notifications: list[tuple[Notification, int]] = []
         self._stream_chunks: dict[tuple[str, str], _StreamAssembly] = {}
@@ -222,6 +234,7 @@ class NotificationStreamInbox:
         self._event.set()
 
     def wake(self, notification: Notification | None = None) -> None:
+        """接收普通通知或分包，或重置缓存并触发全量核对。"""
         if notification is None:
             self._notifications.clear()
             self._stream_chunks.clear()
@@ -237,6 +250,7 @@ class NotificationStreamInbox:
         self._wake_notification(notification)
 
     def take(self) -> NotificationBatch:
+        """返回已组装通知批次并释放对应接收字节额度。"""
         full_scan = self._full_scan
         notifications = tuple(item[0] for item in self._notifications)
         for _, data_size in self._notifications:
@@ -247,6 +261,7 @@ class NotificationStreamInbox:
         return NotificationBatch(full_scan=full_scan, notifications=notifications)
 
     async def wait(self, timeout: float | None) -> bool:
+        """等待通知到达并返回唤醒结果。"""
         if timeout is None:
             await self._event.wait()
             return True
@@ -258,6 +273,7 @@ class NotificationStreamInbox:
         return True
 
     def _wake_notification(self, notification: Notification) -> None:
+        """校验普通通知大小和接收额度后按序入箱。"""
         try:
             data_bytes = json.dumps(
                 notification.data,
@@ -284,6 +300,7 @@ class NotificationStreamInbox:
         self._event.set()
 
     def _wake_chunk(self, notification: Notification) -> None:
+        """校验分包字段、顺序和预算，集齐后还原通知数据并唤醒消费者。"""
         chunk_data = notification.data
         if set(chunk_data) != {"stream_chunk", "index", "count"}:
             self._overflow()
@@ -378,6 +395,7 @@ class NotificationStreamInbox:
 
     @staticmethod
     def _same_header(first: Notification, next_notification: Notification) -> bool:
+        """核对分包的主题、事件、来源、时间与资源范围一致。"""
         return (
             first.topic,
             first.event,
@@ -398,6 +416,7 @@ class NotificationStreamInbox:
 
     @staticmethod
     def _parse_finite_json_float(value: str) -> float:
+        """解析分包正文中的 JSON 浮点数并校验有限数值。"""
         parsed_value = float(value)
         if not math.isfinite(parsed_value):
             raise ValueError("non-finite JSON number")
@@ -405,9 +424,11 @@ class NotificationStreamInbox:
 
     @staticmethod
     def _reject_json_constant(value: str) -> None:
+        """检查分包正文中的 JSON 数字常量并给出标准格式校验提示。"""
         raise ValueError(f"non-standard JSON number: {value}")
 
     def _overflow(self) -> None:
+        """重置接收与组装缓存并唤醒消费者进行全量核对。"""
         self._notifications.clear()
         self._stream_chunks.clear()
         self._buffered_bytes = 0

@@ -1,3 +1,7 @@
+"""
+按会话来源整理事件正文与工具提示，协调 Web 通知和平台发件箱，并提供回复结束通知及会话活动投递锁。
+"""
+
 import asyncio
 import hashlib
 import json
@@ -34,6 +38,7 @@ logger = get_logger(__name__)
 
 @lru_cache(maxsize=1)
 def get_outbound_text_policy_registry():
+    """缓存按平台来源登记的出站文本策略。"""
     from app.adapters.weixin_openclaw.outbound import WEIXIN_OPENCLAW_OUTBOUND_TEXT_POLICY
 
     return build_outbound_text_policy_registry(
@@ -42,10 +47,12 @@ def get_outbound_text_policy_registry():
 
 
 def normalize_outbox_event(event: dict[str, Any]) -> dict[str, Any]:
+    """将事件转换为适合 JSON 保存的独立数据。"""
     return json.loads(json.dumps(event, ensure_ascii=False, default=str))
 
 
 def _has_proactive_reply_tool_history(event: dict[str, Any]) -> bool:
+    """判断主动回复历史是否包含助手工具调用。"""
     history = event.get("history")
     if not isinstance(history, list):
         return False
@@ -53,6 +60,7 @@ def _has_proactive_reply_tool_history(event: dict[str, Any]) -> bool:
 
 
 def _has_deliverable_reply_payload(event: dict[str, Any]) -> bool:
+    """判断回复是否含可发送正文或文件。"""
     content = event.get("content")
     if isinstance(content, str):
         if content.strip():
@@ -63,12 +71,14 @@ def _has_deliverable_reply_payload(event: dict[str, Any]) -> bool:
 
 
 def _get_session_event_delivery(event: dict[str, Any]) -> MessagePlatformOutboxDelivery:
+    """按回复活动或主消息选择投递类别。"""
     if event.get("type") == "reply_activity":
         return MessagePlatformOutboxDelivery.AUXILIARY
     return MessagePlatformOutboxDelivery.PRIMARY
 
 
 async def _get_message_platform_language(uid: str, session_id: str, source: str) -> str:
+    """读取会话绑定平台语言并应用默认语言。"""
     async with AsyncSessionLocal() as db:
         platform = await message_platform_crud.get_platform_for_session(
             db,
@@ -80,6 +90,7 @@ async def _get_message_platform_language(uid: str, session_id: str, source: str)
 
 
 def _resolve_event_identity(event: dict[str, Any]) -> dict[str, Any]:
+    """按事件、后台任务或定时触发信息确定通知身份。"""
     event_type = str(event.get("type") or "")
     event_source = str(event.get("source") or "")
     if event.get("event_id") is not None:
@@ -98,6 +109,7 @@ def _resolve_event_identity(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_outbox_dedupe_key(uid: str, session_id: str, source: str, event: dict[str, Any]) -> str:
+    """由用户、会话、来源和事件身份生成重复投递识别键。"""
     payload = json.dumps(
         {
             "uid": uid,
@@ -113,6 +125,7 @@ def build_outbox_dedupe_key(uid: str, session_id: str, source: str, event: dict[
 
 
 async def _send_session_event_for_session(uid: str, session_id: str, event: dict[str, Any], session: Any) -> None:
+    """整理正文与工具展示后按来源写入 Web 事件或平台发件箱。"""
     source = "http"
     if session is not None and session.source:
         source = session.source
@@ -179,12 +192,14 @@ async def _send_session_event_for_session(uid: str, session_id: str, event: dict
 
 
 async def send_session_event(uid: str, session_id: str, event: dict[str, Any]) -> None:
+    """读取会话并提交对应来源的事件通知。"""
     async with AsyncSessionLocal() as db:
         session = await session_crud.get_by_session_id(db, session_id)
     await _send_session_event_for_session(uid, session_id, event, session)
 
 
 async def get_session_activity_delivery_lock(uid: str, session_id: str) -> AsyncFileLock:
+    """创建按用户会话区分的跨进程活动投递文件锁。"""
     await asyncio.to_thread(TEMP_DIR.mkdir, parents=True, exist_ok=True)
     payload = json.dumps([uid, session_id], ensure_ascii=False, separators=(",", ":"))
     lock_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -195,6 +210,7 @@ async def get_session_activity_delivery_lock(uid: str, session_id: str) -> Async
 
 
 async def send_session_completion_once(uid: str, session_id: str, source: str, *, db: AsyncSession) -> None:
+    """在同一平台用户的交互工作结束后限时发送完成提示，并持锁至事务结束。"""
     if is_web_session_source(source):
         return
 
@@ -222,6 +238,7 @@ async def send_session_completion_once(uid: str, session_id: str, source: str, *
             await lock.acquire()
 
             def _release_lock_after_transaction_end(session: Any, transaction: Any) -> None:
+                """在最外层事务结束时安排释放活动投递锁并移除监听。"""
                 if transaction.parent is not None:
                     return
                 loop = asyncio.get_running_loop()
@@ -245,6 +262,7 @@ async def send_session_completion_once(uid: str, session_id: str, source: str, *
 
 
 async def send_session_stream_event(uid: str, session_id: str, event: dict[str, Any]) -> None:
+    """将平台流中的工具开始与回复撤回事件转交会话通知。"""
     if event.get("type") not in {"tool_start", "response_retracted"}:
         return
 

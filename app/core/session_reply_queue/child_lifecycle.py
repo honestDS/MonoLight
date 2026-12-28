@@ -1,3 +1,7 @@
+"""
+协调子代理轮次结束、待确认与晚到输入，清理本轮交互终端资源，并保存结果快照和看板阶段记录。
+"""
+
 import hashlib
 import json
 from copy import deepcopy
@@ -36,6 +40,7 @@ async def _list_interactive_tool_call_ids(
     *,
     works: list[SessionReplyWorkItem],
 ) -> list[str]:
+    """分页读取轮次工作消息并汇总交互式终端调用标识。"""
     tool_call_ids: list[str] = []
     seen_tool_call_ids: set[str] = set()
     for work in works:
@@ -82,6 +87,7 @@ async def cleanup_child_terminals(
     round_works: list[SessionReplyWorkItem],
     failure_reason: str,
 ) -> list[int]:
+    """清理本轮工作创建的交互终端和观察结果，返回关联审计标识。"""
     interactive_tool_call_ids = await _list_interactive_tool_call_ids(db, works=round_works)
     if not interactive_tool_call_ids:
         return []
@@ -137,6 +143,7 @@ async def prepare_child_completion(
     result_message_id: int | None,
     skip_reply: bool,
 ) -> bool:
+    """在轮次结束前核对晚到消息，并按需保存当前结果后重新排队。"""
     if work.subagent_id is None:
         return False
 
@@ -211,6 +218,7 @@ async def prepare_child_completion(
 
 
 async def finish_child_work(db: AsyncSession, *, work: SessionReplyWorkItem) -> bool:
+    """核对轮次完成状态，协调待确认标记、终端收尾与结果看板持久化。"""
     if work.subagent_id is None:
         return False
 

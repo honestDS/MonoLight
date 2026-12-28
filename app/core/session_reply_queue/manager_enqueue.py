@@ -1,3 +1,7 @@
+"""
+创建前台回复、后台总结和独立工作队列记录，关联输入消息、可信身份及展示设置，并保留工作检索窗口。
+"""
+
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +60,7 @@ async def _retain_chat_search_window(
     work: SessionReplyWorkItem,
     message_id: int | None,
 ) -> None:
+    """按记忆设置保留当前工作聊天检索窗口，并刷新用户分词缓存。"""
     memory = ProfileConfig.model_validate(profile.configs or {}).memory
     if memory.enabled:
         await register_chat_search_window(
@@ -77,6 +82,7 @@ class SessionReplyEnqueue:
         audit_record_id: int | None,
         work: SessionReplyWorkItem,
     ) -> list[dict[str, Any]]:
+        """为 Web 提交按工具展示设置构建确认更新事件。"""
         if source not in {"http", "ws"} or audit_record_id is None:
             return []
         execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
@@ -93,6 +99,7 @@ class SessionReplyEnqueue:
         *,
         immediate_status: str,
     ) -> str:
+        """依据前序工作完成情况确定立即处理或排队状态。"""
         if not await session_reply_work_item_crud.has_nonterminal_predecessor(db, work):
             return immediate_status
         if immediate_status == "accepted":
@@ -117,6 +124,7 @@ class SessionReplyEnqueue:
         actor_uid: str | None = None,
         actor_username: str | None = None,
     ) -> tuple[InternalMessage, SessionReplyWorkItem]:
+        """提交前台输入并返回内部消息与对应回复工作。"""
         if not hasattr(db, "execute"):
             return await self._enqueue_foreground_message(
                 db,
@@ -171,6 +179,7 @@ class SessionReplyEnqueue:
         actor_uid: str | None = None,
         actor_username: str | None = None,
     ) -> tuple[InternalMessage, SessionReplyWorkItem]:
+        """保存或复用前台消息，创建工作并关联请求、身份、运行指引和检索范围。"""
         profile_id = profile.id if profile and profile.id else -1
         session = None
         if profile_id > 0:
@@ -277,6 +286,7 @@ class SessionReplyEnqueue:
         background_task_id: int,
         commit: bool = True,
     ) -> tuple[SessionReplyWorkItem, bool]:
+        """为后台工具结果创建或复用总结工作并保存当前语言。"""
         work, created = await session_reply_work_item_crud.enqueue(
             db,
             uid=uid,
@@ -311,6 +321,7 @@ class SessionReplyEnqueue:
         background_task_id: int,
         commit: bool = True,
     ) -> tuple[SessionReplyWorkItem, bool]:
+        """为后台结果创建或复用对话续接工作并保存当前语言。"""
         work, created = await session_reply_work_item_crud.enqueue(
             db,
             uid=uid,
@@ -348,6 +359,7 @@ class SessionReplyEnqueue:
         spec: AgentWorkSpec,
         commit: bool = True,
     ) -> tuple[SessionReplyWorkItem, bool]:
+        """核对任务说明和父工作关联，创建或复用具有专属上下文的独立工作。"""
         if spec.report_target == AgentWorkReportTarget.PARENT_WORK:
             if source_type != SessionReplySourceType.PARENT_WORK or str(source_id) != str(spec.parent_work_id):
                 raise ParameterException(ERR_SUBAGENT_CONTEXT_INVALID)

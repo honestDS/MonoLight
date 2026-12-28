@@ -1,3 +1,7 @@
+"""
+按消息分组收集连续输入，在静默间隔或最大等待时间到达后合并分发，并协调同组顺序与关闭收尾。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +36,7 @@ def _validate_collection_periods(
     quiet_period_seconds: float,
     max_wait_seconds: float,
 ) -> None:
+    """校验收集静默间隔和最大等待时间的取值关系。"""
     if quiet_period_seconds < 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_NON_NEGATIVE, field="quiet_period_seconds"))
     if max_wait_seconds <= 0:
@@ -55,6 +60,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
         merge: Callable[[MessageT, MessageT], MessageT],
         dispatch: Callable[[MessageT], Awaitable[None]],
     ) -> None:
+        """保存合并分发回调和时间设置并初始化分组及任务状态。"""
         _validate_collection_periods(quiet_period_seconds, max_wait_seconds)
 
         self._quiet_period_seconds = quiet_period_seconds
@@ -68,6 +74,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
         self._closed = False
 
     async def add(self, key: KeyT, message: MessageT) -> None:
+        """接收同组消息，按静默设置立即分发或合并后更新等待任务。"""
         now = time.monotonic()
         async with self._lock:
             if self._closed:
@@ -95,6 +102,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
             self._timer_tasks[key] = asyncio.create_task(self._wait_and_dispatch(key, pending.revision))
 
     async def set_quiet_period(self, quiet_period_seconds: float) -> None:
+        """更新静默间隔并立即分发当前积累消息。"""
         async with self._lock:
             if quiet_period_seconds == self._quiet_period_seconds:
                 return
@@ -106,6 +114,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
             await asyncio.gather(*timers, return_exceptions=True)
 
     async def flush(self, key: KeyT | None = None) -> None:
+        """分发指定组或全部积累消息并等待关联计时任务收尾。"""
         async with self._lock:
             timers = self._flush_pending(key)
 
@@ -113,6 +122,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
             await asyncio.gather(*timers, return_exceptions=True)
 
     def _flush_pending(self, key: KeyT | None) -> list[asyncio.Task[None]]:
+        """取出积累消息启动分发并取消关联计时任务。"""
         keys = [key] if key is not None else list(self._pending)
         timers: list[asyncio.Task[None]] = []
         for pending_key in keys:
@@ -126,6 +136,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
         return timers
 
     async def flush_and_wait(self, key: KeyT) -> None:
+        """分发指定组积累消息并等到该组分发任务结束。"""
         await self.flush(key)
         while True:
             async with self._lock:
@@ -138,6 +149,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def close(self) -> None:
+        """结束收集并完成全部积累消息的分发。"""
         async with self._lock:
             if self._closed:
                 return
@@ -149,6 +161,7 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _wait_and_dispatch(self, key: KeyT, revision: int) -> None:
+        """等待静默或最大时限后取出当前批次并启动分发。"""
         try:
             async with self._lock:
                 pending = self._pending.get(key)
@@ -179,16 +192,19 @@ class InboundMessageCollector[KeyT: Hashable, MessageT]:
             raise
 
     def _start_dispatch(self, key: KeyT, message: MessageT) -> None:
+        """登记分组分发任务及完成回调。"""
         group = self._dispatch_by_key.setdefault(key, _KeyDispatch())
         task = asyncio.create_task(self._dispatch_in_order(group, message))
         group.tasks.add(task)
         task.add_done_callback(lambda completed: self._complete_dispatch(key, group, completed))
 
     async def _dispatch_in_order(self, group: _KeyDispatch, message: MessageT) -> None:
+        """在同组锁内依次调用消息分发回调。"""
         async with group.lock:
             await self._dispatch(message)
 
     def _complete_dispatch(self, key: KeyT, group: _KeyDispatch, task: asyncio.Task[None]) -> None:
+        """释放已结束任务和空闲分组，并收集任务执行结果。"""
         group.tasks.discard(task)
         if not group.tasks and self._dispatch_by_key.get(key) is group:
             self._dispatch_by_key.pop(key)

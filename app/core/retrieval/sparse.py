@@ -1,3 +1,7 @@
+"""
+按查询关键词与片段分词语料执行 BM25 排序，生成携带相关度和排名的检索候选。
+"""
+
 from app.core.retrieval.schemas import RetrievalChunk, RetrievalHit
 from app.core.retrieval.tokenizer import tokenize_for_sparse_search
 
@@ -9,6 +13,7 @@ def bm25_search(
     *,
     tokenized_corpus: list[list[str]] | None = None,
 ) -> list[RetrievalHit]:
+    """复用或生成片段分词，按相关度及关键词重合度排序并返回指定数量候选。"""
     if tokenized_corpus is not None and len(tokenized_corpus) != len(chunks):
         raise ValueError("tokenized_corpus length must match chunks")
 

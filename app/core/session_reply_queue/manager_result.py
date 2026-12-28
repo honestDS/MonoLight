@@ -1,3 +1,7 @@
+"""
+提供回复工作状态、完成结果和会话流的查询与等待，协同持久化历史及实时通知按工作顺序恢复交付。
+"""
+
 import asyncio
 from contextlib import AsyncExitStack
 from typing import Any
@@ -47,6 +51,7 @@ class SessionReplyResult:
         events: list[SessionReplyStreamEvent],
         work: SessionReplyWorkItem,
     ) -> dict[int, MessageType]:
+        """汇总轮次结束事件引用的助手消息类型，供流恢复展示。"""
         message_ids: set[int] = set()
         for item in events:
             message_id = item.event.get("message_id")
@@ -67,6 +72,7 @@ class SessionReplyResult:
         uid: str,
         is_admin: bool = False,
     ) -> dict:
+        """核对访问范围并读取合并目标的状态、结果及可展示工具回执。"""
         original_work = await session_reply_work_item_crud.get(db, work_id)
         if original_work is None or (not is_admin and original_work.uid != uid):
             raise ResourceNotFoundException(ERR_SESSION_REPLY_WORK_NOT_FOUND)
@@ -168,6 +174,7 @@ class SessionReplyResult:
         stream_hub: SessionReplyStreamHub | None = None,
         stream_inbox: NotificationStreamInbox | None = None,
     ):
+        """为会话建立可选实时订阅并持续返回续读事件。"""
         async with AsyncExitStack() as stack:
             if stream_inbox is None and stream_hub is not None:
                 stream_inbox = await stack.enter_async_context(stream_hub.subscribe(uid, session_id))
@@ -193,6 +200,7 @@ class SessionReplyResult:
         delivered_event_sequence_by_work_id: dict[int, int] | None,
         stream_inbox: NotificationStreamInbox | None,
     ):
+        """按工作先后顺序续读会话回复并维护已交付事件位置。"""
         from app.providers.database import AsyncSessionLocal
 
         if delivered_event_sequence_by_work_id is None:
@@ -256,6 +264,7 @@ class SessionReplyResult:
                 yield response_event
 
     async def wait_for_result(self, work_id: int) -> dict[str, Any]:
+        """等待合并后的工作目标结束并返回带身份的结果或对应业务提示。"""
         from app.providers.database import AsyncSessionLocal
 
         while True:
@@ -288,6 +297,7 @@ class SessionReplyResult:
         include_turn_message_types: bool = False,
         stream_inbox: NotificationStreamInbox | None = None,
     ):
+        """按接入方式提供持久化事件流或与实时通知合并的回复流。"""
         if stream_inbox is None:
             async for event in self._wait_for_persisted_stream(
                 work_id,
@@ -337,6 +347,7 @@ class SessionReplyResult:
         include_turn_message_types: bool = False,
         wakeup: asyncio.Event | None = None,
     ):
+        """按事件位置读取工作历史，结合当前工作状态返回挂起、完成或结束通知。"""
         from app.providers.database import AsyncSessionLocal
 
         target_work_id = work_id

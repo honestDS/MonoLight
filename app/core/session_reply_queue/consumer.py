@@ -1,3 +1,7 @@
+"""
+消费前台回复与独立工作队列，依据通知范围和并发配置领取工作，维护运行租约、到期恢复及回复与子代理历史清理。
+"""
+
 import asyncio
 import time
 import uuid
@@ -59,6 +63,7 @@ logger = get_logger(__name__)
 
 
 def _resource_id(notification: Notification, resource_type: str) -> int | None:
+    """提取指定类型通知资源的正整数标识。"""
     resource = notification.resource
     if resource is None or resource.type != resource_type:
         return None
@@ -73,6 +78,7 @@ def _resource_id(notification: Notification, resource_type: str) -> int | None:
 
 class SessionReplyConsumer:
     def __init__(self, *, stream_publisher: Callable[[Notification], bool] | None = None) -> None:
+        """初始化消费任务、运行占用、输入唤醒与清理进度。"""
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._running: dict[int, tuple[asyncio.Task, str]] = {}
@@ -85,6 +91,7 @@ class SessionReplyConsumer:
         self._stream_publisher = stream_publisher
 
     def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task:
+        """接入通知收件箱并启动回复工作消费循环。"""
         if self._task and not self._task.done():
             return self._task
         self._stop_event.clear()
@@ -98,6 +105,7 @@ class SessionReplyConsumer:
         return self._task
 
     async def stop(self) -> None:
+        """结束消费与已领取工作任务并清理运行跟踪。"""
         self._stop_event.set()
         if self._task:
             self._task.cancel()
@@ -112,12 +120,14 @@ class SessionReplyConsumer:
         self._input_wakeups.clear()
 
     def _discard_completed(self, work_id: int, finished_task: asyncio.Task) -> None:
+        """释放已结束工作的本地跟踪并唤醒后续领取。"""
         task_entry = self._running.get(work_id)
         if task_entry is not None and task_entry[0] is finished_task:
             self._running.pop(work_id, None)
             self._inbox.wake()
 
     def _wake_input_wakeups(self, session_ids: set[str] | None) -> None:
+        """按会话范围唤醒等待新输入的执行任务。"""
         for session_id, event in self._input_wakeups.values():
             if session_ids is not None and session_id not in session_ids:
                 continue
@@ -129,6 +139,7 @@ class SessionReplyConsumer:
         session_ids: set[str] | None = None,
         profile_ids: set[int] | None = None,
     ) -> int:
+        """读取全局和配置并发额度，分别领取前台与独立工作并启动执行。"""
         if session_ids == set() and profile_ids == set():
             return 0
 
@@ -181,6 +192,7 @@ class SessionReplyConsumer:
         return claimed_count
 
     async def _check_running_claims(self, claims: dict[int, str], *, now: float, renew: bool) -> None:
+        """核对或续期运行占用，并结束已释放执行权对应的本地任务。"""
         if not claims:
             return
 
@@ -217,6 +229,7 @@ class SessionReplyConsumer:
                 task_entry[0].cancel()
 
     async def _dispatch_scope(self, batch: NotificationBatch) -> tuple[set[str] | None, set[int] | None]:
+        """从通知批次推导会话和配置领取范围或全量核对标记。"""
         if batch.full_scan:
             return None, None
         if not batch.notifications:
@@ -256,6 +269,7 @@ class SessionReplyConsumer:
         return session_ids, profile_ids
 
     async def _run(self) -> None:
+        """按通知与到期时间协调领取、租约核对、恢复和历史清理。"""
         loop = asyncio.get_running_loop()
         next_available_at = float("inf")
         while not self._stop_event.is_set():
@@ -433,6 +447,7 @@ class SessionReplyConsumer:
             await reconcile_child_work(db)
 
     async def _cleanup_terminal_items_if_due(self, now: float) -> None:
+        """到达清理时间后依次维护子代理、回复工作与通知历史。"""
         if now < self._next_cleanup_at:
             return
         self._next_cleanup_at = now + SESSION_REPLY_CLEANUP_INTERVAL_SECONDS
@@ -441,6 +456,7 @@ class SessionReplyConsumer:
         await self._cleanup_subagent_notifications()
 
     async def _cleanup_subagent_data(self) -> None:
+        """按数量和轮次保留设置分批清理子代理历史。"""
         async with AsyncSessionLocal() as db:
             settings = await system_setting_crud.get_runtime_settings(db)
         cleanup_counts = {
@@ -471,6 +487,7 @@ class SessionReplyConsumer:
             logger.bind(**cleanup_counts).info("Subagent data cleaned")
 
     async def _cleanup_terminal_items(self) -> None:
+        """在单轮额度内分批清理已结束工作的流事件、消息和检查点。"""
         work_item_count = 0
         stream_event_count = 0
         sequence_count = 0
@@ -508,6 +525,7 @@ class SessionReplyConsumer:
             ).info("Session reply data cleaned")
 
     async def _cleanup_subagent_notifications(self) -> None:
+        """按扫描进度分批清理已释放引用的子代理通知消息。"""
         deleted_count = 0
         scanned_count = 0
         remaining = SUBAGENT_NOTIFICATION_CLEANUP_MAX_SCAN_PER_RUN

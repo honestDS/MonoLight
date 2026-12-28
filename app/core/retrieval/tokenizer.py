@@ -1,3 +1,7 @@
+"""
+提取英文、数字与中文检索关键词，统一文本大小写并整理适合关键词搜索的分词列表。
+"""
+
 import re
 
 import jieba
@@ -7,6 +11,7 @@ _ASCII_WORD_PATTERN = re.compile(r"[A-Za-z0-9_]+")
 
 
 def tokenize_for_sparse_search(text: str) -> list[str]:
+    """先提取英文数字词，再切分其余文本并保留有效词条。"""
     if not text:
         return []
 

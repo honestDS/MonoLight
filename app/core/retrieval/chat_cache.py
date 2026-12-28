@@ -1,3 +1,7 @@
+"""
+将主会话可召回消息整理为检索片段，维护分词缓存和工作检索窗口，并按当前配置及保留窗口更新聊天语料。
+"""
+
 import asyncio
 from functools import partial
 
@@ -14,6 +18,7 @@ from app.models.profile import ProfileConfig
 
 
 def build_chat_history_chunks(raw_messages: list[Message]) -> list[RetrievalChunk]:
+    """筛选主会话用户与助手正文，提取可检索内容并按消息标识倒序生成片段。"""
     recallable_messages = []
     raw_messages_by_id = {}
     for message in raw_messages:
@@ -80,6 +85,7 @@ async def _load_chat_token_corpus(
     raw_messages: list[Message],
     chunks: list[RetrievalChunk],
 ) -> list[list[str]]:
+    """按内容快照复用或生成分词语料，并将更新项写入聊天缓存。"""
     message_snapshots = {}
     for message in raw_messages:
         if message.id is None:
@@ -130,6 +136,7 @@ async def _refresh_chat_history_cache(
     uid: str,
     extra_window: tuple[int | None, int] | None = None,
 ) -> bool:
+    """根据记忆配置和活动检索窗口刷新语料，清理窗口外缓存。"""
     profiles = await search_token_crud.list_chat_profiles(db, uid=uid)
     max_candidate_k = 0
     for profile_configs in profiles:
@@ -213,6 +220,7 @@ async def merge_chat_search_windows(
     source_work_ids: list[int],
     before_message_id: int,
 ) -> None:
+    """通过缓存事务协调合并来源工作检索窗口。"""
     await run_search_cache_operation(
         db,
         partial(
@@ -235,6 +243,7 @@ async def _merge_chat_search_windows(
     source_work_ids: list[int],
     before_message_id: int,
 ) -> None:
+    """合并工作窗口后刷新对应用户的聊天语料缓存。"""
     await search_token_crud.merge_chat_windows(
         db,
         uid=uid,

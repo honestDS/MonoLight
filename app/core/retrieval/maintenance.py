@@ -1,3 +1,7 @@
+"""
+分批维护用户聊天和向量集合的检索分词缓存，按数据版本推进扫描，并协调数据库繁忙重试与停止信号。
+"""
+
 import asyncio
 import sqlite3
 
@@ -21,12 +25,14 @@ logger = get_logger(__name__)
 
 
 async def _rebuild_account(uid: str, *, session_factory) -> None:
+    """在独立会话刷新指定用户聊天分词缓存并提交。"""
     async with session_factory() as db:
         await refresh_chat_history_cache(db, uid=uid, strict=True)
         await db.commit()
 
 
 async def _rebuild_account_with_retry(uid: str, stop_event: asyncio.Event, *, session_factory) -> None:
+    """根据数据库繁忙状态和停止信号协调用户缓存重建尝试。"""
     retry_count = 0
     while True:
         try:
@@ -57,6 +63,7 @@ async def _rebuild_collection(
     *,
     session_factory,
 ) -> bool:
+    """分页补齐集合分词缓存，按集合版本变化重扫并返回本轮处理结果。"""
     offset = 0
     scan_generation: int | None = None
     while True:
@@ -117,6 +124,7 @@ async def _rebuild_search_token_cache_pass(
     *,
     session_factory=AsyncSessionLocal,
 ) -> bool:
+    """分批遍历用户与来源集合，完成一次检索缓存维护并汇总处理结果。"""
     pass_succeeded = True
     after_uid = None
     while True:
@@ -186,6 +194,7 @@ async def rebuild_search_token_cache(
     *,
     session_factory=AsyncSessionLocal,
 ) -> None:
+    """执行缓存维护轮次，按处理结果和停止信号安排后续尝试。"""
     while True:
         if stop_event.is_set():
             return

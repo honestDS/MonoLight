@@ -1,3 +1,7 @@
+"""
+记录回复相关模型请求明细与会话累计用量，按工作顺序维护展示元数据，并协调辅助请求的用量归属。
+"""
+
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -48,6 +52,7 @@ class _ProviderUsagePersistenceResult:
 
 
 def _without_provider_usage_fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    """提取对外展示的请求元数据字段。"""
     filtered_metadata: dict[str, Any] = {}
     for key, value in metadata.items():
         if key.startswith("_provider_"):
@@ -57,6 +62,7 @@ def _without_provider_usage_fields(metadata: dict[str, Any]) -> dict[str, Any]:
 
 
 def _validated_provider_request_id(metadata: dict[str, Any]) -> str | None:
+    """规范模型提供商请求标识并校验长度。"""
     request_id = metadata.get(PROVIDER_REQUEST_ID_METADATA_KEY)
     request_id = request_id.strip() if isinstance(request_id, str) else ""
     if not request_id or len(request_id) > 64:
@@ -69,6 +75,7 @@ def _incoming_work_metadata_is_current(
     work: SessionReplyWorkItem,
     metadata: dict[str, Any],
 ) -> bool:
+    """比较工作和事件顺序，判断请求元数据是否属于当前展示位置。"""
     current_work_sequence_no = session.llm_request_metadata_work_sequence_no
     if current_work_sequence_no is None:
         return True
@@ -84,6 +91,7 @@ async def _persist_session_reply_provider_usage(
     request_purpose: ProviderUsageType,
     update_session_context: bool = True,
 ) -> _ProviderUsagePersistenceResult | None:
+    """按请求身份保存用量明细、累计主对话用量并维护当前会话元数据。"""
     provider_usage = extract_provider_request_usage(metadata)
     has_token_usage = provider_usage is not None
     if provider_usage is None:
@@ -205,6 +213,7 @@ async def _persist_session_reply_provider_usage_reliably(
     request_purpose: ProviderUsageType,
     update_session_context: bool = True,
 ) -> _ProviderUsagePersistenceResult | None:
+    """将用量保存安排为独立任务并在调用结束前完成持久化收尾。"""
     operation = asyncio.create_task(
         _persist_session_reply_provider_usage(
             metadata,
@@ -233,6 +242,7 @@ async def _persist_interactive_work_request_metadata(
     request_purpose: ProviderUsageType = ProviderUsageType.MAIN_DIALOGUE,
     update_session_context: bool = True,
 ) -> _ProviderUsagePersistenceResult | None:
+    """按交互工作请求用途和上下文范围保存用量信息。"""
     return await _persist_session_reply_provider_usage_reliably(
         metadata,
         work=work,
@@ -275,6 +285,7 @@ async def _generate_auxiliary_reply_with_request_metadata(
     seen_provider_request_ids: set[str] = set()
 
     async def persist_request_metadata(metadata: dict[str, Any]) -> None:
+        """汇总当前辅助工作输出用量，保存请求明细并刷新展示元数据。"""
         nonlocal latest_request_metadata, session_total_output_tokens, session_total_input_tokens, session_total_cached_tokens
         nonlocal work_output_tokens
         metadata = {

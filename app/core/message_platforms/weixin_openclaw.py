@@ -1,3 +1,7 @@
+"""
+协调微信 OpenClaw 平台的消息轮询、连续输入收集与确认分发，维护适配器配置和会话上下文凭证，并交由适配器发送回复活动及会话事件。
+"""
+
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
@@ -26,11 +30,13 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
     sources = frozenset({"weixin-openclaw"})
 
     def __init__(self) -> None:
+        """初始化回复活动适配器、会话关联与访问锁。"""
         self._activity_adapters: dict[int, tuple[tuple, WeixinOpenClawAdapter]] = {}
         self._activity_sessions: dict[tuple[str, str], tuple[int, str]] = {}
         self._activity_lock = asyncio.Lock()
 
     async def run(self, platform_id: int) -> None:
+        """依据当前配置轮询并收集入站消息，持久化同步状态，协调重连与资源收尾。"""
         adapter: WeixinOpenClawAdapter | None = None
         adapter_signature: tuple | None = None
         collector: InboundMessageCollector[tuple[str, str], WeixinOpenClawMessage] | None = None
@@ -59,6 +65,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                         adapter_signature = next_signature
 
                         async def dispatch_collected(message: WeixinOpenClawMessage) -> None:
+                            """将收集后的消息交给当前适配器处理。"""
                             await self._handle_message(
                                 adapter,
                                 message,
@@ -138,10 +145,12 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
         adapter_signature: tuple | None,
         use_stream_dispatch: bool,
     ) -> None:
+        """保存平台上下文凭证并通过共用入站流程分发消息。"""
         try:
             await self._save_context_token(platform_id, message, adapter_signature=adapter_signature)
 
             async def runtime_validator() -> bool:
+                """校验当前处理所用适配器配置仍与平台记录一致。"""
                 try:
                     return await self._is_current_adapter(platform_id, adapter_signature)
                 except Exception as exc:
@@ -171,6 +180,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             logger.bind(uid=uid, session_id=message.session_id).exception("message platform message handling failed")
 
     def is_pollable(self, platform: MessagePlatform | None) -> bool:
+        """检查平台启用、连接状态、所属用户及访问凭证等轮询条件。"""
         if platform is None or platform.id is None:
             return False
         if not platform.is_enabled:
@@ -187,6 +197,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
 
     @staticmethod
     def _build_adapter(platform: MessagePlatform) -> WeixinOpenClawAdapter:
+        """从平台配置与运行状态创建微信适配器。"""
         config = normalize_weixin_openclaw_config(platform.config)
         state = platform.state or {}
         return WeixinOpenClawAdapter(
@@ -208,6 +219,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
 
     @staticmethod
     def _adapter_signature(platform: MessagePlatform) -> tuple:
+        """提取决定适配器复用的账号、连接和媒体参数。"""
         config = normalize_weixin_openclaw_config(platform.config)
         return (
             platform.uid,
@@ -222,10 +234,12 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
         )
 
     async def _close_platform_activity(self, platform_id: int) -> None:
+        """在活动锁内关闭平台关联回复活动资源。"""
         async with self._activity_lock:
             await self._close_platform_activity_locked(platform_id)
 
     async def _close_platform_activity_locked(self, platform_id: int) -> None:
+        """清理平台会话活动关联并关闭复用适配器。"""
         for scope, activity in tuple(self._activity_sessions.items()):
             if activity[0] == platform_id:
                 self._activity_sessions.pop(scope, None)
@@ -235,6 +249,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
         await activity_entry[1].close()
 
     async def _mark_error(self, platform_id: int, error: str, *, adapter_signature: tuple | None = None) -> None:
+        """在当前配置匹配时保存平台连接状态与运行提示。"""
         async with AsyncSessionLocal() as db:
             platform = await message_platform_crud.get_for_update(db, platform_id=platform_id)
             if not self.is_pollable(platform):
@@ -245,6 +260,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             await message_platform_crud.update_runtime_state(db, platform=platform, status=MessagePlatformStatus.ERROR, last_error=error[:1000])
 
     async def _is_current_adapter(self, platform_id: int, adapter_signature: tuple | None) -> bool:
+        """核对平台轮询条件及适配器配置标识。"""
         if adapter_signature is None:
             return False
         async with AsyncSessionLocal() as db:
@@ -259,6 +275,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
 
     @asynccontextmanager
     async def _build_session_adapter(self, uid: str, session_id: str, source: str, *, retain_for_activity: bool = False):
+        """核对会话平台绑定与目标用户，提供临时或活动复用适配器并协调释放。"""
         async with AsyncSessionLocal() as db:
             platform = await message_platform_crud.get_platform_for_session(db, uid=uid, session_id=session_id, source=source)
             if platform is None or platform.status != MessagePlatformStatus.CONNECTED or not self.is_pollable(platform):
@@ -291,6 +308,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                 await adapter.close()
 
     async def _get_activity_adapter(self, platform: MessagePlatform) -> WeixinOpenClawAdapter:
+        """按配置复用或更新平台活动适配器并恢复上下文凭证。"""
         assert platform.id is not None
         platform_id = platform.id
         signature = self._adapter_signature(platform)
@@ -308,6 +326,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
 
     @staticmethod
     def _restore_context_tokens(adapter: WeixinOpenClawAdapter, platform: MessagePlatform) -> None:
+        """将已保存的平台用户上下文凭证恢复到适配器。"""
         context_tokens = (platform.state or {}).get("context_tokens")
         if not isinstance(context_tokens, dict):
             return
@@ -320,6 +339,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
         *,
         adapter_signature: tuple | None,
     ) -> None:
+        """在当前配置匹配时保存入站用户的最新上下文凭证。"""
         if not message.context_token or adapter_signature is None:
             return
         async with AsyncSessionLocal() as db:
@@ -338,6 +358,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             await message_platform_crud.update_runtime_state(db, platform=platform, state={"context_tokens": context_tokens})
 
     async def _send_temporary_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        """使用临时会话适配器发送事件并释放连接。"""
         async with self._build_session_adapter(uid, session_id, source) as session_adapter:
             if session_adapter is None:
                 return False
@@ -345,6 +366,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             return await adapter.send_session_event(uid, session_id, event, message_platform_user_id=user_id)
 
     async def _send_activity_thinking(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        """复用活动适配器发送思考状态并登记会话关联。"""
         async with self._build_session_adapter(uid, session_id, source, retain_for_activity=True) as session_adapter:
             if session_adapter is None:
                 return False
@@ -353,6 +375,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             return await adapter.send_session_event(uid, session_id, event, message_platform_user_id=user_id)
 
     async def _send_activity_completed(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        """清理同一平台用户的活动关联并发送完成状态。"""
         activity_session = self._activity_sessions.get((uid, session_id))
         if activity_session is None:
             return await self._send_temporary_event(uid, session_id, source, event)
@@ -374,12 +397,14 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
         event: dict[str, Any],
         reply_phase: str,
     ) -> bool:
+        """在活动锁内按回复阶段分配状态发送。"""
         async with self._activity_lock:
             if reply_phase == ReplyPhase.THINKING.value:
                 return await self._send_activity_thinking(uid, session_id, source, event)
             return await self._send_activity_completed(uid, session_id, source, event)
 
     async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+        """按会话来源和回复阶段选择活动或临时事件投递。"""
         if source not in self.sources:
             return False
         reply_phase = event.get("phase")

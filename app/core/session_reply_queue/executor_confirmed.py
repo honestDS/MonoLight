@@ -1,3 +1,7 @@
+"""
+承接用户已确认的工具执行，复核调用来源、系统操作与文件快照，维护审计回执、外部等待和后续对话上下文。
+"""
+
 import asyncio
 import json
 import socket
@@ -73,6 +77,7 @@ __all__ = []
 
 
 def _resolve_confirmed_tool_context_window_k(session) -> int:
+    """从会话请求信息确定已确认工具的上下文容量。"""
     metadata = getattr(session, "llm_request_metadata", None)
     context_window_tokens = metadata.get("context_window_tokens") if isinstance(metadata, dict) else None
     if isinstance(context_window_tokens, int) and not isinstance(context_window_tokens, bool) and context_window_tokens > 0:
@@ -81,6 +86,7 @@ def _resolve_confirmed_tool_context_window_k(session) -> int:
 
 
 def _resolve_confirmed_tool_model_scope(session) -> tuple[str | None, str | None]:
+    """读取已确认工具所需的模型与协议范围。"""
     metadata = getattr(session, "llm_request_metadata", None)
     if not isinstance(metadata, dict):
         return None, None
@@ -93,6 +99,7 @@ def _resolve_confirmed_tool_model_scope(session) -> tuple[str | None, str | None
 
 
 def _build_system_action_error(tool_name: str, error: str) -> str:
+    """生成系统操作执行校验的结构化提示。"""
     return json.dumps(
         {
             "status": "failed",
@@ -112,6 +119,7 @@ async def _prevalidate_system_actions(
     uid: str,
     actor_uid: str | None,
 ) -> dict[str, str]:
+    """逐项核对系统操作参数、确认快照与当前执行权限并返回校验提示。"""
     detail_by_original_id = {detail.original_tool_call_id: detail for detail in details}
     errors: dict[str, str] = {}
     for original_call, confirmed_call in zip(source_tool_calls, confirmed_calls, strict=True):
@@ -156,6 +164,7 @@ async def _source_invalid_confirmed_tool_response(
     claim_token: str,
     profile,
 ) -> dict[str, Any]:
+    """按来源校验结果更新确认记录，并生成辅助回复和用量信息。"""
     if record is not None and claim_token:
         await audit_crud.mark_source_message_invalid(
             db,
@@ -202,6 +211,7 @@ async def _append_confirmed_tool_result(
     original_tool_call_id: str,
     tool_result: InternalMessage,
 ) -> InternalMessage:
+    """替换待确认工具回执，登记后台结果关联并同步当前轮次消息。"""
     queued_background_task_id = get_queued_background_task_id(tool_result.content)
     if queued_background_task_id is not None:
         await ensure_session_reply_work_claim(replacement_state.db)
@@ -237,6 +247,7 @@ def _refresh_confirmed_frozen_tool_results(
     messages: list[InternalMessage] | None,
     pending_tool_results: dict[str, Message],
 ) -> list[InternalMessage] | None:
+    """按消息标识更新冻结上下文中的确认工具回执。"""
     if messages is None:
         return None
     refreshed_by_id: dict[int, InternalMessage] = {}
@@ -262,6 +273,7 @@ def _build_confirmed_wait_checkpoint(
     decision_message_id: int,
     decision_raw_message: str,
 ) -> dict[str, Any]:
+    """更新等待检查点中的工具回执并加入本次确认原文。"""
     checkpoint = dict(checkpoint or {})
     checkpoint_messages = [InternalMessage.model_validate(item) for item in checkpoint.get("messages", [])]
     checkpoint_messages = (
@@ -390,6 +402,7 @@ async def _execute_confirmed_tools(db, work: SessionReplyWorkItem, worker_id: st
         )
 
     async def _commit_and_notify_confirmation_tool_results(notify_audit_record_id: int) -> None:
+        """提交工具回执变更后发布确认结果更新。"""
         await db.commit()
         await notify_confirmation_tool_results(db, audit_record_id=notify_audit_record_id)
 

@@ -1,3 +1,7 @@
+"""
+读取子代理轮次当前工作与已保存结果，结合确认和执行状态生成查询快照，并核验可交付图像文件。
+"""
+
 import asyncio
 import json
 import time
@@ -39,6 +43,7 @@ async def load_child_work(
     subagent: Subagent,
     round_row: SubagentWork,
 ) -> SessionReplyWorkItem:
+    """读取轮次当前工作并核对子代理、用户、会话和配置归属。"""
     work = await reply_work_crud.get(db, round_row.current_work_id)
     if work is None:
         raise ParameterException(ERR_SUBAGENT_CONTEXT_INVALID)
@@ -49,6 +54,7 @@ async def load_child_work(
 
 
 async def _load_saved_message(db: AsyncSession, work: SessionReplyWorkItem) -> Message | None:
+    """按结果引用或工作识别键读取归属匹配的已保存消息。"""
     message = await db.get(Message, work.result_message_id) if work.result_message_id is not None else None
     if message is None or not (message.uid == work.uid and message.session_id == work.session_id and message.profile_id == work.profile_id and message.work_id in (work.id, None)):
         message = await message_crud.get_by_dedupe_key(db, _result_message_dedupe_key(work))
@@ -58,6 +64,7 @@ async def _load_saved_message(db: AsyncSession, work: SessionReplyWorkItem) -> M
 
 
 def _parse_audit_record_id(message: Message) -> int | None:
+    """从确认消息正文提取正整数审计标识。"""
     try:
         payload = json.loads(message.content or "{}")
     except json.JSONDecodeError:
@@ -75,6 +82,7 @@ def _parse_audit_record_id(message: Message) -> int | None:
 
 
 async def _failed_execution_is_unknown(db: AsyncSession, work: SessionReplyWorkItem) -> bool:
+    """核对已结束工作中的审计绑定与工具回执完整性，判断结果是否需要复核。"""
     if SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY in work.execution_state:
         return True
     checkpoint = await reply_work_crud.get_checkpoint(db, work.id)
@@ -98,6 +106,7 @@ async def _failed_execution_is_unknown(db: AsyncSession, work: SessionReplyWorkI
 
 
 def _add_verified_generated_image_paths(files: list[Any], uid: str) -> list[dict[str, Any]]:
+    """核验生成图像的用户归属、下载凭证及实际文件后补充路径。"""
     verified_files: list[dict[str, Any]] = []
 
     if not isinstance(uid, str) or not uid or "\x00" in uid or uid in {".", ".."} or PurePosixPath(uid).name != uid or PureWindowsPath(uid).name != uid:
@@ -134,6 +143,7 @@ def _add_verified_generated_image_paths(files: list[Any], uid: str) -> list[dict
 
 
 def _parse_saved_assistant_files(content: str | None) -> tuple[str, list[Any]] | None:
+    """从已保存助手文件正文提取文本和文件列表。"""
     try:
         payload = json.loads(content or "{}")
     except (TypeError, ValueError):
@@ -153,6 +163,7 @@ async def get_child_snapshot(
     subagent: Subagent,
     round_row: SubagentWork,
 ) -> dict[str, Any]:
+    """汇总轮次确认、运行和结束状态，结合已保存消息生成可查询快照。"""
     if isinstance(round_row.result, dict):
         return deepcopy(round_row.result)
 
@@ -254,6 +265,7 @@ async def get_child_snapshot(
 
 
 def build_subagent_work_result(subagent_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """将轮次快照整理为工具返回的状态、正文、文件和原因。"""
     result = {
         "subagent_id": subagent_id,
         "work_id": snapshot["work_id"],

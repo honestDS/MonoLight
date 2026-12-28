@@ -1,3 +1,7 @@
+"""
+锁定 Profile 引用的渠道，校验模型用途与分配所需配置，为默认配置、会话覆盖和平台绑定提供统一检查。
+"""
+
 from collections.abc import Mapping
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -166,6 +170,7 @@ async def validate_channel_configs(
 
 
 async def validate_profile_for_assignment(db: AsyncSession, profile: Profile) -> ProfileConfig:
+    """校验配置具备聊天规则且各渠道模型用途匹配，并返回结构化配置。"""
     cfg = ProfileConfig.model_validate(profile.configs)
     if not cfg.channel.chat_channel.rules:
         raise ParameterException(ERR_PROFILE_NO_CHAT_CHANNEL)
@@ -174,6 +179,7 @@ async def validate_profile_for_assignment(db: AsyncSession, profile: Profile) ->
 
 
 async def get_validated_profile_for_assignment(db: AsyncSession, *, profile_id: int, uid: str | None) -> Profile:
+    """按所属用户锁定配置并完成分配校验后返回配置记录。"""
     profile = await profile_crud.lock_for_runtime_use(
         db,
         profile_id=profile_id,

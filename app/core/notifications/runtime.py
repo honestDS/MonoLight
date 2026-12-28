@@ -30,6 +30,7 @@ class NotificationRuntime:
         bind: Engine | None = None,
         session_class: type[Session] = Session,
     ) -> None:
+        """装配事务与实时流发布器，初始化主题路由、监听及就绪状态。"""
         self.client = client
         self.publisher = TransactionNotificationPublisher(
             client,
@@ -44,6 +45,7 @@ class NotificationRuntime:
         self._subscriptions_frozen = False
 
     def subscribe(self, topics: Iterable[str]) -> NotificationInbox:
+        """为给定主题创建合并通知收件箱并登记进程路由。"""
         if self._subscriptions_frozen:
             raise RuntimeError("cannot_subscribe_after_start")
 
@@ -53,6 +55,7 @@ class NotificationRuntime:
         return inbox
 
     def subscribe_stream(self, topics: Iterable[str]) -> NotificationStreamInbox:
+        """为给定主题创建顺序流收件箱并登记进程路由。"""
         if self._subscriptions_frozen:
             raise RuntimeError("cannot_subscribe_after_start")
 
@@ -62,9 +65,11 @@ class NotificationRuntime:
         return inbox
 
     def publish_stream(self, notification: Notification) -> bool:
+        """将实时通知加入有序发布队列并返回接收结果。"""
         return self.stream_publisher.enqueue(notification)
 
     def start(self) -> None:
+        """启动发布器和订阅监听并固定本次运行的主题路由。"""
         if self._started:
             return
 
@@ -79,6 +84,7 @@ class NotificationRuntime:
         self._started = True
 
     async def _listen(self) -> None:
+        """接收连接就绪信号与通知，按主题唤醒进程收件箱。"""
         async for frame in self.client.listen(tuple(self.routes)):
             if isinstance(frame, ReadyFrame):
                 self.ready.set()
@@ -89,18 +95,22 @@ class NotificationRuntime:
                 inbox.wake(frame)
 
     def _wake_all(self) -> None:
+        """唤醒全部已登记收件箱进行全量核对。"""
         inboxes = dict.fromkeys(inbox for topic_inboxes in self.routes.values() for inbox in topic_inboxes)
         for inbox in inboxes:
             inbox.wake()
 
     async def wait_ready(self) -> None:
+        """等待订阅连接完成握手。"""
         await self.ready.wait()
 
     async def flush(self) -> None:
+        """等待事务和实时流发布队列处理完成。"""
         await self.publisher.flush()
         await self.stream_publisher.flush()
 
     async def stop(self) -> None:
+        """结束监听并依次关闭发布器，重置运行和就绪状态。"""
         task = self.listener_task
         try:
             if task is not None:
@@ -118,6 +128,7 @@ class NotificationRuntime:
                     self.ready.clear()
 
     async def __aenter__(self) -> NotificationRuntime:
+        """启动通知接入并提供上下文内实例。"""
         self.start()
         return self
 
@@ -127,6 +138,7 @@ class NotificationRuntime:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
+        """在上下文结束时关闭通知接入。"""
         await self.stop()
 
 
@@ -136,6 +148,7 @@ async def create_notification_runtime(
     bind: Engine | None = None,
     session_class: type[Session] = Session,
 ) -> NotificationRuntime:
+    """在线程中加载配置并按进程身份创建通知接入实例。"""
     config = await asyncio.to_thread(load_notification_config)
     client = NotificationClient(
         config,

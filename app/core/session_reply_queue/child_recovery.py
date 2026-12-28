@@ -1,3 +1,7 @@
+"""
+分批核对子代理轮次与父工作等待，处理到期确认和轮次结束，并补充结果交付唤醒。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.confirmation.lifecycle import expire_confirmation_by_session
@@ -14,6 +18,7 @@ __all__ = ["reconcile_child_work"]
 
 
 async def reconcile_child_work(db: AsyncSession) -> int:
+    """分批完成轮次状态核对和父工作结果续接，返回本次唤醒数量。"""
     after_id = 0
     while True:
         rounds = await subagent_crud.list_unfinished_rounds(db, after_id=after_id, limit=100)

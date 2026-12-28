@@ -1,3 +1,7 @@
+"""
+确定回复工作身份、请求标识和工具使用场景，构建提交事件与结果响应，并提供工作结束提示的读取和传递。
+"""
+
 import hashlib
 import json
 from datetime import datetime
@@ -50,6 +54,7 @@ WORK_RESULT_POLL_INTERVAL_SECONDS = 0.2
 
 
 def get_work_request_ids(work: SessionReplyWorkItem) -> list[str]:
+    """提取工作关联的有效请求标识并保持首次出现顺序。"""
     state = getattr(work, "execution_state", None)
     request_ids = state.get("request_ids") if isinstance(state, dict) else None
     if not isinstance(request_ids, list):
@@ -67,6 +72,7 @@ def merge_work_request_ids(
     *works: SessionReplyWorkItem,
     request_id: str | None = None,
 ) -> list[str]:
+    """合并多个工作与本次提交的请求标识。"""
     merged_request_ids: list[str] = []
     seen: set[str] = set()
     for work in works:
@@ -80,14 +86,17 @@ def merge_work_request_ids(
 
 
 def is_submission_queued(submission_status: str) -> bool:
+    """判断提交结果是否包含排队等待。"""
     return submission_status == "queued" or submission_status.endswith("_and_queued")
 
 
 async def is_scheduled_task_work(db: AsyncSession, work: SessionReplyWorkItem) -> bool:
+    """依据工作类别判断是否属于定时任务。"""
     return work.work_category == SessionReplyWorkCategory.SCHEDULED_TASK
 
 
 async def resolve_work_tool_workflow(db: AsyncSession, work: SessionReplyWorkItem) -> str:
+    """沿原确认来源追溯工作上下文，确定适用的工具使用场景。"""
     current_work = work
     visited_work_ids: set[int] = set()
     while True:
@@ -140,6 +149,7 @@ def build_input_accepted_event(
     work_id: int | None,
     submission_status: str,
 ) -> dict[str, Any]:
+    """构建用户输入已接收事件及工作关联。"""
     return {
         "type": "input_accepted",
         "session_id": session_id,
@@ -150,6 +160,7 @@ def build_input_accepted_event(
 
 
 def get_tool_call_visibility(session: Any | None, source: str) -> tuple[bool, bool]:
+    """按会话设置或来源默认值解析工具调用展示范围。"""
     show_tool_calls = session.show_tool_calls if session is not None else default_show_tool_calls_for_source(source)
     return show_tool_calls, show_tool_calls
 
@@ -160,6 +171,7 @@ def build_input_queued_event(
     work_id: int | None,
     submission_status: str,
 ) -> dict[str, Any]:
+    """构建用户输入排队事件及工作关联。"""
     return {
         "type": "input_queued",
         "session_id": session_id,
@@ -170,6 +182,7 @@ def build_input_queued_event(
 
 
 def _serialize_message_content(content: Any) -> str:
+    """将消息正文统一为可保存文本。"""
     if isinstance(content, str):
         return content
     if content is None:
@@ -178,11 +191,13 @@ def _serialize_message_content(content: Any) -> str:
 
 
 def build_foreground_message_dedupe_key(session_id: str, message_id: int) -> str:
+    """结合会话与消息标识生成前台输入重复保存识别键。"""
     session_digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
     return f"foreground-message:{session_digest}:{message_id}"
 
 
 def build_session_reply_work_identity(work: SessionReplyWorkItem) -> str:
+    """依据提交识别键、创建时间和终端续接代次生成稳定工作身份。"""
     created_at = work.created_at.replace(tzinfo=None).isoformat(timespec="microseconds") if isinstance(work.created_at, datetime) else str(work.created_at)
     execution_state = getattr(work, "execution_state", None)
     terminal_resume_generation = execution_state.get("terminal_resume_generation") if isinstance(execution_state, dict) else None
@@ -202,6 +217,7 @@ def build_session_reply_work_identity(work: SessionReplyWorkItem) -> str:
 
 
 def build_session_reply_work_event_id(work: SessionReplyWorkItem, *, error: bool = False) -> str:
+    """按工作身份和消息类别生成结果事件标识。"""
     return f"session-reply-work:{build_session_reply_work_identity(work)}:{'error' if error else 'event'}"
 
 
@@ -211,6 +227,7 @@ def build_identified_work_response(
     *,
     message_id: int | None = None,
 ) -> dict[str, Any]:
+    """为工作响应补充工作顺序及结果消息标识。"""
     identified_response = {**response, "work_id": work.id, "work_sequence_no": work.sequence_no}
     result_message_id = getattr(work, "result_message_id", None) if message_id is None else message_id
     if isinstance(result_message_id, int) and not isinstance(result_message_id, bool) and result_message_id > 0:
@@ -219,11 +236,13 @@ def build_identified_work_response(
 
 
 async def _get_work_failure_content(db: AsyncSession, work: SessionReplyWorkItem) -> str:
+    """读取工作保存的用户提示正文或默认展示提示。"""
     message = await db.get(Message, work.result_message_id) if work.result_message_id else None
     return message.content if message and message.content else t(ERR_LLM_UNEXPECTED_ERROR)
 
 
 async def _raise_work_failure(db: AsyncSession, work: SessionReplyWorkItem) -> None:
+    """通过业务提示向调用方反馈工作结束原因及事件关联。"""
     error_content = await _get_work_failure_content(db, work)
     raise BaseBusinessException(
         message=error_content,

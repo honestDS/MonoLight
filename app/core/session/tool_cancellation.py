@@ -1,3 +1,7 @@
+"""
+围绕已结束回复工作补齐工具回执，核对调用来源与后台任务、确认执行记录的关联，保存结果标记并更新会话展示。
+"""
+
 import hashlib
 import json
 from collections import Counter, deque
@@ -29,6 +33,7 @@ __all__ = ["complete_cancelled_tool_results", "complete_cancelled_tool_results_f
 
 
 def _json_object(content: str | None) -> dict[str, Any] | None:
+    """将消息正文解析为 JSON 对象或返回空标记。"""
     try:
         payload = json.loads(content or "{}")
     except (TypeError, ValueError):
@@ -37,6 +42,7 @@ def _json_object(content: str | None) -> dict[str, Any] | None:
 
 
 def _get_queued_task_id(queued_result: Message, original_call_id: str) -> int | None:
+    """从匹配工具调用的排队回执中提取后台任务标识。"""
     if queued_result.role != MessageRole.TOOL or queued_result.type != MessageType.TOOL_RESULT:
         return None
     wrapper = _json_object(queued_result.content)
@@ -50,6 +56,7 @@ def _get_queued_task_id(queued_result: Message, original_call_id: str) -> int | 
 
 
 async def _load_registered_sources(db: AsyncSession, *, work: SessionReplyWorkItem, source_ids: Any, message_work_id: int | None) -> dict[int, list[InternalToolCall]]:
+    """核对执行记录登记的助手消息归属并读取工具调用。"""
     if not isinstance(source_ids, list):
         raise ParameterException(ERR_SESSION_REPLY_CHECKPOINT_INVALID)
 
@@ -72,6 +79,7 @@ async def _load_registered_sources(db: AsyncSession, *, work: SessionReplyWorkIt
 
 
 async def _load_saved_tool_results(db: AsyncSession, *, work: SessionReplyWorkItem, message_work_id: int | None, sources: dict[int, list[InternalToolCall]]) -> dict[tuple[int, str], deque[Message]]:
+    """按来源消息和调用标识收集已有工具回执，保留重复调用的对应顺序。"""
     result_queues: dict[tuple[int, str], deque[Message]] = {}
     call_counts: Counter[tuple[int, str]] = Counter()
     for source_id, calls in sources.items():
@@ -146,6 +154,7 @@ async def _load_saved_tool_results(db: AsyncSession, *, work: SessionReplyWorkIt
 
 
 def _cancelled_result_dedupe_key(source_message_id: int, call_index: int, tool_call_id: str) -> str:
+    """按来源消息、调用位置和调用标识生成补写回执识别键。"""
     return hashlib.sha256(json.dumps(["tool-cancellation", source_message_id, call_index, tool_call_id], ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -158,6 +167,7 @@ async def _save_cancelled_background_result_marker(
     tool_call: InternalToolCall,
     task: BackgroundTask,
 ) -> tuple[int, dict[str, object]] | None:
+    """保存后台工具结束状态的展示标记并返回消息快照。"""
     dedupe_key = f"background-task:{task.id}:result"
     if await message_crud.get_by_dedupe_key(db, dedupe_key) is not None:
         return None
@@ -216,6 +226,7 @@ async def _create_cancelled_background_result_marker(
     tool_call: InternalToolCall,
     cancelled_tasks: list[BackgroundTask],
 ) -> tuple[int, dict[str, object]] | None:
+    """核对排队回执与已取消任务的唯一对应关系并保存展示标记。"""
     if queued_result.id is None:
         return None
     task_id = _get_queued_task_id(queued_result, tool_call.id)
@@ -245,6 +256,7 @@ async def _create_confirmed_cancelled_background_result_markers(
     queued_result_ids: Any,
     cancelled_tasks: list[BackgroundTask],
 ) -> tuple[list[int], list[dict[str, object]]]:
+    """核对确认记录、工具明细和后台执行关联，为对应排队回执补充展示标记。"""
     if queued_result_ids is not None and (not isinstance(queued_result_ids, list) or not queued_result_ids):
         return [], []
     try:
@@ -408,6 +420,7 @@ async def _create_missing_tool_result(
     tool_call: InternalToolCall,
     task: BackgroundTask | None = None,
 ) -> Message:
+    """根据工作与任务执行情况补齐工具回执，并关联原调用消息。"""
     tool_execution_status = "execution_unknown"
     tool_cancelled = work.status == SessionReplyWorkStatus.CANCELLED or task is not None
     if tool_cancelled:
@@ -456,6 +469,7 @@ async def _create_missing_tool_result(
 
 
 def _message_snapshot(message: Message, tool_call_id: str) -> dict[str, object]:
+    """构建工具回执的会话展示快照。"""
     return {
         "id": message.id,
         "db_id": message.id,
@@ -587,6 +601,7 @@ async def complete_cancelled_tool_results_for_work(
 
 
 async def complete_cancelled_tool_results(db: AsyncSession, *, uid: str, session_id: str) -> None:
+    """读取会话内已取消且登记工具调用的工作并逐一补齐回执。"""
     works = await session_reply_work_item_crud.list_cancelled_with_tool_calls(db, uid=uid, session_id=session_id)
     for work in works:
         await complete_cancelled_tool_results_for_work(db, work=work)

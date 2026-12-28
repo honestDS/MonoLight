@@ -1,3 +1,8 @@
+"""
+定义平台出站文本长度策略，协调换行分段、模型精简及对应消息保存，
+生成符合平台字节限制的事件正文。
+"""
+
 import hashlib
 import json
 from collections.abc import Mapping
@@ -34,10 +39,12 @@ class OutboundTextPolicy:
 
 
 def build_outbound_text_policy_registry(*entries: tuple[str, OutboundTextPolicy]) -> Mapping[str, OutboundTextPolicy]:
+    """按来源建立只读的出站文本策略映射。"""
     return MappingProxyType(dict(entries))
 
 
 def split_outbound_text_by_newline(text: str, *, utf8_byte_limit: int) -> tuple[str, str] | None:
+    """为超出单段限制的文本寻找两段均合规且长度接近的换行分界。"""
     total_utf8_bytes = len(text.encode("utf-8"))
     if total_utf8_bytes <= utf8_byte_limit:
         return None
@@ -79,6 +86,7 @@ def _outbound_text_refinement_dedupe_key(
     refinement_attempt: int,
     purpose: str,
 ) -> str:
+    """按事件身份、精简轮次与用途生成消息重复保存识别键。"""
     event_identity: Any = event["event_id"] if event.get("event_id") is not None else event
     payload = json.dumps(
         {
@@ -106,6 +114,7 @@ async def _save_outbound_text_refinement_prompt(
     refinement_prompt: str,
     dedupe_key: str,
 ) -> InternalMessage:
+    """保存已处理的出站文本精简请求消息。"""
     from app.core.utils.dispatcher.save_message import save_message
 
     return await save_message(
@@ -130,6 +139,7 @@ async def _save_outbound_text_refinement_assistant_message(
     ai_msg: InternalMessage,
     dedupe_key: str,
 ) -> InternalMessage:
+    """保存精简结果或替代提示的助手消息。"""
     from app.core.utils.dispatcher.save_assistant_message import save_assistant_message
 
     return await save_assistant_message(
@@ -151,6 +161,7 @@ async def _generate_refinement_message(
     candidate: str,
     policy: OutboundTextPolicy,
 ) -> InternalMessage:
+    """依据 Profile 渠道请求纯文本精简结果。"""
     cfg = await validate_profile_and_cfg(db, profile)
     chat_channel = cfg.channel.chat_channel
     messages: list[InternalMessage] = []
@@ -164,6 +175,7 @@ async def _generate_refinement_message(
     )
 
     def build_request(chat_params, _chat_channel_obj, _model_entry):
+        """按当前渠道上下文和输出预算准备精简请求消息。"""
         return ContextManager.prepare_messages_for_model_request(
             messages=messages,
             context_window_k=chat_params["context_window_k"],
@@ -195,6 +207,7 @@ async def process_outbound_text_event(
     event: dict[str, Any],
     policy: OutboundTextPolicy,
 ) -> dict[str, Any]:
+    """按平台字节上限保留可分段正文、裁剪提示或协调精简与替代文案。"""
     processed_event = deepcopy(event)
     content = processed_event.get("content")
     if not isinstance(content, str) or not content or len(content.encode("utf-8")) <= policy.utf8_byte_limit:
@@ -272,6 +285,7 @@ async def _generate_refined_outbound_text(
     policy: OutboundTextPolicy,
     refinement_attempt: int,
 ) -> tuple[str | None, bool]:
+    """核对会话与 Profile，复用或生成并保存当前轮次精简结果，同时返回上下文可用标记。"""
     try:
         async with AsyncSessionLocal() as db:
             session = await session_crud.get_by_session_id(db, session_id)
@@ -352,6 +366,7 @@ async def _save_outbound_text_refinement_fallback(
     fallback_content: str,
     refinement_attempt: int,
 ) -> str:
+    """在有效会话下保存替代提示并返回可发送文本。"""
     try:
         async with AsyncSessionLocal() as db:
             session = await session_crud.get_by_session_id(db, session_id)
@@ -388,6 +403,7 @@ async def _save_outbound_text_refinement_fallback(
 
 
 def _log_refinement_context_missing(*, uid: str, session_id: str, source: str) -> None:
+    """记录精简处理所需会话配置的检查结果。"""
     logger.bind(
         uid=uid,
         session_id=session_id,

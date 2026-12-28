@@ -1,3 +1,7 @@
+"""
+协调子代理结果和看板进度向父工作交付，维护通知身份、工具回执与检查点关联，并按父工作状态安排复核或收尾。
+"""
+
 import hashlib
 import json
 from copy import deepcopy
@@ -46,10 +50,12 @@ __all__ = [
 
 
 def _is_positive_int(value: Any) -> bool:
+    """判断工作或消息标识是否为正整数。"""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def build_subagent_notification_key(work: SessionReplyWorkItem, kind: str, source: str | int) -> str:
+    """按父工作业务身份、通知类别和来源生成重复通知识别键。"""
     payload = json.dumps(
         [kind, work.uid, work.session_id, work.profile_id, work.dedupe_key, work.created_at.replace(tzinfo=None).isoformat(timespec="microseconds"), source],
         ensure_ascii=False,
@@ -59,10 +65,12 @@ def build_subagent_notification_key(work: SessionReplyWorkItem, kind: str, sourc
 
 
 def _invalid_context() -> None:
+    """触发子代理上下文校验提示，交由调用方处理。"""
     raise ParameterException(ERR_SUBAGENT_CONTEXT_INVALID)
 
 
 def _parse_checkpoint_messages(value: Any) -> list[InternalMessage]:
+    """校验检查点数据并还原为内部消息列表。"""
     if not isinstance(value, list):
         _invalid_context()
     parsed: list[InternalMessage] = []
@@ -75,6 +83,7 @@ def _parse_checkpoint_messages(value: Any) -> list[InternalMessage]:
 
 
 def _serialize_checkpoint_messages(messages: list[InternalMessage]) -> list[dict[str, Any]]:
+    """将内部消息转换为检查点保存数据。"""
     return [message.model_dump(mode="json", exclude_none=True) for message in messages]
 
 
@@ -84,6 +93,7 @@ def _read_subagent_notification(
     work: SessionReplyWorkItem,
     child_work_id: int,
 ) -> tuple[bool, bool]:
+    """核对通知范围并识别指定子代理工作及通知类型。"""
     if message.uid != work.uid or message.session_id != work.session_id or message.profile_id != work.profile_id or message.role != MessageRole.USER or message.type != MessageType.SUBAGENT_RESULT:
         return False, False
     try:
@@ -105,10 +115,12 @@ def _read_subagent_notification(
 
 
 def _has_other_child_waits(state: dict[str, Any]) -> bool:
+    """判断工作是否仍持有子代理或其他工具等待。"""
     return any(isinstance(state.get(key), list) and state[key] for key in ("child_work_waits", "pending_tools", "terminal_watch_waits", "terminal_auto_watch_task_ids"))
 
 
 def _has_other_external_delivery(state: dict[str, Any], checkpoint: dict[str, Any] | None) -> bool:
+    """判断执行状态和检查点是否仍有其他外部结果待处理。"""
     if state.get("terminal_auto_resume") is True:
         return True
     if any(isinstance(state.get(key), list) and state[key] for key in ("external_resume_context", "completed_task_ids", "external_results", "deferred_external_results")):
@@ -124,6 +136,7 @@ async def _wake_waiting_parent(
     checkpoint: dict[str, Any],
     event_dedupe_key: str,
 ) -> bool:
+    """设置父工作恢复状态、保存检查点并发布就绪事件。"""
     state["external_resume_pending"] = True
     checkpoint["current_turn"] = 0
     checkpoint["execution_phase"] = GOAL_EXECUTION_PHASE_RUNNING
@@ -155,6 +168,7 @@ def _build_resume_message(
     arguments: dict[str, Any],
     result: dict[str, Any],
 ) -> InternalMessage:
+    """组装携带原工具调用与子代理结果的续接消息。"""
     return InternalMessage(
         role=MessageRole.USER,
         type=MessageType.SUBAGENT_RESULT,
@@ -178,6 +192,7 @@ def _build_resume_message(
 
 
 def _child_delivery_key(value: Any) -> tuple[int, str, str] | None:
+    """从交付记录提取子工作、子代理及调用组合标识。"""
     if not isinstance(value, dict):
         return None
     child_work_id = value.get("child_work_id")
@@ -193,6 +208,7 @@ def _remove_completed_failed_child_slots(
     *,
     completed_keys: set[tuple[int, str, str]],
 ) -> None:
+    """清理已交付子代理的等待、回执和看板读取进度。"""
     for key in ("child_work_waits", "child_work_receipts"):
         slots = state.get(key)
         if not isinstance(slots, list):
@@ -227,6 +243,7 @@ async def _save_failed_parent_child_result(
     snapshot: dict[str, Any],
     message_work_id: int | None,
 ) -> None:
+    """为已结束父工作保存子代理完成结果的通知消息。"""
     try:
         child_result = build_subagent_work_result(call.subagent_id, snapshot)
     except (KeyError, TypeError, ValueError) as exc:
@@ -268,6 +285,7 @@ async def _load_child_receipt_call_id(
     call,
     round_row,
 ) -> str:
+    """校验原排队回执及审计执行关联并取得结果对应调用标识。"""
     message = await message_crud.get(db, call.tool_result_message_id)
     if message is None or message.id != call.tool_result_message_id or message.uid != parent.uid or message.session_id != parent.session_id or message.profile_id != parent.profile_id or message.role != MessageRole.TOOL or message.type != MessageType.TOOL_RESULT:
         _invalid_context()
@@ -317,6 +335,7 @@ async def complete_failed_parent_child_results(
     *,
     work: SessionReplyWorkItem,
 ) -> None:
+    """在父工作结束收尾时补存已完成子代理结果，并清理对应等待关联。"""
     if work.status != SessionReplyWorkStatus.FAILED or work.subagent_id is not None:
         return
 
@@ -407,6 +426,7 @@ async def acknowledge_observed_child_results(
     checkpoint: dict[str, Any],
     execution_state: dict[str, Any],
 ) -> None:
+    """核对父工作已读取的查询或取消结果，并登记对应子代理交付完成。"""
     if parent.subagent_id is not None:
         return
 
@@ -593,6 +613,7 @@ async def supersede_child_reports(
     parent: SessionReplyWorkItem,
     child_work_id: int,
 ) -> None:
+    """调整其他前台父工作的子代理等待与回执归属，协调对应通知和工作状态。"""
     if not _is_positive_int(child_work_id):
         return
 
@@ -762,6 +783,7 @@ async def resume_child_work_for_parent(
     *,
     parent_work_id: int,
 ) -> bool:
+    """核对父子工作与回执关联，保存完成结果及看板通知，并按父工作状态安排复核唤醒。"""
     parent = await reply_work_crud.get(db, parent_work_id)
     if parent is None:
         return False
@@ -1084,6 +1106,7 @@ async def deliver_child_work_results(
     *,
     child_work_id: int,
 ) -> int:
+    """依次为关联父工作处理结果交付并返回唤醒数量。"""
     parent_work_ids = await subagent_crud.list_parent_ids_for_child(
         db,
         child_work_id=child_work_id,

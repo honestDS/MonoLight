@@ -1,3 +1,7 @@
+"""
+统一驱动交互式回复，在主会话与独立工作范围内协调消息追加、执行检查点、流事件和用量展示。
+"""
+
 import asyncio
 import json
 from dataclasses import dataclass, field
@@ -68,6 +72,7 @@ class _InteractiveWorkStreamEventState:
     writer: SessionReplyStreamWriter | None = None
 
     def __post_init__(self) -> None:
+        """从工作记录补齐流事件的用户、会话与顺序身份。"""
         if self.work_id is not None and self.uid is not None and self.session_id is not None and self.work_sequence_no is not None:
             return
         work_id = self.work.id
@@ -90,6 +95,7 @@ async def _persist_interactive_work_stream_event_metadata(
     stream_state: _InteractiveWorkStreamEventState,
     persisted_event: dict[str, Any],
 ) -> dict[str, Any]:
+    """为用量事件补充工作顺序和累计信息，并按上下文归属更新会话展示。"""
     if persisted_event["type"] != "llm_request_metadata":
         return persisted_event
     persisted_event = _metadata_with_work_order(
@@ -122,6 +128,7 @@ async def _persist_interactive_work_stream_event(
     stream_state: _InteractiveWorkStreamEventState,
     event: dict[str, Any],
 ) -> dict[str, Any]:
+    """通过流写入器或独立事务保存带顺序的事件并校验执行占用。"""
     if stream_state.writer is not None:
         persisted_event = await stream_state.writer.publish(event)
         stream_state.next_sequence = stream_state.writer.next_sequence
@@ -176,6 +183,7 @@ async def _persist_interactive_work_stream_event(
 async def _publish_newly_dequeued_request_ids(
     stream_state: _InteractiveWorkStreamEventState,
 ) -> None:
+    """读取工作已吸收的请求标识并发布本次新增出队通知。"""
     work_id = stream_state.work_id
     async with AsyncSessionLocal() as request_db:
         work_snapshot = await session_reply_work_item_crud.get(request_db, work_id)
@@ -200,6 +208,7 @@ async def _publish_interactive_work_stream_event(
     stream_state: _InteractiveWorkStreamEventState,
     event: dict[str, Any],
 ) -> None:
+    """保存交互事件并整理回复撤回及同轮工具调用的平台展示。"""
     if event.get("type") == "llm_request_metadata" and stream_state.is_scheduled_task_work:
         return
     if event.get("type") == "agent_loop_start":
@@ -249,6 +258,7 @@ async def _fetch_additional_foreground_user_messages(
     worker_id: str,
     stream_state: _InteractiveWorkStreamEventState,
 ) -> UserInputBatch | None:
+    """吸收连续前台输入并同步新增请求出队通知。"""
     batch = await session_reply_queue_manager.absorb_contiguous_foreground_messages(
         db,
         work_id=stream_state.work_id,
@@ -265,6 +275,7 @@ async def _fetch_additional_subagent_messages(
     work: SessionReplyWorkItem,
     worker_id: str,
 ) -> UserInputBatch | None:
+    """核对工作占用并读取子代理待处理消息批次。"""
     await ensure_session_reply_work_claim(db)
     pending_messages = await subagent_crud.list_pending_messages(db, work=work)
     parsed_messages = tuple(message for message in parse_db_messages_to_internal(pending_messages) if isinstance(message.id, int) and not isinstance(message.id, bool) and message.id > 0)
@@ -277,6 +288,7 @@ async def _fetch_additional_subagent_messages(
 
 
 async def _has_pending_foreground_user_input(*, uid: str, session_id: str) -> bool:
+    """查询会话是否已有等待处理的用户输入。"""
     async with AsyncSessionLocal() as db:
         return await session_reply_work_item_crud.has_pending_user_input(
             db,
@@ -294,6 +306,7 @@ async def _check_interactive_work_validity(
     worker_id: str,
     independent_context: bool,
 ) -> bool:
+    """核对当前工作占用、会话与配置归属以支持持续执行。"""
     async with AsyncSessionLocal() as validity_db:
         active_claims = await session_reply_work_item_crud.get_active_claims(
             validity_db,
@@ -319,6 +332,7 @@ async def _acknowledge_subagent_checkpoint_messages(
     work: SessionReplyWorkItem,
     checkpoint: dict[str, Any],
 ) -> None:
+    """将检查点已接收的用户消息登记为子代理已读输入。"""
     checkpoint_message_ids: list[int] = []
     seen_message_ids: set[int] = set()
     for message in checkpoint.get("messages", []):
@@ -345,6 +359,7 @@ async def _register_observed_child_work_slots(
     checkpoint: dict[str, Any],
     state: dict[str, Any],
 ) -> None:
+    """从检查点登记子代理排队回执及等待关联，并确认父工作已读取的结果。"""
     tool_calls_by_id: dict[str, dict[str, Any]] = {}
     for message in checkpoint.get("messages", []):
         if not isinstance(message, dict) or message.get("role") != MessageRole.ASSISTANT:
@@ -451,6 +466,7 @@ async def _save_interactive_work_execution_checkpoint(
     work: SessionReplyWorkItem,
     worker_id: str,
 ) -> None:
+    """在工作占用有效时同步审计和子代理关联并提交执行检查点。"""
     try:
         active_audit_execution_present = SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY in checkpoint
         active_audit_execution = checkpoint.pop(SESSION_REPLY_ACTIVE_AUDIT_EXECUTION_KEY, None)
@@ -514,6 +530,7 @@ def _build_interactive_additional_system_prompt(
     is_subagent_work: bool,
     is_subagent_board_review: bool,
 ) -> str | None:
+    """按子代理执行或看板复核场景合并补充运行指引。"""
     normalized_prompt = None
     if isinstance(existing_prompt, str) and existing_prompt.strip():
         normalized_prompt = existing_prompt.strip()
@@ -545,6 +562,7 @@ async def _finalize_interactive_work_response_metadata(
     update_session_context: bool,
     persist_session_context: bool,
 ) -> dict[str, Any]:
+    """按工作用途和上下文归属整理最终用量展示并按设置保存。"""
     if scheduled_task_work:
         response.pop("llm_request_metadata", None)
         return response
@@ -574,6 +592,7 @@ async def _finalize_interactive_work_response_metadata(
 def _prepare_subagent_board_review_resume_state(
     checkpoint: dict[str, Any],
 ) -> dict[str, Any]:
+    """为看板复核续接整理历史重载、待处理消息和执行阶段。"""
     if checkpoint.get("pending_generation") is not None and checkpoint.get("yield_to_user_pending") is not True:
         return checkpoint
 
@@ -621,6 +640,7 @@ async def _dispatch_interactive_work(
     execution_scope: str | None = None,
     frozen_context_messages: list[InternalMessage] | None = None,
 ) -> dict[str, Any]:
+    """依据工作上下文与流式设置驱动对话分发，接入输入追加、检查点和用量保存。"""
     work_id = work.id
     uid = work.uid
     session_id = work.session_id
@@ -664,6 +684,7 @@ async def _dispatch_interactive_work(
     )
 
     async def _persist_request_metadata(metadata: dict[str, Any]) -> None:
+        """保存当前请求用量并刷新流事件累计统计。"""
         result = await _persist_interactive_work_request_metadata(
             metadata,
             work=work,
