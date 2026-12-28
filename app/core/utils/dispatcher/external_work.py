@@ -1,3 +1,7 @@
+"""
+根据工具回执构建后台任务与子代理的等待状态，并协调交互终端的读取进度、自动观察及等待轮次恢复。
+"""
+
 import json
 
 from app.core.constants import (
@@ -33,6 +37,7 @@ def _build_external_wait_response(
     tool_results: list[InternalMessage],
     response_id: str | None = None,
 ) -> dict | None:
+    """将已入队工具回执关联为后台任务或子代理的待交付项目。"""
     tool_calls_by_id = {tool_call.id: tool_call for tool_call in tool_calls}
     pending_tools: list[dict] = []
 
@@ -98,6 +103,7 @@ async def _get_replayed_terminal_watch(
     profile_id: int,
     terminal_session_id: str,
 ) -> BackgroundTask | None:
+    """复核已保存观察任务的归属和可继续等待状态。"""
     if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id <= 0:
         return None
     task = await background_task_crud.get(db, task_id)
@@ -138,6 +144,7 @@ async def _replay_terminal_wait_round(
     profile_id: int,
     response_id: str | None,
 ) -> tuple[bool, list[dict]]:
+    """根据已保存轮次身份恢复仍需等待的终端观察项目。"""
     saved_round = state.get("terminal_wait_round")
     if not isinstance(saved_round, dict) or saved_round.get("identity") != identity:
         return False, []
@@ -189,6 +196,7 @@ async def _store_claimed_terminal_execution_state(
     origin_work,
     state: dict,
 ) -> None:
+    """在工作占用归属校验后保存终端执行状态。"""
     claimed = await session_reply_work_item_crud.update_claimed(
         db,
         work_id=work_id,
@@ -205,6 +213,7 @@ def _merge_terminal_wait_response(
     pure_response: dict | None,
     observed_tools: list[dict],
 ) -> dict | None:
+    """合并外部任务与终端观察项目并按关联身份整理等待清单。"""
     pending_tools = []
     if pure_response is not None:
         pending_tools = pure_response["pending_tools"]
@@ -236,6 +245,7 @@ async def build_terminal_wait_response(
     tool_results: list[InternalMessage],
     response_id: str | None = None,
 ) -> dict | None:
+    """核对已交付子代理与终端读写进度，创建或复用自动观察并保存本轮等待状态。"""
     pure_response = _build_external_wait_response(tool_calls, tool_results, response_id)
     if pure_response is not None:
         for pending_tool in pure_response["pending_tools"]:

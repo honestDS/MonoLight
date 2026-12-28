@@ -1,3 +1,7 @@
+"""
+封装总结模型的输入计量、固定配置调用与用量登记，并检查生成结果的输出预算。
+"""
+
 from app.core.provider_usage import ProviderUsageSource, record_provider_response_usage
 from app.core.utils.context_summary.common import ContextSummaryOutputBudgetError
 from app.core.utils.context_summary.selection import ContextSummaryModelSnapshot
@@ -13,6 +17,7 @@ def estimate_context_summary_prompt_tokens(
     model: ContextSummaryModelSnapshot,
     prompt: str,
 ) -> int:
+    """按所选模型协议估算总结请求输入用量。"""
     return estimate_request_context_tokens(
         [InternalMessage(role=MessageRole.USER, content=prompt)],
         None,
@@ -25,6 +30,7 @@ def estimate_context_summary_text_tokens(
     model: ContextSummaryModelSnapshot,
     text: str,
 ) -> int:
+    """按所选模型编码估算文本用量。"""
     return estimate_tokens(
         text,
         model_id=model.model_id,
@@ -37,6 +43,7 @@ async def call_context_summary_model(
     model: ContextSummaryModelSnapshot,
     prompt: str,
 ) -> str | None:
+    """使用选定配置请求摘要、登记渠道用量并校验输出完整性。"""
     generation_params = {
         "max_tokens": model.max_output_tokens,
         **({"temperature": model.temperature} if model.temperature is not None else {}),

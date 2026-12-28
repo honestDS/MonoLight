@@ -1,3 +1,7 @@
+"""
+在对话请求准备阶段应用上下文总结检查点，协调触发依据、工具回执完整范围与受保护消息的保留。
+"""
+
 from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +21,7 @@ def _is_after_fixed_upper(
     trigger_mode: ContextSummaryTriggerMode,
     fixed_upper_message_id: int,
 ) -> bool:
+    """根据用户输入或工具回执触发方式判断消息是否位于总结范围之后。"""
     if message.id is None:
         return True
     if trigger_mode == ContextSummaryTriggerMode.USER_MESSAGE:
@@ -30,6 +35,7 @@ def _find_completed_tool_result_boundary(
     fixed_upper_message_id: int,
     protected_tool_call_ids: set[str] | None,
 ) -> int | None:
+    """在当前输入之后查找已完整回收工具结果且符合保护条件的总结边界。"""
     pending_tool_call_ids: set[str] = set()
     latest_completed_result_id: int | None = None
     protected_ids = protected_tool_call_ids or set()
@@ -90,6 +96,7 @@ async def apply_context_summary_checkpoint(
     protected_tool_call_ids: set[str] | None = None,
     protected_message_ids: set[int] | None = None,
 ) -> list[InternalMessage]:
+    """根据确认用量调用总结服务，并用新摘要替换已覆盖历史及补写回执。"""
     protected_ids = set(protected_message_ids or set())
     effective_trigger_mode = trigger_mode
     effective_fixed_upper_message_id = fixed_upper_message_id

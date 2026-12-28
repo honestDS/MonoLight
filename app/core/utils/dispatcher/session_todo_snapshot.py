@@ -1,3 +1,7 @@
+"""
+构建并计量会话待办快照，将待办与终端观察状态关联到工具结果，供模型请求和上下文恢复使用。
+"""
+
 import copy
 import json
 
@@ -21,6 +25,7 @@ __all__ = [
 
 
 def parse_session_todo_snapshot(snapshot: object) -> dict[str, object] | None:
+    """校验快照版本和待办内容并生成统一快照结构。"""
     if not isinstance(snapshot, dict):
         return None
     revision = snapshot.get("revision")
@@ -40,6 +45,7 @@ def parse_session_todo_snapshot(snapshot: object) -> dict[str, object] | None:
 
 
 def _build_todo_snapshot(plan: SessionTodoPlan) -> dict[str, object] | None:
+    """从已保存计划提取版本、待办内容和状态。"""
     revision = plan.revision
     todos = plan.todos
     if not isinstance(revision, int) or isinstance(revision, bool) or revision <= 0 or not isinstance(todos, list):
@@ -67,6 +73,7 @@ async def load_current_session_todo_snapshot(
     uid: str,
     session_id: str,
 ) -> dict[str, object] | None:
+    """按用户与会话读取当前待办计划快照。"""
     session_exists, plan = await session_todo_crud.read(
         db,
         uid=uid,
@@ -78,6 +85,7 @@ async def load_current_session_todo_snapshot(
 
 
 def strip_session_todo_snapshots(messages: list[InternalMessage]) -> list[InternalMessage]:
+    """复制消息并清除其中的待办与终端观察快照。"""
     stripped: list[InternalMessage] = []
     for message in messages:
         stripped_message = message.model_copy(deep=True)
@@ -91,6 +99,7 @@ def append_session_todo_snapshot(
     messages: list[InternalMessage],
     snapshot: dict[str, object] | None,
 ) -> list[InternalMessage]:
+    """将当前待办快照关联到最新工具结果或摘要消息。"""
     updated = [message.model_copy(deep=True) for message in messages]
     for message in updated:
         message.current_session_todo = None
@@ -118,6 +127,7 @@ def append_session_todo_snapshot(
 
 
 def measure_session_todo_snapshot_tokens(snapshot: dict[str, object] | None) -> int:
+    """计算待办快照作为模型输入时的 Token 用量。"""
     if snapshot is None:
         return 0
     serialized = json.dumps(
@@ -136,6 +146,7 @@ async def persist_session_todo_snapshot_on_tool_results(
     tool_results: list[InternalMessage],
     commit: bool = True,
 ) -> dict[str, object] | None:
+    """为本轮工具结果保存或还原所属工作的待办、终端观察快照并同步内部消息。"""
     target = None
     for message in reversed(tool_results):
         if message.role != MessageRole.TOOL:

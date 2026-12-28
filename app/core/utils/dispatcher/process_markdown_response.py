@@ -1,3 +1,7 @@
+"""
+按会话展示设置整理助手回复的文本格式，保留工具调用与文件投递结构，并将普通 Markdown 转为可读纯文本。
+"""
+
 import json
 import re
 from html.parser import HTMLParser
@@ -9,6 +13,7 @@ from app.models.message import InternalMessage
 
 class MLStripper(HTMLParser):
     def __init__(self):
+        """初始化纯文本片段收集与 HTML 字符解析状态"""
         super().__init__()
         self.reset()
         self.strict = False
@@ -16,23 +21,28 @@ class MLStripper(HTMLParser):
         self.fed = []
 
     def handle_data(self, d):
+        """收集 HTML 中的正文文本"""
         self.fed.append(d)
 
     def handle_starttag(self, tag, attrs):
+        """在代码块起始处补充文本换行"""
         # 代码块需要在开始处补换行，防止与前文粘连
         if tag in ["pre"]:
             self.fed.append("\n")
 
     def handle_endtag(self, tag):
+        """在块级内容结束时保留段落换行"""
         # 针对块级元素添加换行，防止文字粘连，保留合理的段落结构
         if tag in ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "br", "tr", "pre"]:
             self.fed.append("\n")
 
     def get_data(self):
+        """合并已收集的纯文本片段"""
         return "".join(self.fed)
 
 
 def strip_tags(html: str) -> str:
+    """解析 HTML 并返回保留基本换行的正文"""
     s = MLStripper()
     s.feed(html)
     return s.get_data()

@@ -1,3 +1,7 @@
+"""
+识别模型响应的结束原因，保存已生成的正文或推理内容，并协调回复结束和内容撤回通知。
+"""
+
 import hashlib
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -11,12 +15,14 @@ from app.models.message import InternalMessage, InternalResponse, MessageRole
 
 
 def _is_refused_response(response: InternalResponse) -> bool:
+    """识别模型结束原因或响应字段中的内容审核结论。"""
     if response.finish_reason in ("content_filter", "refusal"):
         return True
     return isinstance(response.message.refusal, str) and bool(response.message.refusal.strip())
 
 
 def build_response_error(response: InternalResponse, *, max_output_tokens: int, model_id: str) -> LLMException | None:
+    """根据结束原因生成对应的模型调用业务提示。"""
     data = {
         "finish_reason": response.finish_reason,
         "finish_details": response.finish_details,
@@ -46,6 +52,7 @@ async def save_unfinished_response(
     stream_event_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     retract_content: bool = False,
 ) -> InternalMessage | None:
+    """保存本轮已生成内容并按响应情况发布结束或撤回事件。"""
     refused = _is_refused_response(response)
     content = None
     if refused:

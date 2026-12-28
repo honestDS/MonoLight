@@ -1,3 +1,7 @@
+"""
+在工作执行归属校验后保存助手回复，按会话设置处理文本格式，并登记工具调用的来源消息。
+"""
+
 import asyncio
 from datetime import datetime
 
@@ -30,6 +34,7 @@ async def save_assistant_message(
     dedupe_key: str | None = None,
     created_at: datetime | None = None,
 ):
+    """保存助手正文或工具调用，将来源消息编号写入当前工作并同步内部消息信息。"""
     claim_info = db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
     if claim_info:
         work_id, worker_id = claim_info

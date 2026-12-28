@@ -1,3 +1,7 @@
+"""
+为回复恢复检查点序列化消息分组，复用内容一致的消息快照及其内容校验值。
+"""
+
 import hashlib
 import json
 from typing import Any
@@ -6,6 +10,7 @@ from app.models.message import InternalMessage
 
 
 def checkpoint_message_hash(payload: dict[str, Any]) -> str:
+    """按稳定字段顺序生成消息载荷的内容校验值。"""
     serialized = json.dumps(
         payload,
         ensure_ascii=False,
@@ -18,22 +23,26 @@ def checkpoint_message_hash(payload: dict[str, Any]) -> str:
 
 class CheckpointMessagePayload(dict[str, Any]):
     def __init__(self, payload: dict[str, Any]) -> None:
+        """保存消息载荷并预先计算内容校验值。"""
         super().__init__(payload)
         self._content_hash = checkpoint_message_hash(self)
 
     @property
     def content_hash(self) -> str:
+        """返回当前载荷建立时的内容校验值。"""
         return self._content_hash
 
 
 class CheckpointMessageSerializer:
     def __init__(self) -> None:
+        """初始化消息快照与序列化载荷的复用缓存。"""
         self._cache: dict[int, tuple[InternalMessage, CheckpointMessagePayload]] = {}
 
     def serialize_groups(
         self,
         groups: tuple[list[InternalMessage], ...] | list[list[InternalMessage]],
     ) -> list[list[dict[str, Any]]]:
+        """按原分组顺序序列化消息并复用内容一致的缓存快照。"""
         previous_cache = self._cache
         current_cache: dict[int, tuple[InternalMessage, CheckpointMessagePayload]] = {}
         serialized_groups: list[list[dict[str, Any]]] = []

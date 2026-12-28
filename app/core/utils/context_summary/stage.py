@@ -1,3 +1,7 @@
+"""
+负责总结分片阶段的身份生成、模型调用、顺序保存与状态协调，并衔接已完成摘要的逐层合并。
+"""
+
 import hashlib
 import json
 from dataclasses import dataclass
@@ -85,10 +89,12 @@ class ContextSummaryLayerError(RuntimeError):
 
 
 def format_context_summary_exception(exc: BaseException) -> str:
+    """汇集总结执行的异常组及关联原因，供日志和阶段记录使用。"""
     details: list[str] = []
     seen: set[int] = set()
 
     def collect(current: BaseException) -> None:
+        """收集各层异常详情并按出现顺序合并同类描述。"""
         current_id = id(current)
         if current_id in seen:
             return
@@ -135,6 +141,7 @@ async def call_fixed_summary_model(
     prompt: str,
     input_tokens: int,
 ) -> str:
+    """按固定模型配置有限次生成摘要并校验相对输入的缩减。"""
     last_error: Exception | None = None
     prompt_tokens = estimate_context_summary_prompt_tokens(model, prompt)
     for attempt in range(1, CONTEXT_SUMMARY_MODEL_ATTEMPTS + 1):
@@ -176,6 +183,7 @@ async def call_fixed_summary_model(
 
 
 def fragment_prompt(fragment: SummaryFragmentInput) -> str:
+    """组装原始消息片段与已有摘要的结构化总结请求。"""
     payload = json.loads(fragment.content)
     return build_context_summary_prompt(
         message_chunks=payload["message_chunks"],
@@ -188,6 +196,7 @@ def fragment_replacement_input_tokens(
     *,
     model: ContextSummaryModelSnapshot,
 ) -> int:
+    """汇总当前片段与附带已有摘要的替换输入用量。"""
     return fragment.token_count + estimate_context_summary_text_tokens(
         model,
         fragment.existing_summary or "",
@@ -201,6 +210,7 @@ def build_summary_work_identity(
     snapshot: ContextSummarySnapshot,
     revision: int,
 ) -> tuple[int, str, str]:
+    """依据用户会话、快照及版本生成总结工作身份。"""
     snapshot_payload_data = {
         "uid": uid,
         "session_id": session_id,
@@ -236,6 +246,7 @@ def build_stage_identity(
     model: ContextSummaryModelSnapshot,
     fragment_plan: SummaryFragmentPlan,
 ) -> tuple[int, str, str, str, str]:
+    """结合工作身份、模型参数和分片计划生成阶段标识。"""
     work_id, work_dedupe_key, snapshot_key = build_summary_work_identity(
         session_id=session_id,
         uid=uid,
@@ -277,6 +288,7 @@ async def write_summary_fragment(
     stage: ContextSummaryStage,
     result: SummaryFragmentResult,
 ) -> None:
+    """按阶段顺序保存摘要片段并核对已有结果。"""
     fragment = ContextSummaryFragment(
         dedupe_key=build_context_summary_fragment_dedupe_key(
             work_dedupe_key=stage.work_dedupe_key,
@@ -311,6 +323,7 @@ async def write_summary_fragment(
 
 
 async def mark_summary_stage_completed(*, stage: ContextSummaryStage) -> bool:
+    """通过数据访问层将完整阶段标记为已完成。"""
     async with AsyncSessionLocal() as stage_db:
         return await context_summary_stage_crud.mark_completed(
             stage_db,
@@ -325,6 +338,7 @@ async def mark_summary_stage_failed(
     stage: ContextSummaryStage,
     error: str,
 ) -> None:
+    """记录阶段中止原因并更新执行状态。"""
     async with AsyncSessionLocal() as stage_db:
         await context_summary_stage_crud.mark_failed(
             stage_db,
@@ -336,6 +350,7 @@ async def mark_summary_stage_failed(
 
 
 async def invalidate_summary_stage(*, stage: ContextSummaryStage) -> bool:
+    """结束指定阶段及其片段的当前使用周期，并更新关联状态。"""
     async with AsyncSessionLocal() as stage_db:
         return await context_summary_stage_crud.invalidate(
             stage_db,
@@ -359,6 +374,7 @@ async def generate_snapshot_summary_with_model(
     model: ContextSummaryModelSnapshot,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> GeneratedSummaryResult:
+    """规划并恢复指定模型的分片阶段，生成保存摘要后衔接逐层合并。"""
     await ensure_context_summary_work_valid(work_validity_checker)
     total_tokens, summarized_message_count = await measure_persistent_history(
         db,
@@ -536,6 +552,7 @@ async def generate_snapshot_summary_with_model(
     )
 
     async def process_fragment(fragment: SummaryFragmentInput) -> SummaryFragmentResult:
+        """复核分片输入预算并调用固定模型生成带用量的结果。"""
         await ensure_context_summary_work_valid(work_validity_checker)
         prompt = fragment_prompt(fragment)
         if not model.accepts_prompt_tokens(estimate_context_summary_prompt_tokens(model, prompt)):
@@ -645,6 +662,7 @@ async def generate_snapshot_summary_result(
     safety_margin_tokens: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> GeneratedSummaryResult:
+    """按渠道规则生成快照摘要并返回覆盖消息数及完成阶段。"""
     excluded_priorities: set[int] = set()
     call_context = "context_summary"
     last_model_error: LLMRequestRejectedException | ContextSummaryOutputBudgetError | None = None
@@ -738,6 +756,7 @@ async def generate_snapshot_summary(
     safety_margin_tokens: int,
     work_validity_checker: ContextSummaryWorkValidityChecker | None = None,
 ) -> tuple[str | None, int]:
+    """从完整生成结果中提取摘要正文及消息数量。"""
     result = await generate_snapshot_summary_result(
         db,
         session_id=session_id,

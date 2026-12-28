@@ -1,3 +1,7 @@
+"""
+冻结会话或独立工作的总结范围，区分待总结历史和近期保留消息，并按轮次读取总结来源。
+"""
+
 import hashlib
 import json
 import uuid
@@ -34,11 +38,13 @@ class ContextSummarySnapshot:
 
     @property
     def has_persistent_history(self) -> bool:
+        """判断快照是否覆盖已有摘要之后的历史范围。"""
         expected_id = self.expected_summary_message_id or 0
         return self.persistent_summary_target_id is not None and self.persistent_summary_target_id > expected_id
 
 
 def build_frozen_context_summary_snapshot(messages: list[InternalMessage], *, work_id: int | None) -> ContextSummarySnapshot:
+    """复制独立工作消息并生成带来源身份的固定轮次快照。"""
     if not messages:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field="messages"))
 
@@ -96,6 +102,7 @@ async def build_context_summary_snapshot(
     content_revision: int = 0,
     late_cancelled_tool_results: tuple[tuple[int, InternalMessage], ...] = (),
 ) -> ContextSummarySnapshot:
+    """根据消息上界和固定输入确定总结范围及近期保留轮次。"""
     normalized_frozen_ids = tuple(frozen_user_message_ids or ())
     normalized_excluded_ids = tuple(model_excluded_message_ids or ())
     boundary_candidates = [value for value in (before_id, min(normalized_frozen_ids) if normalized_frozen_ids else None) if value is not None]
@@ -176,6 +183,7 @@ async def iter_persistent_summary_rounds(
     snapshot: ContextSummarySnapshot,
     page_size: int = CONTEXT_SUMMARY_SCAN_PAGE_SIZE,
 ) -> AsyncIterator[list[InternalMessage]]:
+    """按快照轮次产出模型可用历史并关联补写的取消回执。"""
     if snapshot.frozen_rounds is not None:
         for round_messages in snapshot.frozen_rounds:
             yield list(round_messages)
@@ -195,6 +203,7 @@ async def iter_persistent_summary_rounds(
         late_results_by_source_id.setdefault(source_id, []).append(result)
 
     def _parse_summary_round(round_messages: list[Message]) -> list[InternalMessage]:
+        """解析当前轮次的可总结消息并将补写回执衔接原调用。"""
         filtered_round_messages: list[Message] = []
         for item in round_messages:
             if item.id in snapshot.model_excluded_message_ids:

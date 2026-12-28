@@ -1,3 +1,7 @@
+"""
+按本轮并行额度保留可执行工具，并为其余调用生成关联回执，供模型调整后续请求。
+"""
+
 import json
 
 from app.core.prompts import (
@@ -14,6 +18,7 @@ def handle_parallel_tool_limit(
     tool_calls: list[InternalToolCall],
     max_parallel_tools: int,
 ) -> tuple[list[InternalToolCall], list[InternalMessage]]:
+    """按输入顺序拆分本轮可执行调用与并行额度提示回执。"""
     requested = len(tool_calls)
     if requested <= max_parallel_tools:
         return list(tool_calls), []

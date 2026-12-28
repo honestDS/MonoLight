@@ -1,3 +1,7 @@
+"""
+按当前模型的多模态能力组装新增用户消息，并追加到本轮对话上下文。
+"""
+
 from collections.abc import Sequence
 
 from app.core.utils.message_assembler import MessageAssembler
@@ -17,6 +21,7 @@ def append_new_user_messages(
     audio_understanding: bool = False,
     video_understanding: bool = False,
 ):
+    """组装新消息的附件内容，并按输入顺序更新对话消息列表。"""
     for nm in new_user_msgs:
         # 确保追加的用户消息中的附件也被正确组装
         if nm.attachments or isinstance(nm.content, list):

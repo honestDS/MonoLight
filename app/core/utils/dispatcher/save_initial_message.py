@@ -1,3 +1,7 @@
+"""
+接收本次用户输入及附件，关联会话使用的 Profile，并以待处理状态保存初始消息。
+"""
+
 from typing import (
     Any,
 )
@@ -29,6 +33,7 @@ async def save_initial_message(
     attachments: list[str] | None,
     source: str = "http",
 ) -> InternalMessage:
+    """建立会话的配置关联并保存本轮待处理用户消息。"""
     # 初始保存消息 (设置 is_processed=False，锁获取后才标记 True)
     profile_id = profile.id if profile and profile.id else -1
     if profile_id > 0:

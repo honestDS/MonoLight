@@ -1,3 +1,7 @@
+"""
+在回复工作归属校验后保存工具执行回执与审计关联，并同步本轮和完整对话的消息列表。
+"""
+
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
@@ -22,6 +26,7 @@ async def save_tool_response(
     audit_record_id: int | None = None,
     dedupe_key: str | None = None,
 ) -> InternalMessage:
+    """保存工具结果，补入持久化编号和时间，再追加到对话及本轮消息列表。"""
     stored_tool_res = tool_res.model_copy()
 
     await ensure_session_reply_work_claim(db, commit=False)

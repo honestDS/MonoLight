@@ -1,3 +1,7 @@
+"""
+为当前助手的工具调用构建逐项关联的虚拟反馈消息，供模型依据反馈调整后续调用。
+"""
+
 import json
 from typing import Any
 
@@ -8,6 +12,7 @@ def build_virtual_tool_feedback_messages(
     message: InternalMessage,
     payload: dict[str, Any],
 ) -> list[InternalMessage]:
+    """保留原助手调用消息，并为每个工具附加包含原调用参数的反馈回执。"""
     if not message.tool_calls:
         return []
 

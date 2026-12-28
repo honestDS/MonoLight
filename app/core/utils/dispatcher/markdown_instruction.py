@@ -1,3 +1,7 @@
+"""
+分别组织用户原文、会话摘要、工具结果和运行约束的模型输入，并维护用户消息上的环境、响应设置与平台指导信息。
+"""
+
 import json
 from copy import deepcopy
 from typing import Any
@@ -16,10 +20,12 @@ _SNAPSHOT_FIELDS = ("environment", "response_settings", "platform_constraints")
 
 
 def _serialize_environment_snapshot(snapshot: dict[str, Any]) -> str:
+    """序列化结构化运行信息或工具结果。"""
     return json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
 
 
 def _normalize_platform_constraint(value: object) -> str | None:
+    """整理平台约束正文并取得有效文本。"""
     if not isinstance(value, str):
         return None
     normalized = value.strip()
@@ -27,6 +33,7 @@ def _normalize_platform_constraint(value: object) -> str | None:
 
 
 def _normalize_json_environment_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """按环境、响应设置与平台约束字段整理运行快照。"""
     normalized: dict[str, Any] = {}
 
     raw_environment = snapshot.get("environment")
@@ -61,6 +68,7 @@ def _normalize_json_environment_snapshot(snapshot: dict[str, Any]) -> dict[str, 
 
 
 def _normalize_environment_prompt(environment_prompt: str | None) -> dict[str, Any]:
+    """将已保存环境提示还原为结构化运行快照。"""
     if not isinstance(environment_prompt, str) or not environment_prompt.strip():
         return {}
     try:
@@ -73,6 +81,7 @@ def _normalize_environment_prompt(environment_prompt: str | None) -> dict[str, A
 
 
 def materialize_user_environment_prompts(messages: list[InternalMessage]) -> list[InternalMessage]:
+    """将原文、摘要、工具结果和运行约束分别组装为模型可见字段并保留媒体内容。"""
     request_messages = [message.model_copy(deep=True) for message in messages]
     last_user_index = max((index for index, message in enumerate(request_messages) if message.role == MessageRole.USER), default=-1)
     latest_platform_constraints: str | None = None
@@ -177,6 +186,7 @@ async def build_user_runtime_instructions(
     *,
     platform_constraints: str | None = None,
 ) -> str:
+    """结合系统环境、会话格式和输出预算生成用户运行快照。"""
     session = await session_crud.get_by_session_id(db, session_id)
     snapshot: dict[str, Any] = {
         "environment": {"runtime_context": get_full_system_context()},
@@ -191,11 +201,13 @@ async def build_user_runtime_instructions(
 
 
 def append_user_runtime_instruction_text(message: InternalMessage, instruction: str) -> InternalMessage:
+    """将运行信息绑定到用户消息并返回该消息。"""
     message.environment_prompt = instruction
     return message
 
 
 def apply_platform_constraints_to_message(message: InternalMessage, platform_constraints: str | None) -> InternalMessage:
+    """将当前平台约束写入用户消息的运行快照。"""
     normalized_platform_constraints = _normalize_platform_constraint(platform_constraints)
     if normalized_platform_constraints is None:
         return message
@@ -206,6 +218,7 @@ def apply_platform_constraints_to_message(message: InternalMessage, platform_con
 
 
 def inherit_user_request_context(replacement: InternalMessage, covered_messages: list[InternalMessage]) -> None:
+    """为替换消息继承最新用户运行信息和待办、终端观察快照。"""
     last_user: InternalMessage | None = None
     latest_platform_constraints: str | None = None
     latest_current_session_todo: dict[str, Any] | None = None
@@ -244,6 +257,7 @@ async def ensure_user_runtime_instructions(
     instruction: str | None = None,
     platform_constraints: str | None = None,
 ) -> InternalMessage:
+    """为用户消息补齐或更新运行信息并同步已保存消息。"""
     if isinstance(message.environment_prompt, str) and message.environment_prompt:
         previous_environment_prompt = message.environment_prompt
         if _normalize_platform_constraint(platform_constraints) is not None:
@@ -273,6 +287,7 @@ async def ensure_user_runtime_instructions(
 
 
 def refresh_max_output_tokens_instruction(message: InternalMessage, max_tokens: int) -> InternalMessage:
+    """按当前模型输出额度更新用户消息的响应设置。"""
     snapshot = _normalize_environment_prompt(message.environment_prompt)
     response_settings = snapshot.get("response_settings")
     if not isinstance(response_settings, dict):
@@ -293,6 +308,7 @@ async def refresh_latest_user_max_output_tokens_instruction(
     messages: list[InternalMessage],
     max_tokens: int,
 ) -> None:
+    """更新最近用户消息的输出额度并同步持久化环境提示。"""
     for message in reversed(messages):
         if message.role != MessageRole.USER:
             continue

@@ -1,3 +1,7 @@
+"""
+提供初始用户消息的处理标记提交入口，由分发流程在取得执行资格后调用。
+"""
+
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import (
     AsyncSession,

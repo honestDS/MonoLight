@@ -1,3 +1,7 @@
+"""
+为模型请求准备系统提示、会话摘要、历史与当前用户输入，并组装附件及平台运行约束。
+"""
+
 import json
 from typing import (
     Any,
@@ -50,6 +54,9 @@ async def prepare_messages(
     processed_only: bool = False,
     submission_context: list[InternalMessage] | None = None,
 ) -> list[InternalMessage]:
+    """
+    按本轮输入或提交快照组装请求消息，并注入当前配置的系统提示和用户运行信息。
+    """
     # 预先构造系统提示词并估算其 Token 数，作为历史消息加载的预留量。
     # 总结阈值与硬窗口由模型调用前的统一检查点按完整请求重新计算。
     if include_longterm_memory:

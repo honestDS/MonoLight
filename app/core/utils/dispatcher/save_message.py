@@ -1,3 +1,7 @@
+"""
+统一转换并保存各类对话消息，维护附件、运行信息、审计关联和工作归属，再还原为标准内部消息。
+"""
+
 import json
 from datetime import datetime
 from typing import (
@@ -23,6 +27,7 @@ from app.models.message import (
 
 
 def _to_storable_content(content: Any, msg_type: MessageType) -> str:
+    """按消息类型将正文或结构化载荷转换为持久化内容。"""
     if msg_type == MessageType.AUDIT_CONFIRMATION:
         if hasattr(content, "model_dump"):
             content = content.model_dump(mode="json", exclude_none=True)
@@ -46,6 +51,7 @@ def _to_storable_content(content: Any, msg_type: MessageType) -> str:
 
 
 async def _get_work_owned_message_id(db: AsyncSession) -> int | None:
+    """根据当前执行占用取得消息所属的独立工作编号。"""
     claim_info = db.info.get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
     if not isinstance(claim_info, tuple) or len(claim_info) != 2 or not isinstance(claim_info[0], int) or isinstance(claim_info[0], bool) or claim_info[0] <= 0 or not isinstance(claim_info[1], str) or not claim_info[1].strip():
         return None
@@ -74,6 +80,7 @@ async def save_message(
     commit: bool = True,
     work_id: int | None = None,
 ) -> InternalMessage:
+    """保存携带业务归属与附加信息的消息，并返回数据库生成编号的内部消息。"""
     if msg_type == MessageType.AUDIT_CONFIRMATION:
         await ensure_session_reply_work_claim(db)
 

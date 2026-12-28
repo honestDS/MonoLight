@@ -1,3 +1,7 @@
+"""
+按模型输入预算整理工具结果，保持 JSON 可解析，并在指定目录保存完整结果及提供可分段读取的预览。
+"""
+
 import hashlib
 import json
 import os
@@ -23,10 +27,12 @@ logger = get_logger(__name__)
 
 
 def _get_truncation_notice() -> str:
+    """读取当前语言的结果裁剪提示。"""
     return t("MSG_TOOL_RESULT_TRUNCATED")
 
 
 def _get_truncation_notices() -> tuple[str, ...]:
+    """按详尽程度排列可用裁剪提示。"""
     return (
         _get_truncation_notice(),
         TOOL_RESULT_COMPACT_TRUNCATION_NOTICE,
@@ -35,6 +41,7 @@ def _get_truncation_notices() -> tuple[str, ...]:
 
 
 def _fit_truncation_notice_to_token_budget(encoding, limit_tokens: int) -> tuple[str, int]:
+    """选取或裁剪符合预算的提示并返回用量。"""
     for notice in _get_truncation_notices():
         notice_token_ids = encoding.encode(notice, disallowed_special=())
         if len(notice_token_ids) <= limit_tokens:
@@ -46,10 +53,12 @@ def _fit_truncation_notice_to_token_budget(encoding, limit_tokens: int) -> tuple
 
 
 def _serialize_json(value: object) -> str:
+    """紧凑序列化工具结果中的 JSON 内容。"""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def _json_structure_placeholder(value: object) -> str:
+    """为各类 JSON 值生成保留基础结构的占位内容。"""
     if isinstance(value, str):
         return _serialize_json("")
     if isinstance(value, list):
@@ -60,6 +69,7 @@ def _json_structure_placeholder(value: object) -> str:
 
 
 def _serialize_json_object(parts: list[tuple[str, str]]) -> str:
+    """按字段顺序拼合已序列化的 JSON 对象。"""
     return "{" + ",".join(f"{key}:{item}" for key, item in parts) + "}"
 
 
@@ -71,6 +81,7 @@ def _fit_json_child(
     count_tokens,
     notices: tuple[str, ...],
 ) -> str | None:
+    """在包含外层结构的预算内选取子值内容。"""
     serialized = _serialize_json(value)
     if count_tokens(prefix + serialized + suffix) <= limit_tokens:
         return serialized
@@ -95,6 +106,7 @@ def _truncate_json_string(
     count_tokens,
     notices: tuple[str, ...],
 ) -> str:
+    """按预算保留字符串前缀并附带裁剪提示。"""
     for notice in notices:
         best = _serialize_json(notice)
         if count_tokens(best) > limit_tokens:
@@ -115,6 +127,7 @@ def _truncate_json_string(
 
 
 def _truncate_json_value(value: object, limit_tokens: int, count_tokens, notices: tuple[str, ...]) -> str:
+    """按类型和完整结构预算递归裁剪 JSON 值。"""
     serialized = _serialize_json(value)
     if count_tokens(serialized) <= limit_tokens:
         return serialized
@@ -187,6 +200,7 @@ def _truncate_json_value(value: object, limit_tokens: int, count_tokens, notices
 
 
 def _minimal_json_values(payload: object) -> tuple[str, ...]:
+    """按原始值类型排列最小 JSON 候选。"""
     if isinstance(payload, dict):
         return ("{}", "null", "[]", '""', "0", "false")
     if isinstance(payload, list):
@@ -197,6 +211,7 @@ def _minimal_json_values(payload: object) -> tuple[str, ...]:
 
 
 def _minimal_json_content(payload: object, limit_tokens: int, count_tokens) -> str:
+    """选择预算可容纳的最小 JSON 表达。"""
     for minimal in _minimal_json_values(payload):
         try:
             if count_tokens(minimal) <= limit_tokens:
@@ -212,6 +227,7 @@ def _truncate_json_content(
     count_tokens,
     notices: tuple[str, ...],
 ) -> str:
+    """在目标预算内生成保留结构的 JSON 结果。"""
     compact = _serialize_json(payload)
     if count_tokens(compact) <= limit_tokens:
         return compact
@@ -223,6 +239,7 @@ def _truncate_json_content(
 
 
 def _truncate_json_result(payload: object, limit_tokens: int, count_tokens) -> tuple[str, int]:
+    """生成可解析的预算内 JSON 并返回最终用量。"""
     candidate: str | None = None
     try:
         notices = _get_truncation_notices()
@@ -246,6 +263,7 @@ def _truncate_text_with_encoding(
     encoding,
     limit_tokens: int,
 ) -> tuple[str, str]:
+    """使用模型编码裁剪正文并返回带提示文本及保留正文。"""
     truncation_notice, notice_tokens = _fit_truncation_notice_to_token_budget(
         encoding,
         limit_tokens,
@@ -254,6 +272,7 @@ def _truncate_text_with_encoding(
         return truncation_notice, ""
 
     def candidate(length: int) -> tuple[str, str]:
+        """组装指定 Token 前缀和裁剪提示。"""
         body = encoding.decode(token_ids[:length])
         return body + truncation_notice, body
 
@@ -276,6 +295,7 @@ def _truncate_text_with_estimate(
     content: str,
     limit_tokens: int,
 ) -> tuple[str, str]:
+    """使用字符用量估算裁剪正文并保留提示。"""
     truncation_notice = ""
     notice_tokens = limit_tokens
     for notice in _get_truncation_notices():
@@ -288,6 +308,7 @@ def _truncate_text_with_estimate(
         return truncation_notice, ""
 
     def candidate(length: int) -> tuple[str, str]:
+        """组装指定字符前缀和裁剪提示。"""
         body = content[:length]
         return body + truncation_notice, body
 
@@ -321,6 +342,7 @@ class ToolMessagesTruncationStats:
 
 
 def _write_full_tool_result(content: str, spill_dir: str | Path) -> str:
+    """按内容校验值在指定目录复用或原子保存完整结果。"""
     target_dir = Path(spill_dir).resolve(strict=False)
     target_dir.mkdir(parents=True, exist_ok=True)
     data = content.encode("utf-8")
@@ -349,6 +371,7 @@ def _write_full_tool_result(content: str, spill_dir: str | Path) -> str:
 
 
 def _bound_json_for_spill(value: object, *, max_string_chars: int) -> object:
+    """限定落盘预览载荷中的字符串和列表长度。"""
     if isinstance(value, str):
         return value[:max_string_chars]
     if isinstance(value, list):
@@ -366,6 +389,7 @@ def _build_spilled_tool_result_content(
     model_id: str | None,
     protocol: str | None,
 ) -> tuple[str, int, int]:
+    """组装包含完整结果路径的预览并计算用量与保留字符数。"""
     try:
         encoding = tiktoken.get_encoding(
             resolve_token_encoding_name(
@@ -375,6 +399,7 @@ def _build_spilled_tool_result_content(
         )
 
         def count_tokens(value: str) -> int:
+            """按当前模型编码计算预览用量。"""
             return len(encoding.encode(value, disallowed_special=()))
 
     except Exception:
@@ -413,6 +438,7 @@ def _build_spilled_tool_result_content(
     }
 
     def serialize_preview(length: int) -> str:
+        """组装指定正文前缀的文件读取预览。"""
         payload = dict(base_payload)
         payload["preview"] = content[:length]
         return _serialize_json(payload)
@@ -443,6 +469,7 @@ def _build_spilled_tool_result_content(
 
 
 def _estimate_tokens_by_chars(text: str) -> int:
+    """按中英文字符系数估算文本 Token 用量。"""
     c_coeff = float(os.getenv("TOKEN_COEFF_CHINESE", 1.5))
     o_coeff = float(os.getenv("TOKEN_COEFF_OTHER", 0.3))
     chinese_count = sum(1 for character in text if "\u4e00" <= character <= "\u9fff")
@@ -564,6 +591,7 @@ def truncate_tool_messages_for_budget(
     protocol: str | None = None,
     spill_dir: str | Path | None = None,
 ) -> ToolMessagesTruncationStats:
+    """为多条工具消息分配预算、更新正文并按需保存完整结果与统计。"""
     if not tool_msgs:
         return ToolMessagesTruncationStats(truncated_count=0, removed_chars=0)
 

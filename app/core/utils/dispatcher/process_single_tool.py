@@ -1,3 +1,7 @@
+"""
+统一校验模型工具调用的配置、参数与工作流范围，协调系统操作、后台提交和直接执行，并生成带执行状态及预算控制的工具回执。
+"""
+
 import asyncio
 import json
 import os
@@ -79,6 +83,7 @@ from app.models.profile import (
 
 
 def _build_tool_disabled_result(tool_name: str) -> str:
+    """生成说明当前工具可用配置的调用回执。"""
     return json.dumps(
         {
             "error": t(ERR_TOOL_NOT_ENABLED, tool_name=tool_name),
@@ -90,6 +95,7 @@ def _build_tool_disabled_result(tool_name: str) -> str:
 
 
 def _build_background_task_queued_result(tool_name: str, task_id: int) -> str:
+    """生成后台工具任务已入队的关联回执。"""
     return json.dumps(
         {
             "status": "queued",
@@ -102,6 +108,7 @@ def _build_background_task_queued_result(tool_name: str, task_id: int) -> str:
 
 
 def get_queued_background_task_id(content: str | None) -> int | None:
+    """从已入队回执中读取后台任务编号。"""
     try:
         payload = json.loads(content or "{}")
     except (TypeError, ValueError):
@@ -113,6 +120,7 @@ def get_queued_background_task_id(content: str | None) -> int | None:
 
 
 def get_queued_child_work_id(content: str | None) -> int | None:
+    """从已入队子代理回执中读取工作编号。"""
     try:
         payload = json.loads(content or "{}")
     except (TypeError, ValueError):
@@ -133,6 +141,7 @@ def get_tool_execution_status(
     *,
     is_subagent_result_lookup: bool = False,
 ) -> Literal["succeeded", "failed", "execution_unknown"]:
+    """结合执行字段、回执内容与退出码判定工具结果状态。"""
     if tool_result.tool_execution_status:
         return tool_result.tool_execution_status
     try:
@@ -156,6 +165,7 @@ def get_tool_execution_status(
 
 
 def get_handed_off_terminal_session_id(content: str | None) -> str | None:
+    """校验交互移交结果并提取终端会话编号。"""
     try:
         payload = json.loads(content or "{}")
     except (TypeError, ValueError):
@@ -170,6 +180,7 @@ def get_handed_off_terminal_session_id(content: str | None) -> str | None:
 
 
 def _build_background_task_unsupported_result(tool_name: str) -> str:
+    """生成说明当前后台提交适用范围的工具回执。"""
     return json.dumps(
         {
             "status": "failed",
@@ -182,6 +193,7 @@ def _build_background_task_unsupported_result(tool_name: str) -> str:
 
 
 def _build_tool_error_result(tool_name: str, error_message: str) -> str:
+    """将工具名称和业务提示组装为执行回执。"""
     return json.dumps(
         {
             "status": "failed",
@@ -197,6 +209,7 @@ def _get_tool_operation_error(
     args: dict[str, Any],
     parameters_schema: dict[str, Any],
 ) -> str | None:
+    """核对操作名称与当前账号可用操作并返回对应业务提示。"""
     operation = args.get("operation")
     if not isinstance(operation, str):
         return None
@@ -221,6 +234,7 @@ def _get_tool_operation_error(
 
 
 def _build_tool_timeout_result(tool_name: str, timeout: float | None) -> str:
+    """生成记录等待时限及待复核执行状态的工具回执。"""
     return json.dumps(
         {
             "status": "execution_unknown",
@@ -237,6 +251,7 @@ def _build_tool_timeout_result(tool_name: str, timeout: float | None) -> str:
 
 
 def _build_missing_required_arguments_result(tool_name: str, missing_arguments: list[str]) -> str:
+    """生成列明必填参数要求的工具回执。"""
     return json.dumps(
         {
             "status": "failed",
@@ -252,6 +267,7 @@ def _build_missing_required_arguments_result(tool_name: str, missing_arguments: 
 
 
 def _build_unsupported_arguments_result(tool_name: str, unsupported_arguments: list[str]) -> str:
+    """生成列明需要调整的参数名称的工具回执。"""
     return json.dumps(
         {
             "status": "failed",
@@ -268,6 +284,7 @@ def _build_unsupported_arguments_result(tool_name: str, unsupported_arguments: l
 
 
 def _schema_type_matches(value: Any, expected_type: str) -> bool:
+    """按工具参数协议核对值的基础类型。"""
     if expected_type == "object":
         return isinstance(value, dict)
     if expected_type == "array":
@@ -286,6 +303,7 @@ def _schema_type_matches(value: Any, expected_type: str) -> bool:
 
 
 def _validate_schema_value(value: Any, schema: dict[str, Any], path: str) -> list[str]:
+    """递归校验参数类型、取值范围及对象字段并收集调整提示。"""
     errors: list[str] = []
     expected_type = schema.get("type")
     if isinstance(expected_type, str) and not _schema_type_matches(value, expected_type):
@@ -334,11 +352,13 @@ def _validate_schema_value(value: Any, schema: dict[str, Any], path: str) -> lis
 
 
 def _build_schema_validation_result(tool_name: str, errors: list[str]) -> str:
+    """汇总参数协议校验提示并组装工具回执。"""
     detail = "; ".join(errors[:10])
     return _build_tool_error_result(tool_name, t(ERR_TOOL_ARGUMENT_SCHEMA_INVALID, tool_name=tool_name, detail=detail))
 
 
 def _validate_terminal_watch_arguments(args: dict[str, Any]) -> list[str]:
+    """按终端观察请求结构校验参数并返回校验提示。"""
     try:
         TerminalWatchRequest.model_validate(args)
     except ValidationError as exc:
@@ -347,6 +367,7 @@ def _validate_terminal_watch_arguments(args: dict[str, Any]) -> list[str]:
 
 
 def _validate_terminal_tool_arguments(args: dict[str, Any]) -> list[str]:
+    """校验终端操作、写入方式与窗口尺寸。"""
     operation = args.get("operation")
     if operation not in TERMINAL_TOOL_OPERATIONS:
         return [t(ERR_TERMINAL_TOOL_OPERATION_INVALID, operation=operation)]
@@ -369,6 +390,7 @@ def prevalidate_tool_round_protocol(
     tool_calls: list[Any],
     cfg: ProfileConfig,
 ) -> dict[str, str]:
+    """依据独占、原子和并行策略校验整轮工具组合。"""
     errors: dict[str, str] = {}
     round_call_count = len(tool_calls)
     max_parallel_tools = getattr(getattr(cfg, "tool", None), "max_parallel_tools", round_call_count)
@@ -401,6 +423,7 @@ def prevalidate_tool_round(
     execution_scope: str | None = None,
     tool_workflow: str | None = None,
 ) -> dict[str, str]:
+    """依据配置、工作流及参数协议预检工具调用并收集回执。"""
     errors: dict[str, str] = {}
     resolved_tool_workflow = resolve_tool_workflow(
         execution_scope=execution_scope,
@@ -468,6 +491,7 @@ async def _execute_tool_request(
     tool_call_id: str,
     actor_uid: str | None,
 ) -> str:
+    """将系统操作交给统一权限入口，普通请求交给工具执行器。"""
     if get_tool_action_request(tool_name, args) is not None:
         result = await execute_tool_action(
             db,
@@ -509,6 +533,7 @@ async def process_single_tool(
     tool_workflow: str | None = None,
     actor_uid: str | None = None,
 ) -> InternalMessage:
+    """校验并执行单个模型工具请求或提交后台任务，控制等待和结果预算后返回回执。"""
     tool_name = tool_call.name
     args = dict(tool_call.arguments or {})
     background_requested = bool(args.pop("run_in_background", False))

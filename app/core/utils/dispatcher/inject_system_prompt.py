@@ -1,3 +1,7 @@
+"""
+结合 Profile 提示、会话待办规则、长期记忆与可召回知识目录构建结构化系统提示，并统一注入请求消息。
+"""
+
 import json
 
 from sqlmodel.ext.asyncio.session import AsyncSession

@@ -1,3 +1,7 @@
+"""
+协调非流式对话的渠道选择、模型请求与用量回传，并按业务许可执行上下文恢复或渠道切换。
+"""
+
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -49,6 +53,7 @@ async def _resolve_request_messages(
     chat_channel_obj: ModelChannel,
     model_entry: dict[str, Any],
 ) -> list[InternalMessage]:
+    """调用同步或异步构建器取得当前渠道的请求消息。"""
     request_messages = builder(chat_params, chat_channel_obj, model_entry)
     if hasattr(request_messages, "__await__"):
         return await request_messages
@@ -73,6 +78,7 @@ async def generate_chat_with_fallback(
     response_error_callback: Callable[[InternalResponse], Awaitable[Any]] | None = None,
     context_length_recovery_callback: ContextLengthRecoveryCallback | None = None,
 ) -> tuple[InternalResponse, ModelChannel, dict[str, Any], ChannelRule, dict[str, Any]]:
+    """按渠道规则生成并校验响应，记录用量并协调容量恢复与可用渠道切换。"""
     excluded_priorities: set[int] = set()
     context_length_recovery_priorities: set[int] = set()
     selection = await select_channel(db, chat_channel, "CHAT", call_context=call_context, cursor_key=cursor_key)
