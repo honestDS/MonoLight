@@ -1,3 +1,7 @@
+"""
+校验托管知识检索候选的当前版本与召回资格，按知识条目去重，并在返回前以主记录还原正文。
+"""
+
 from __future__ import annotations
 
 from dataclasses import replace
@@ -13,6 +17,7 @@ from app.models.knowledge_base import ManagedKnowledgeItem
 
 
 def _metadata_positive_int(value: object) -> int | None:
+    """从向量元数据中提取有效的正整数编号或版本。"""
     if isinstance(value, bool):
         return None
     if isinstance(value, int) and value > 0:
@@ -26,6 +31,7 @@ def _is_current_recallable_managed_hit(
     hit: RetrievalHit,
     version: int | None,
 ) -> bool:
+    """对照当前条目版本、索引状态与向量编号核对候选召回资格。"""
     return bool(item is not None and version is not None and item.deleted_at is None and item.is_recallable and item.version == version and item.indexed_version == version and hit.id in (item.vector_item_ids or []))
 
 

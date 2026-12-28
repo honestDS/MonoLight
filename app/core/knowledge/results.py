@@ -1,3 +1,8 @@
+"""
+定义托管知识变更状态与操作结果，以及统一知识召回的来源、条目和结果结构，
+供领域服务与上层响应共用。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

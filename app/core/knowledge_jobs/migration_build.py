@@ -1,3 +1,7 @@
+"""
+按冻结范围构建目标知识向量集合，持续应用迁移增量并保存游标，协调进入校验阶段。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -50,6 +54,7 @@ async def _upsert_plans(
     target: dict[str, Any],
     plans: list[_VectorPlan],
 ) -> None:
+    """汇集向量计划、调用目标嵌入并校验维度后批量写入目标集合。"""
     item_ids: list[str] = []
     chunks: list[str] = []
     metadatas: list[dict[str, Any]] = []
@@ -88,6 +93,7 @@ async def _build_migration(
     context: KnowledgeJobExecutionContext,
     payload: dict[str, Any],
 ) -> None:
+    """按冻结范围分页迁移来源记录、保存构建游标与计数并进入增量追平。"""
     job = await context.checkpoint()
     if job.id is None:
         raise KnowledgeJobLeaseLostError(t(ERR_KNOWLEDGE_JOB_LEASE_UNAVAILABLE))
@@ -167,6 +173,7 @@ async def _target_source_item_ids(
     source_type: KnowledgeBaseMigrationSourceType,
     source_id: int,
 ) -> list[str]:
+    """根据来源类型与编号查找目标集合内向量编号。"""
     page = await async_get_collection_items(
         collection_name,
         include=["metadatas"],
@@ -190,6 +197,7 @@ async def _apply_delta(
     source_type: KnowledgeBaseMigrationSourceType,
     source_id: int,
 ) -> None:
+    """清理来源原目标向量，并以当前主记录重新构建其目标向量。"""
     target = payload["target"]
     existing_ids = await _target_source_item_ids(
         target["collection"],
@@ -226,6 +234,7 @@ async def _catch_up_migration(
     context: KnowledgeJobExecutionContext,
     payload: dict[str, Any],
 ) -> None:
+    """顺序应用迁移增量、推进已应用序号，并在进度连续稳定后进入校验。"""
     job = await context.checkpoint()
     if job.id is None:
         raise KnowledgeJobLeaseLostError(t(ERR_KNOWLEDGE_JOB_LEASE_UNAVAILABLE))

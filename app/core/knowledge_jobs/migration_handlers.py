@@ -1,3 +1,7 @@
+"""
+按知识库迁移阶段编排构建、追平、校验及切换，处理取消、结束状态同步和关联集合清理。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,6 +63,7 @@ __all__ = [
 async def handle_embedding_migration(
     context: KnowledgeJobExecutionContext,
 ) -> KnowledgeJobExecutionResult:
+    """按当前持久化阶段连续推进迁移并在进度一致时校验切换。"""
     job = await context.checkpoint()
     payload = _validate_payload(job)
     while True:
@@ -102,6 +107,7 @@ async def handle_embedding_migration(
 async def handle_old_collection_cleanup(
     context: KnowledgeJobExecutionContext,
 ) -> KnowledgeJobExecutionResult:
+    """清理切换后的原集合，维护分词缓存和清理状态并保存作业结果。"""
     job = await context.checkpoint()
     if job.id is None or not isinstance(job.payload, dict):
         raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
@@ -175,6 +181,7 @@ async def finalize_knowledge_migration_terminal_state(
     job: KnowledgeJob,
     error: str | None,
 ) -> KnowledgeJob | None:
+    """为切换前已结束迁移同步知识库状态、释放目标配置并暂存目标集合清理作业。"""
     if (
         job.operation != KnowledgeJobOperation.EMBEDDING_MIGRATION
         or job.id is None
@@ -236,6 +243,7 @@ async def finalize_knowledge_migration_terminal_state(
 async def handle_migration_target_cleanup(
     context: KnowledgeJobExecutionContext,
 ) -> KnowledgeJobExecutionResult:
+    """复核父迁移结果、目标集合归属和当前生效集合后执行目标集合回收。"""
     job = await context.checkpoint()
     if job.id is None or job.parent_job_id is None or not isinstance(job.payload, dict):
         raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))
@@ -297,6 +305,7 @@ async def cancel_knowledge_base_embedding_migration(
     uid: str,
     knowledge_base_id: int,
 ) -> KnowledgeJobCancelResult:
+    """按用户知识库登记迁移取消并协调目标配置及清理任务后提交。"""
     knowledge_base = await knowledge_base_crud.get(db, knowledge_base_id)
     if knowledge_base is None or knowledge_base.uid != uid or knowledge_base.migration_job_id is None:
         return KnowledgeJobCancelResult(job=None, accepted=False, changed=False)

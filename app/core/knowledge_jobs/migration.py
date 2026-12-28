@@ -1,3 +1,7 @@
+"""
+集中导出知识库嵌入迁移准备、执行、取消及后续集合清理入口，供领域服务和作业消费调用。
+"""
+
 from .migration_handlers import (
     cancel_knowledge_base_embedding_migration as cancel_knowledge_base_embedding_migration,
 )

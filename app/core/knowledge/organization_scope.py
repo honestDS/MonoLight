@@ -1,3 +1,7 @@
+"""
+构造知识整理候选范围，提供关联分组、请求容量估算、分页快照读取与初始分组暂存。
+"""
+
 from __future__ import annotations
 
 import json
@@ -35,15 +39,18 @@ __all__ = []
 
 
 def _terms(value: str) -> frozenset[str]:
+    """统一文本形式后提取关联词项。"""
     normalized = value.casefold().replace("_", "-")
     return frozenset(term for term in re.split(r"[^\w\u4e00-\u9fff]+", normalized) if term)
 
 
 def _same_source(left: KnowledgeOrganizationScopeItem, right: KnowledgeOrganizationScopeItem) -> bool:
+    """比对候选来源引用。"""
     return left.source_reference is not None and right.source_reference is not None and canonical_json_dumps(dict(left.source_reference)) == canonical_json_dumps(dict(right.source_reference))
 
 
 def _scope_related(left: KnowledgeOrganizationScopeItem, right: KnowledgeOrganizationScopeItem) -> bool:
+    """结合来源、知识键、正文词项和邻居标识判定候选关联。"""
     if left.source_ids & right.related_ids or right.source_ids & left.related_ids:
         return True
     if _same_source(left, right):
@@ -59,6 +66,7 @@ def _scope_related(left: KnowledgeOrganizationScopeItem, right: KnowledgeOrganiz
 
 
 def _scope_payload(item: KnowledgeOrganizationScopeItem) -> dict[str, Any]:
+    """构造模型可见的候选来源、正文及当前动作。"""
     payload = {
         "sources": [{"knowledge_id": knowledge_id, "expected_version": expected_version} for knowledge_id, expected_version in item.sources],
         "knowledge_key": item.knowledge_key,
@@ -73,6 +81,7 @@ def _scope_payload(item: KnowledgeOrganizationScopeItem) -> dict[str, Any]:
 
 
 def _scope_descriptor(item: KnowledgeOrganizationScopeItem) -> dict[str, Any]:
+    """构造候选来源、正文校验值和关联编号的保存描述。"""
     return {
         "sources": [[knowledge_id, expected_version] for knowledge_id, expected_version in item.sources],
         "knowledge_key": item.knowledge_key,
@@ -84,6 +93,7 @@ def _scope_descriptor(item: KnowledgeOrganizationScopeItem) -> dict[str, Any]:
 
 
 def _compact_scope_descriptor(item: KnowledgeOrganizationScopeItem) -> dict[str, Any]:
+    """构造含正文及有效计划项的紧凑保存描述。"""
     return {
         **_scope_descriptor(item),
         "content": item.content,
@@ -92,18 +102,22 @@ def _compact_scope_descriptor(item: KnowledgeOrganizationScopeItem) -> dict[str,
 
 
 def _scope_item_tokens(item: KnowledgeOrganizationScopeItem) -> int:
+    """估算单条候选的结构化 Token 数。"""
     return max(1, estimate_tokens(canonical_json_dumps(_scope_payload(item))))
 
 
 def _scope_tokens(scope: tuple[KnowledgeOrganizationScopeItem, ...]) -> int:
+    """估算候选组的完整结构化 Token 数。"""
     return max(1, estimate_tokens(canonical_json_dumps([_scope_payload(item) for item in scope])))
 
 
 def _plan_tokens(plan: KnowledgeOrganizationPlan) -> int:
+    """估算整理计划的 Token 数。"""
     return max(1, estimate_tokens(canonical_json_dumps(plan.model_dump(mode="json"))))
 
 
 def _source_refs(item: KnowledgeOrganizationPlanItem) -> tuple[tuple[int, int], ...]:
+    """提取计划项的知识编号与预期版本。"""
     if isinstance(item, (KnowledgeOrganizationKeep, KnowledgeOrganizationUpdate)):
         return ((item.source.knowledge_id, item.source.expected_version),)
     if isinstance(item, (KnowledgeOrganizationMerge, KnowledgeOrganizationConflict)):
@@ -116,6 +130,7 @@ def _validate_scope_plan(
     *,
     scope: tuple[KnowledgeOrganizationScopeItem, ...],
 ) -> KnowledgeOrganizationPlan:
+    """从候选范围汇集原始版本、键与校验值并核对计划。"""
     allowed_versions: dict[int, int] = {}
     original_keys: dict[int, str] = {}
     original_hashes: dict[int, str] = {}
@@ -136,6 +151,7 @@ def _validate_scope_plan(
 
 
 def _scope_from_snapshot_item(item: Mapping[str, Any]) -> KnowledgeOrganizationScopeItem:
+    """将冻结快照条目转为整理候选。"""
     knowledge_id = item["knowledge_id"]
     expected_version = item["expected_version"]
     content = item["content"]
@@ -154,6 +170,7 @@ def _with_related_ids(
     item: KnowledgeOrganizationScopeItem,
     related_ids: set[int] | frozenset[int],
 ) -> KnowledgeOrganizationScopeItem:
+    """为候选附加关联知识编号并保留来源内容。"""
     return KnowledgeOrganizationScopeItem(
         sources=item.sources,
         knowledge_key=item.knowledge_key,
@@ -172,17 +189,20 @@ def _group_scope_page(
     *,
     model: KnowledgeOrganizationModelConfig,
 ) -> tuple[tuple[KnowledgeOrganizationScopeItem, ...], ...]:
+    """在一页候选中合并关联项并按模型预算分组。"""
     if not items:
         return ()
     parent = list(range(len(items)))
 
     def find(index: int) -> int:
+        """查找并压缩页面关联分组根节点。"""
         while parent[index] != index:
             parent[index] = parent[parent[index]]
             index = parent[index]
         return index
 
     def union(left: int, right: int) -> None:
+        """合并页面候选的关联分组。"""
         left_root = find(left)
         right_root = find(right)
         if left_root != right_root:
@@ -216,6 +236,7 @@ async def _iter_snapshot_scope_items(
     *,
     snapshot: KnowledgeOrganizationSnapshot,
 ) -> AsyncIterator[KnowledgeOrganizationScopeItem]:
+    """按连续序号分页读取快照并产出候选。"""
     expected_sequence = 0
     while expected_sequence < snapshot.item_count:
         async with session_factory() as db:
@@ -238,6 +259,7 @@ async def _try_load_single_request_scope(
     snapshot: KnowledgeOrganizationSnapshot,
     model: KnowledgeOrganizationModelConfig,
 ) -> tuple[KnowledgeOrganizationScopeItem, ...] | None:
+    """按模型预算尝试汇集整份快照为单次请求。"""
     scope: list[KnowledgeOrganizationScopeItem] = []
     async for item in _iter_snapshot_scope_items(session_factory, snapshot=snapshot):
         scope.append(item)
@@ -252,6 +274,7 @@ async def _load_semantic_neighbors(
     *,
     collection_name: str,
 ) -> Mapping[int, set[int] | frozenset[int]]:
+    """将单来源候选交语义查询回调并取得邻居映射。"""
     candidates = tuple(
         KnowledgeOrganizationCandidate(
             knowledge_id=item.sources[0][0],
@@ -282,10 +305,12 @@ async def _iter_initial_groups(
     semantic_neighbor_loader: Callable[..., Any],
     first_index: int = 0,
 ) -> AsyncIterator[KnowledgeOrganizationFragmentInput]:
+    """按快照页和语义关系生成初始分组，将超预算条目单独交分析阶段。"""
     page: list[KnowledgeOrganizationScopeItem] = []
     fragment_index = 0
 
     async def emit_page() -> AsyncIterator[KnowledgeOrganizationFragmentInput]:
+        """汇集当前页邻居关系、生成预算内分组与单条待分析分组。"""
         nonlocal fragment_index
         if not page:
             return
@@ -329,6 +354,7 @@ async def _iter_initial_groups(
 
 
 async def _count_groups(groups: AsyncIterator[KnowledgeOrganizationFragmentInput]) -> int:
+    """核对连续分组序号并统计数量。"""
     count = 0
     async for group in groups:
         if group.fragment_index != count:
@@ -338,6 +364,7 @@ async def _count_groups(groups: AsyncIterator[KnowledgeOrganizationFragmentInput
 
 
 def _initial_group_spool_payload(group: KnowledgeOrganizationFragmentInput) -> dict[str, Any]:
+    """编码初始分组的候选内容与关联信息供暂存。"""
     return {
         "fragment_index": group.fragment_index,
         "input_tokens": group.input_tokens,
@@ -358,6 +385,7 @@ def _initial_group_spool_payload(group: KnowledgeOrganizationFragmentInput) -> d
 
 
 def _initial_group_from_spool_payload(raw: Mapping[str, Any]) -> KnowledgeOrganizationFragmentInput:
+    """校验并还原暂存分组及其候选。"""
     fragment_index = raw.get("fragment_index")
     input_tokens = raw.get("input_tokens")
     raw_scope = raw.get("scope")
@@ -415,6 +443,7 @@ def _initial_group_from_spool_payload(raw: Mapping[str, Any]) -> KnowledgeOrgani
 async def _capture_initial_groups(
     groups: AsyncIterator[KnowledgeOrganizationFragmentInput],
 ) -> tuple[TextIO, int]:
+    """按序将初始分组写入临时文本并返回文件与总量。"""
     spool = TemporaryFile(mode="w+t", encoding="utf-8", newline="\n")
     count = 0
     try:
@@ -437,6 +466,7 @@ async def _iter_captured_initial_groups(
     *,
     first_index: int,
 ) -> AsyncIterator[KnowledgeOrganizationFragmentInput]:
+    """从暂存文本校验分组并按恢复位置产出。"""
     spool.seek(0)
     expected_index = 0
     for line in spool:

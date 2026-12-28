@@ -1,3 +1,7 @@
+"""
+本文件提供终端会话、控制命令、输出读取、输入及驱动配置的英文校验提示资源，供翻译服务加载。
+"""
+
 from app.core.constants import TERMINAL_WRITE_MAX_CHARS
 
 MESSAGES = {

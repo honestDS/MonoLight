@@ -1,3 +1,7 @@
+"""
+本模块负责校验知识库删除权限，协调用户与托管知识库记录删除及向量集合后续清理。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +29,9 @@ async def delete_owned_knowledge_base(
     is_superuser: bool,
     commit: bool = True,
 ) -> None:
+    """
+    复核知识库所属用户或管理员权限，锁定知识库及托管配置，登记向量集合清理任务并删除记录，按 ``commit`` 选项提交事务。
+    """
     snapshot = await knowledge_base_crud.get(db, knowledge_base_id)
     if snapshot is None:
         raise ResourceNotFoundException(ERR_KB_NOT_FOUND)

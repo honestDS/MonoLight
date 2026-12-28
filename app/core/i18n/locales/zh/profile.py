@@ -1,3 +1,7 @@
+"""
+提供配置管理、记忆模型选择、子代理操作及工具名称的中文提示资源，供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_PROFILE_CREATED": "配置创建成功",
     "MSG_PROFILE_UPDATED": "配置修改成功",

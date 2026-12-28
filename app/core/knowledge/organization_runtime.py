@@ -1,3 +1,7 @@
+"""
+提供知识整理模型配置、候选分组、输入切分与计划校验，协调模型调用及向量语义邻居查询。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -64,10 +68,12 @@ class KnowledgeOrganizationModelConfig:
     channel_usage_key: str | None = None
 
     def __post_init__(self) -> None:
+        """固定模型自定义请求头快照。"""
         object.__setattr__(self, "custom_headers", MappingProxyType(dict(self.custom_headers)))
 
     @property
     def input_budget_tokens(self) -> int:
+        """计算预留输出、安全余量和系统提示后的输入预算。"""
         return max(
             0,
             self.context_window_tokens - self.max_output_tokens - self.safety_margin_tokens - self.system_prompt_tokens,
@@ -75,6 +81,7 @@ class KnowledgeOrganizationModelConfig:
 
     @property
     def usage_source(self) -> ProviderUsageSource:
+        """构造当前整理模型用量来源。"""
         return ProviderUsageSource(
             channel_id=self.channel_id,
             channel_key=self.channel_usage_key,
@@ -97,6 +104,7 @@ class KnowledgeOrganizationCandidate:
     vector_item_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        """固定候选来源引用和向量编号集合。"""
         if self.source_reference is not None:
             object.__setattr__(self, "source_reference", MappingProxyType(dict(self.source_reference)))
         object.__setattr__(self, "vector_item_ids", tuple(self.vector_item_ids))
@@ -110,15 +118,18 @@ class KnowledgeOrganizationFragmentGroup:
 
 
 def _key_terms(value: str) -> frozenset[str]:
+    """统一知识键大小写与分隔字符后提取词项。"""
     normalized = value.casefold().replace("_", "-")
     return frozenset(term for term in re.split(r"[^\w\u4e00-\u9fff]+", normalized) if term)
 
 
 def _same_source(left: KnowledgeOrganizationCandidate, right: KnowledgeOrganizationCandidate) -> bool:
+    """比对两个候选的来源引用。"""
     return left.source_reference is not None and right.source_reference is not None and canonical_json_dumps(dict(left.source_reference)) == canonical_json_dumps(dict(right.source_reference))
 
 
 def _key_related(left: KnowledgeOrganizationCandidate, right: KnowledgeOrganizationCandidate) -> bool:
+    """按共享词项比例判定知识键关联。"""
     left_terms = _key_terms(left.knowledge_key)
     right_terms = _key_terms(right.knowledge_key)
     if not left_terms or not right_terms:
@@ -128,6 +139,7 @@ def _key_related(left: KnowledgeOrganizationCandidate, right: KnowledgeOrganizat
 
 
 def _candidate_input_tokens(candidate: KnowledgeOrganizationCandidate) -> int:
+    """估算候选结构化请求 Token 数。"""
     payload = {
         "knowledge_id": candidate.knowledge_id,
         "expected_version": candidate.expected_version,
@@ -147,6 +159,7 @@ def build_semantic_fragment_groups(
     model: KnowledgeOrganizationModelConfig,
     semantic_neighbors: Mapping[int, set[int] | frozenset[int]] | None = None,
 ) -> tuple[KnowledgeOrganizationFragmentGroup, ...]:
+    """按语义邻居、来源和知识键关联分组并结合模型预算切分。"""
     if not candidates:
         return ()
     neighbors = semantic_neighbors or {}
@@ -157,12 +170,14 @@ def build_semantic_fragment_groups(
     parent = {candidate.knowledge_id: candidate.knowledge_id for candidate in candidates}
 
     def find(value: int) -> int:
+        """查找并压缩候选关联分组根节点。"""
         while parent[value] != value:
             parent[value] = parent[parent[value]]
             value = parent[value]
         return value
 
     def union(left: int, right: int) -> None:
+        """合并两个候选的关联分组。"""
         left_root = find(left)
         right_root = find(right)
         if left_root != right_root:
@@ -210,6 +225,7 @@ def build_semantic_fragment_groups(
 
 
 def split_content_for_analysis(content: str, *, max_tokens: int) -> tuple[str, ...]:
+    """按 Token 上限完整切分正文并保持拼接一致性。"""
     if not isinstance(content, str) or not content or max_tokens < 1:
         raise ValueError(t("invalid analysis split"))
     remaining = content
@@ -228,6 +244,7 @@ def split_content_for_analysis(content: str, *, max_tokens: int) -> tuple[str, .
 
 
 def _source_refs(item: KnowledgeOrganizationPlanItem) -> tuple[tuple[int, int], ...]:
+    """提取计划动作的知识编号与预期版本。"""
     if isinstance(item, (KnowledgeOrganizationKeep, KnowledgeOrganizationUpdate)):
         return ((item.source.knowledge_id, item.source.expected_version),)
     if isinstance(item, (KnowledgeOrganizationMerge, KnowledgeOrganizationConflict)):
@@ -242,6 +259,7 @@ def validate_knowledge_organization_scope_plan(
     original_keys: Mapping[int, str],
     original_hashes: Mapping[int, str],
 ) -> KnowledgeOrganizationPlan:
+    """按允许版本、知识键与正文校验值复核计划覆盖、摘要和目标唯一性。"""
     if set(allowed_versions) != set(original_keys) or set(allowed_versions) != set(original_hashes):
         raise ValueError(t("organization validation scope invalid"))
 
@@ -292,6 +310,7 @@ def validate_knowledge_organization_plan(
     *,
     candidates: tuple[KnowledgeOrganizationCandidate, ...],
 ) -> KnowledgeOrganizationPlan:
+    """以候选集合构造范围并校验模型计划。"""
     allowed = {candidate.knowledge_id: candidate for candidate in candidates}
     if len(allowed) != len(candidates):
         raise ValueError(t("duplicate knowledge candidate"))
@@ -304,6 +323,7 @@ def validate_knowledge_organization_plan(
 
 
 def _minimum_organization_input_tokens() -> int:
+    """估算最小整理候选输入预算。"""
     payload = [
         {
             "knowledge_id": 1,
@@ -320,6 +340,7 @@ def _minimum_organization_input_tokens() -> int:
 
 
 def _build_model_config(channel, item: ChannelModelItem) -> KnowledgeOrganizationModelConfig:
+    """结合渠道与模型配置构造整理模型运行快照并校验输入空间。"""
     if item.context_window_k is None:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_MODEL_CONFIG_INVALID))
     max_output_tokens = 0
@@ -356,6 +377,7 @@ async def load_knowledge_organization_model_candidates(
     *,
     uid: str,
 ) -> tuple[KnowledgeOrganizationModelConfig, ...]:
+    """按用户记忆整理配置加载可用对话模型。"""
     store = await memory_store_crud.get_snapshot_by_uid(db, uid=uid)
     if store is None or store.organization_channel_id is None or not store.organization_model_id:
         raise ValueError(t("organization model not configured"))
@@ -381,6 +403,7 @@ async def load_knowledge_organization_model_candidates(
 
 
 def _candidate_request_payload(candidate: KnowledgeOrganizationCandidate) -> dict[str, Any]:
+    """构造候选模型请求字段。"""
     return {
         "knowledge_id": candidate.knowledge_id,
         "expected_version": candidate.expected_version,
@@ -398,6 +421,7 @@ async def call_knowledge_organization_model(
     *,
     candidates: tuple[KnowledgeOrganizationCandidate, ...],
 ) -> KnowledgeOrganizationPlan:
+    """校验请求预算、调用模型并记录用量，解析并核对整理计划。"""
     payload = canonical_json_dumps([_candidate_request_payload(candidate) for candidate in candidates])
     if estimate_tokens(payload) > model.input_budget_tokens:
         raise ValueError(t("organization candidate scope exceeds model budget"))
@@ -444,6 +468,7 @@ async def call_knowledge_organization_model(
 
 
 def _average_embeddings(embeddings: Any) -> list[float] | None:
+    """校验向量维度并计算代表向量。"""
     if not isinstance(embeddings, list) or not embeddings:
         return None
     vectors = [vector for vector in embeddings if isinstance(vector, (list, tuple)) and vector]
@@ -460,6 +485,7 @@ async def load_vector_semantic_neighbors(
     *,
     collection_name: str,
 ) -> dict[int, frozenset[int]]:
+    """查询候选代表向量邻居并保留版本匹配的候选关系。"""
     allowed_versions = {candidate.knowledge_id: candidate.expected_version for candidate in candidates}
     mutable: dict[int, set[int]] = {candidate.knowledge_id: set() for candidate in candidates}
     for candidate in candidates:

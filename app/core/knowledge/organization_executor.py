@@ -1,3 +1,7 @@
+"""
+集中导出知识整理执行入口、有界并发处理能力及执行结果和业务异常类型，供上层作业调用。
+"""
+
 from app.core.knowledge.errors import (
     KnowledgeOrganizationConfigurationError as KnowledgeOrganizationConfigurationError,
 )

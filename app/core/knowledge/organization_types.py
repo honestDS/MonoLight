@@ -1,3 +1,7 @@
+"""
+定义知识整理来源、动作计划、摘要、候选范围与分片执行结果结构，供分析、执行及发布协作。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -54,6 +58,7 @@ class KnowledgeOrganizationConflict(_KnowledgeOrganizationModel):
     @field_validator("reason", "summary")
     @classmethod
     def _not_blank(cls, value: str) -> str:
+        """校验冲突原因与摘要包含有效文本。"""
         if not value.strip():
             raise ValueError(t("blank organization text"))
         return value
@@ -75,6 +80,7 @@ class KnowledgeOrganizationAnalysisResult(_KnowledgeOrganizationModel):
     @field_validator("summary")
     @classmethod
     def _summary_not_blank(cls, value: str) -> str:
+        """校验分析摘要包含有效文本。"""
         if not value.strip():
             raise ValueError(t("blank organization summary"))
         return value
@@ -93,6 +99,7 @@ class KnowledgeOrganizationScopeItem:
     effective_item: KnowledgeOrganizationPlanItem | None = None
 
     def __post_init__(self) -> None:
+        """校验来源唯一性并固定来源引用、向量编号和关联编号集合。"""
         if not self.sources:
             raise ValueError(t("organization scope item requires sources"))
         if len({knowledge_id for knowledge_id, _version in self.sources}) != len(self.sources):
@@ -104,6 +111,7 @@ class KnowledgeOrganizationScopeItem:
 
     @property
     def source_ids(self) -> frozenset[int]:
+        """提取候选覆盖的知识编号集合。"""
         return frozenset(knowledge_id for knowledge_id, _version in self.sources)
 
 

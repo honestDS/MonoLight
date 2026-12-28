@@ -1,3 +1,7 @@
+"""
+协调知识整理父子作业的结束、取消、待发布变更恢复和整理占用释放，并维护知识库整理记录。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -55,6 +59,7 @@ __all__ = [
 
 
 def is_organization_related_operation(operation: Any) -> bool:
+    """识别整理及相关变更操作。"""
     try:
         operation = KnowledgeJobOperation(operation)
     except (TypeError, ValueError):
@@ -63,6 +68,7 @@ def is_organization_related_operation(operation: Any) -> bool:
 
 
 def _is_organization_parent_operation(operation: Any) -> bool:
+    """识别自动或手动整理父操作。"""
     try:
         return KnowledgeJobOperation(operation) in _ORGANIZATION_OPERATIONS
     except (TypeError, ValueError):
@@ -70,6 +76,7 @@ def _is_organization_parent_operation(operation: Any) -> bool:
 
 
 def _is_organization_child_operation(operation: Any) -> bool:
+    """识别整理衍生的变更与清理操作。"""
     try:
         return KnowledgeJobOperation(operation) in _ORGANIZATION_CHILD_OPERATIONS
     except (TypeError, ValueError):
@@ -77,6 +84,7 @@ def _is_organization_child_operation(operation: Any) -> bool:
 
 
 def _is_terminal_status(status: Any) -> bool:
+    """判断作业是否已结束。"""
     try:
         return KnowledgeJobStatus(status) in _TERMINAL_STATUSES
     except (TypeError, ValueError):
@@ -84,6 +92,7 @@ def _is_terminal_status(status: Any) -> bool:
 
 
 def _is_failed_or_cancelled(status: Any) -> bool:
+    """识别需执行恢复或取消协调的结束结果。"""
     try:
         return KnowledgeJobStatus(status) in {
             KnowledgeJobStatus.FAILED,
@@ -94,10 +103,12 @@ def _is_failed_or_cancelled(status: Any) -> bool:
 
 
 def is_organization_lifecycle_job(job: KnowledgeJob) -> bool:
+    """识别整理父作业及带父关联的子作业。"""
     return _is_organization_parent_operation(job.operation) or (job.parent_job_id is not None and _is_organization_child_operation(job.operation))
 
 
 def _safe_error_summary(error: str | None) -> str | None:
+    """整理反馈文本为长度受控的可读摘要。"""
     if error is None:
         return None
 
@@ -114,6 +125,7 @@ async def _get_organization_job(
     uid: str,
     organization_job_id: int,
 ) -> KnowledgeJob | None:
+    """按用户读取并核对整理父作业。"""
     job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=organization_job_id)
     if job is None:
         return None
@@ -139,6 +151,7 @@ async def _clear_pending_reference(
     job_id: int,
     updated_at: Any,
 ) -> None:
+    """清理知识条目对指定作业的待处理引用。"""
     await db.execute(
         update(ManagedKnowledgeItem)
         .where(
@@ -155,6 +168,7 @@ async def get_organization_parent(
     *,
     child: KnowledgeJob,
 ) -> KnowledgeJob | None:
+    """按用户和知识库复核并读取子作业的整理父作业。"""
     if child.parent_job_id is None:
         return None
     parent = await knowledge_job_crud.get_by_id(db, uid=child.uid, job_id=child.parent_job_id)
@@ -169,6 +183,7 @@ async def rollback_organization_mutation_if_needed(
     child: KnowledgeJob,
     updated_at: Any,
 ) -> None:
+    """为关联整理的更新或删除清理作业恢复待发布知识变更。"""
     if (
         child.id is None
         or child.parent_job_id is None
@@ -204,6 +219,7 @@ async def cancel_pending_children(
     parent_job_id: int,
     updated_at: Any,
 ) -> None:
+    """按子作业执行阶段登记取消、恢复待发布变更并协调清理作业。"""
     result = await db.execute(
         select(KnowledgeJob)
         .where(
@@ -315,11 +331,13 @@ async def _get_knowledge_base(
     uid: str,
     job: KnowledgeJob,
 ) -> KnowledgeBase | None:
+    """读取作业对应且归属用户的知识库。"""
     knowledge_base = await knowledge_base_crud.get(db, job.knowledge_base_id)
     return knowledge_base if knowledge_base is not None and knowledge_base.uid == uid else None
 
 
 async def _finish_db_operation(db: AsyncSession, *, commit: bool) -> None:
+    """按选项提交事务或暂存变更。"""
     if commit:
         await db.commit()
     else:
@@ -327,10 +345,12 @@ async def _finish_db_operation(db: AsyncSession, *, commit: bool) -> None:
 
 
 def _has_failure(jobs: Iterable[KnowledgeJob]) -> bool:
+    """汇总作业中需记录处理反馈的结束结果。"""
     return any(_is_failed_or_cancelled(job.status) for job in jobs)
 
 
 def _failure_summary(error: str | None, jobs: Iterable[KnowledgeJob]) -> str:
+    """从指定反馈和子作业中提取整理结果说明。"""
     summary = _safe_error_summary(error)
     if summary is not None:
         return summary
@@ -350,6 +370,7 @@ async def release_organization_locks_if_complete(
     error: str | None = None,
     commit: bool = False,
 ) -> bool:
+    """在父子作业全部结束时释放整理占用并更新知识库处理反馈。"""
     organization_job = await _get_organization_job(
         db,
         uid=uid,
@@ -401,6 +422,7 @@ async def record_organization_failure(
     error: str,
     commit: bool = False,
 ) -> bool:
+    """将整理执行反馈保存至所属知识库。"""
     organization_job = await _get_organization_job(
         db,
         uid=uid,
@@ -431,6 +453,7 @@ async def mark_organization_submission_state(
     error: str | None = None,
     commit: bool = False,
 ) -> bool:
+    """在父作业成功且子作业全部结束后更新最近整理记录。"""
     organization_job = await _get_organization_job(
         db,
         uid=uid,
@@ -477,6 +500,7 @@ async def coordinate_organization_terminal(
     updated_at: Any | None = None,
     commit: bool = False,
 ) -> bool:
+    """协调已结束父子作业的变更恢复、后续取消、占用释放和整理记录。"""
     job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=job_id)
     if job is None or job.id is None or not is_organization_lifecycle_job(job) or not _is_terminal_status(job.status):
         return False
@@ -548,6 +572,7 @@ async def coordinate_organization_cancel_request(
     job_id: int,
     commit: bool = False,
 ) -> bool:
+    """将运行中父作业的取消请求传递至子作业。"""
     job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=job_id)
     if job is None or job.id is None or not _is_organization_parent_operation(job.operation) or job.status != KnowledgeJobStatus.RUNNING or job.cancel_requested_at is None:
         return False

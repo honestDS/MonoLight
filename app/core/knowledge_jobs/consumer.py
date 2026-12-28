@@ -1,3 +1,7 @@
+"""
+在通知与到期时间唤醒下领取知识作业，协调并发、租约、恢复、集合清理及整理父子作业完成。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -95,6 +99,8 @@ _FAILED_KNOWLEDGE_JOB_STATUSES = frozenset(
 
 
 def retry_delay_seconds(attempt_count: int) -> int:
+    """按尝试次数计算有上限的重试等待。"""
+
     if attempt_count <= 1:
         return 1
     if attempt_count >= 10:
@@ -103,14 +109,20 @@ def retry_delay_seconds(attempt_count: int) -> int:
 
 
 def _is_managed_memory_embedding_migration(job: KnowledgeJob) -> bool:
+    """识别随记忆配置变更的托管知识迁移。"""
+
     return job.operation == KnowledgeJobOperation.EMBEDDING_MIGRATION and job.dedupe_key.startswith(f"{MANAGED_MEMORY_KB_MIGRATION_DEDUPE_PREFIX}:")
 
 
 def _is_organization_parent_job(job: KnowledgeJob) -> bool:
+    """识别自动或手动整理父作业。"""
+
     return job.operation in _ORGANIZATION_PARENT_OPERATIONS
 
 
 def _organization_result_count(result: dict | None, field: str) -> int:
+    """读取有效整理结果计数。"""
+
     if not isinstance(result, dict):
         return 0
     value = result.get(field)
@@ -118,6 +130,8 @@ def _organization_result_count(result: dict | None, field: str) -> int:
 
 
 async def _organization_knowledge_base_name(session_factory: SessionFactory, job: KnowledgeJob) -> str:
+    """按归属读取知识库显示名称并以编号补齐日志标识。"""
+
     try:
         async with session_factory() as db:
             knowledge_base = await knowledge_base_crud.get(db, job.knowledge_base_id)
@@ -129,6 +143,8 @@ async def _organization_knowledge_base_name(session_factory: SessionFactory, job
 
 
 async def _log_organization_started(session_factory: SessionFactory, job: KnowledgeJob) -> None:
+    """记录整理作业启动信息。"""
+
     if not _is_organization_parent_job(job) or job.id is None:
         return
     knowledge_base_name = await _organization_knowledge_base_name(session_factory, job)
@@ -151,6 +167,8 @@ async def _log_organization_started(session_factory: SessionFactory, job: Knowle
 
 
 async def _log_organization_completed(session_factory: SessionFactory, job: KnowledgeJob, result: dict | None) -> None:
+    """记录整理动作与已提交发布作业统计。"""
+
     if not _is_organization_parent_job(job) or job.id is None:
         return
     knowledge_base_name = await _organization_knowledge_base_name(session_factory, job)
@@ -182,12 +200,16 @@ async def _log_organization_completed(session_factory: SessionFactory, job: Know
 
 
 def _retry_delay_seconds_for_job(job: KnowledgeJob) -> int:
+    """按作业类型选择重试间隔。"""
+
     if _is_managed_memory_embedding_migration(job):
         return MANAGED_MEMORY_KB_MIGRATION_RETRY_DELAY_SECONDS
     return retry_delay_seconds(job.attempt_count)
 
 
 def _log_managed_memory_migration_retry(job: KnowledgeJob) -> None:
+    """记录托管知识迁移重试安排。"""
+
     if not _is_managed_memory_embedding_migration(job):
         return
     logger.bind(
@@ -205,6 +227,8 @@ def _log_managed_memory_migration_retry(job: KnowledgeJob) -> None:
 
 
 def _log_managed_memory_migration_failed(job: KnowledgeJob) -> None:
+    """记录托管知识迁移尝试结束信息。"""
+
     if not _is_managed_memory_embedding_migration(job):
         return
     logger.bind(
@@ -222,12 +246,16 @@ def _log_managed_memory_migration_failed(job: KnowledgeJob) -> None:
 
 
 def _positive_number(value: Real, *, field: str) -> Real:
+    """校验有限正数运行参数。"""
+
     if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value) or value <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field=field))
     return value
 
 
 def _positive_integer(value: int, *, field: str) -> int:
+    """校验正整数并发参数。"""
+
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field=field))
     return value
@@ -279,6 +307,8 @@ class KnowledgeJobConsumer:
         shutdown_retry_delay_seconds: Real = KNOWLEDGE_JOB_SHUTDOWN_RETRY_DELAY_SECONDS,
         collection_cleanup_interval_seconds: Real = KNOWLEDGE_COLLECTION_CLEANUP_INTERVAL_SECONDS,
     ) -> None:
+        """校验消费参数并初始化通知、并发和定时维护状态。"""
+
         self._poll_interval_seconds = _positive_number(poll_interval_seconds, field="poll_interval_seconds")
         self._lease_seconds = _positive_number(lease_seconds, field="lease_seconds")
         self._renew_interval_seconds = _positive_number(renew_interval_seconds, field="renew_interval_seconds")
@@ -303,6 +333,8 @@ class KnowledgeJobConsumer:
         self._child_inboxes: dict[int, NotificationInbox] = {}
 
     def start(self, *, inbox: NotificationInbox | None = None) -> asyncio.Task[None]:
+        """创建或复用消费循环并接入通知收件箱。"""
+
         if self._task is not None and not self._task.done():
             return self._task
         self._stop_event.clear()
@@ -320,6 +352,8 @@ class KnowledgeJobConsumer:
         return self._task
 
     async def stop(self) -> None:
+        """停止消费与执行任务并释放本地跟踪状态。"""
+
         self._stop_event.set()
         self._inbox.wake()
         self._wake_child_inboxes()
@@ -337,6 +371,8 @@ class KnowledgeJobConsumer:
         self._task = None
 
     async def _run(self) -> None:
+        """按通知和最近到期时间协调领取、续期、恢复及清理。"""
+
         loop = asyncio.get_running_loop()
         try:
             startup_recovery = await self._recover_expired()
@@ -407,6 +443,8 @@ class KnowledgeJobConsumer:
             return
 
     async def _submit_startup_maintenance_jobs(self) -> bool:
+        """按执行器启用范围提交启动维护任务。"""
+
         if KnowledgeJobOperation.KNOWLEDGE_MAINTENANCE not in self._executor.enabled_operations:
             return True
         try:
@@ -419,6 +457,8 @@ class KnowledgeJobConsumer:
             return False
 
     async def _process_orphan_collection_cleanups(self) -> None:
+        """批量处理知识库集合待清理记录。"""
+
         try:
             async with self._session_factory() as db:
                 await process_pending_collection_cleanups(
@@ -429,6 +469,8 @@ class KnowledgeJobConsumer:
             logger.bind(error_type=type(exc).__name__).error(t(LOG_KNOWLEDGE_JOB_DATABASE_OPERATION_FAILED))
 
     async def _recover_expired(self) -> KnowledgeJobRecoveryResult | None:
+        """恢复过期作业并同步整理与迁移结束记录。"""
+
         try:
             async with self._session_factory() as db:
                 recovery = await knowledge_job_crud.recover_expired(
@@ -467,6 +509,8 @@ class KnowledgeJobConsumer:
             return None
 
     async def _renew_running(self) -> None:
+        """为正在执行的作业续期并按持有资格协调执行任务。"""
+
         for job_id, entry in list(self._running.items()):
             if entry.task.done():
                 self._running.pop(job_id, None)
@@ -488,6 +532,8 @@ class KnowledgeJobConsumer:
                 entry.task.cancel()
 
     async def _claim_candidates(self, candidates: list[KnowledgeJob], capacity: int) -> int:
+        """在可用容量内领取候选并登记执行任务与完成回调。"""
+
         claimed_count = 0
         for candidate in candidates:
             if claimed_count >= capacity:
@@ -513,6 +559,8 @@ class KnowledgeJobConsumer:
         return claimed_count
 
     def _on_task_done(self, job_id: int, task: asyncio.Task[None]) -> None:
+        """移除已结束的执行跟踪并唤醒消费与子作业等待。"""
+
         entry = self._running.get(job_id)
         if entry is not None and entry.task is task:
             self._running.pop(job_id, None)
@@ -520,10 +568,14 @@ class KnowledgeJobConsumer:
         self._wake_child_inboxes()
 
     def _wake_child_inboxes(self) -> None:
+        """唤醒所有整理子作业等待入口。"""
+
         for inbox in tuple(self._child_inboxes.values()):
             inbox.wake()
 
     async def _get_next_available_at(self, db: AsyncSession, *, parent_job_ids: set[int] | None = None) -> float:
+        """计算启用作业或指定父作业子任务的最近可执行时刻。"""
+
         delay = await knowledge_job_crud.get_next_available_delay(
             db,
             enabled_operations=self._executor.enabled_operations,
@@ -534,6 +586,8 @@ class KnowledgeJobConsumer:
         return asyncio.get_running_loop().time() + max(0.0, delay)
 
     async def _claim_available(self) -> None:
+        """按普通容量和整理依赖容量领取到期作业。"""
+
         self._next_available_at = inf
         if not self._executor.enabled_operations:
             return
@@ -571,12 +625,16 @@ class KnowledgeJobConsumer:
         await self._claim_candidates(candidates, dependent_capacity)
 
     def _set_waiting_for_children(self, job_id: int, worker_id: str, waiting: bool) -> None:
+        """更新父作业等待标志并唤醒领取循环。"""
+
         entry = self._running.get(job_id)
         if entry is not None and entry.worker_id == worker_id:
             entry.waiting_for_children = waiting
             self._inbox.wake()
 
     async def _execute(self, job: KnowledgeJob, worker_id: str) -> None:
+        """执行已领取作业并协调结果保存、子作业等待、后续整理及重试。"""
+
         if job.id is None:
             return
         try:
@@ -637,6 +695,8 @@ class KnowledgeJobConsumer:
         worker_id: str,
         execution: KnowledgeJobExecutionResult,
     ) -> None:
+        """为整理父作业登记专属通知收件箱并等待子作业。"""
+
         if job.id is None:
             return
         inbox = NotificationInbox()
@@ -654,6 +714,8 @@ class KnowledgeJobConsumer:
         execution: KnowledgeJobExecutionResult,
         inbox: NotificationInbox,
     ) -> None:
+        """按通知复核租约、取消和子作业结果，更新整理父作业结束状态。"""
+
         while True:
             inbox.take()
             completed_successfully = False
@@ -732,6 +794,8 @@ class KnowledgeJobConsumer:
             return
 
     async def _submit_auto_organization_after_publication(self, job: KnowledgeJob) -> None:
+        """在独立知识发布后检查并提交自动整理。"""
+
         if (
             job.operation
             not in {
@@ -760,6 +824,8 @@ class KnowledgeJobConsumer:
             ).error(t(LOG_KNOWLEDGE_JOB_DATABASE_OPERATION_FAILED))
 
     async def _retry_or_fail(self, job: KnowledgeJob, worker_id: str, safe_message: str, result: dict | None) -> None:
+        """按作业类型与尝试次数安排重试或结束，并同步整理及迁移状态。"""
+
         if job.id is None:
             return
         try:
@@ -827,6 +893,8 @@ class KnowledgeJobConsumer:
             logger.bind(job_id=job.id, error_type=type(exc).__name__).error(t(LOG_KNOWLEDGE_JOB_DATABASE_OPERATION_FAILED))
 
     async def _mark_failed(self, job: KnowledgeJob, worker_id: str, safe_message: str, result: dict | None) -> None:
+        """保存作业执行反馈并协调整理和迁移结束。"""
+
         if job.id is None:
             return
         try:
@@ -866,6 +934,8 @@ class KnowledgeJobConsumer:
             logger.bind(job_id=job.id, error_type=type(exc).__name__).error(t(LOG_KNOWLEDGE_JOB_DATABASE_OPERATION_FAILED))
 
     async def _mark_cancelled(self, job: KnowledgeJob, worker_id: str, safe_message: str) -> None:
+        """保存作业取消结果并协调关联状态。"""
+
         if job.id is None:
             return
         try:
@@ -900,6 +970,8 @@ class KnowledgeJobConsumer:
             logger.bind(job_id=job.id, error_type=type(exc).__name__).error(t(LOG_KNOWLEDGE_JOB_DATABASE_OPERATION_FAILED))
 
     async def _release_for_shutdown(self, job: KnowledgeJob, worker_id: str) -> None:
+        """在停止进程时释放作业占用并同步必要结束记录。"""
+
         if job.id is None:
             return
         try:
@@ -935,6 +1007,8 @@ class KnowledgeJobConsumer:
 
 
 def create_knowledge_job_consumer(*, session_factory: SessionFactory = AsyncSessionLocal) -> KnowledgeJobConsumer:
+    """组装默认执行器与知识作业消费者。"""
+
     executor = create_default_knowledge_job_executor(session_factory=session_factory)
     return KnowledgeJobConsumer(executor, session_factory=session_factory)
 

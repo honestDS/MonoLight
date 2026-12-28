@@ -1,3 +1,7 @@
+"""
+冻结托管知识整理范围，构造稳定工作身份与可分页快照，并维护整理占用和快照内容校验。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -40,6 +44,7 @@ from app.providers.database.time import get_database_time
 
 
 def _enum_value(value: Any) -> Any:
+    """提取字段枚举存储值。"""
     return value.value if hasattr(value, "value") else value
 
 
@@ -49,6 +54,7 @@ def build_knowledge_organization_work_identity(
     organization_job_id: int,
     execution_model: Mapping[str, Any],
 ) -> tuple[str, str]:
+    """根据快照、作业和执行模型构造工作与模型标识。"""
     if isinstance(organization_job_id, bool) or not isinstance(organization_job_id, int) or organization_job_id < 1:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_RUN_INVALID))
     model_identity = {
@@ -68,6 +74,7 @@ def build_knowledge_organization_work_identity(
 
 
 def _require_snapshot_mapping(revision: ManagedKnowledgeRevision) -> Mapping[str, Any]:
+    """读取并校验修订记录的保存快照。"""
     value = revision.after_snapshot
     if not isinstance(value, Mapping):
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
@@ -75,18 +82,21 @@ def _require_snapshot_mapping(revision: ManagedKnowledgeRevision) -> Mapping[str
 
 
 def _positive_int(value: Any) -> int | None:
+    """提取有效正整数。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
     return value
 
 
 def _non_negative_int(value: Any) -> int | None:
+    """提取有效零或正整数。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
 
 
 def _normalize_snapshot_nonce(value: str | None) -> str | None:
+    """校验可选快照区分标识。"""
     if value is not None and (not isinstance(value, str) or not value):
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
     return value
@@ -99,6 +109,7 @@ async def _validate_organization_job_for_lock(
     knowledge_base_id: int,
     organization_job_id: int,
 ) -> KnowledgeJob:
+    """锁定并复核所属整理作业的运行状态和租约。"""
     job = await knowledge_job_crud.lock_by_id(db, uid=uid, job_id=organization_job_id)
     now = await get_database_time(db)
     if job is None or job.knowledge_base_id != knowledge_base_id or not is_organization_operation(job.operation) or job.status != KnowledgeJobStatus.RUNNING or not job.locked_by or job.lock_until is None or job.lock_until < now or job.cancel_requested_at is not None:
@@ -111,11 +122,13 @@ def _build_snapshot_lease_heartbeat(
     *,
     job: KnowledgeJob,
 ) -> Callable[[bool], Awaitable[None]]:
+    """构造快照生成过程的作业租约续期回调。"""
     if job.id is None or not job.locked_by:
         raise ManagedKnowledgeConflictError(ERR_KNOWLEDGE_ORGANIZATION_RUN_INVALID)
     last_renewed_at = 0.0
 
     async def renew(force: bool = False) -> None:
+        """按时间间隔或强制要求续期作业租约并更新续期时刻。"""
         nonlocal last_renewed_at
         current = monotonic()
         if not force and current - last_renewed_at < KNOWLEDGE_ORGANIZATION_JOB_LEASE_RENEW_INTERVAL_SECONDS:
@@ -136,6 +149,7 @@ def _build_snapshot_lease_heartbeat(
 
 
 def _revision_is_organization_candidate(revision: ManagedKnowledgeRevision, item: ManagedKnowledgeItem | None) -> bool:
+    """按修订版本、维护权限和索引状态筛选整理候选。"""
     if item is None:
         return False
     snapshot = _require_snapshot_mapping(revision)
@@ -157,6 +171,7 @@ def _revision_is_organization_candidate(revision: ManagedKnowledgeRevision, item
 
 
 def _build_snapshot_item_from_revision(revision: ManagedKnowledgeRevision, item: ManagedKnowledgeItem) -> dict[str, Any]:
+    """对照当前条目校验修订信息，构造含正文引用的快照条目。"""
     snapshot = _require_snapshot_mapping(revision)
     knowledge_id = _positive_int(snapshot.get("knowledge_id"))
     version = _positive_int(snapshot.get("version"))
@@ -215,6 +230,7 @@ async def _iter_candidate_revisions(
     boundary_revision_id: int,
     page_size: int,
 ) -> AsyncIterator[tuple[ManagedKnowledgeRevision, ManagedKnowledgeItem]]:
+    """按冻结修订边界分页读取并产出符合当前整理条件的修订与条目。"""
     after_knowledge_id = 0
     while True:
         page = await managed_knowledge_revision_crud.list_latest_at_boundary_page(
@@ -253,6 +269,7 @@ def _snapshot_digest_prefix(
     index_revision: int,
     snapshot_nonce: str | None = None,
 ) -> bytes:
+    """编码用户、知识库和修订范围供快照标识计算。"""
     normalized_snapshot_nonce = _normalize_snapshot_nonce(snapshot_nonce)
     payload: dict[str, Any] = {
         "active_embedding_revision": active_embedding_revision,
@@ -279,6 +296,7 @@ async def _calculate_snapshot_identity(
     lease_heartbeat: Callable[[bool], Awaitable[None]] | None = None,
     snapshot_nonce: str | None = None,
 ) -> tuple[str, int]:
+    """遍历候选计算快照标识与条目数，按需维护租约。"""
     normalized_snapshot_nonce = _normalize_snapshot_nonce(snapshot_nonce)
     digest = hashlib.sha256()
     digest.update(
@@ -317,6 +335,7 @@ async def _ensure_snapshot_items(
     organization_job_id: int | None = None,
     lease_heartbeat: Callable[[bool], Awaitable[None]] | None = None,
 ) -> None:
+    """按序暂存快照条目、按选项获取条目整理占用并复核总量。"""
     if snapshot.id is None:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
     sequence = 0
@@ -383,6 +402,7 @@ async def create_knowledge_organization_snapshot(
     organization_job_id: int | None = None,
     snapshot_nonce: str | None = None,
 ) -> KnowledgeOrganizationSnapshot:
+    """锁定知识库并冻结候选范围，保存快照与条目及整理占用后提交。"""
     normalized_snapshot_nonce = _normalize_snapshot_nonce(snapshot_nonce)
     organization_job: KnowledgeJob | None = None
     if organization_job_id is not None:
@@ -453,6 +473,7 @@ def _revision_matches_snapshot_item(
     revision: ManagedKnowledgeRevision,
     snapshot_item: KnowledgeOrganizationSnapshotItem,
 ) -> bool:
+    """比对修订身份、所属用户和版本与快照条目。"""
     return revision.id == snapshot_item.revision_id and revision.uid == snapshot_item.uid and revision.knowledge_base_id == snapshot_item.knowledge_base_id and revision.knowledge_id == snapshot_item.knowledge_id and revision.version == snapshot_item.expected_version
 
 
@@ -460,6 +481,7 @@ def _resolve_snapshot_item(
     row: KnowledgeOrganizationSnapshotItem,
     revision: ManagedKnowledgeRevision,
 ) -> dict[str, Any]:
+    """校验条目与修订正文一致性并还原完整快照内容。"""
     if not _revision_matches_snapshot_item(revision, row):
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
     after_snapshot = _require_snapshot_mapping(revision)
@@ -494,6 +516,7 @@ async def load_knowledge_organization_snapshot_item_page(
     after_sequence: int = -1,
     limit: int = KNOWLEDGE_ORGANIZATION_SNAPSHOT_PAGE_SIZE,
 ) -> tuple[dict[str, Any], ...]:
+    """按连续序号分页读取和校验快照正文。"""
     if snapshot.id is None or after_sequence < -1 or limit < 1:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
     page = await knowledge_organization_snapshot_item_crud.list_with_revision_page(
@@ -518,6 +541,7 @@ async def iter_knowledge_organization_snapshot_items(
     snapshot: KnowledgeOrganizationSnapshot,
     page_size: int = KNOWLEDGE_ORGANIZATION_SNAPSHOT_PAGE_SIZE,
 ) -> AsyncIterator[dict[str, Any]]:
+    """按页依次产出快照条目并复核总量。"""
     if snapshot.id is None or page_size < 1:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_SNAPSHOT_INVALID))
     expected_sequence = 0
@@ -544,6 +568,7 @@ async def load_knowledge_organization_snapshot_items(
     *,
     snapshot: KnowledgeOrganizationSnapshot,
 ) -> tuple[dict[str, Any], ...]:
+    """汇集快照条目为有序元组。"""
     items = [
         item
         async for item in iter_knowledge_organization_snapshot_items(

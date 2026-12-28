@@ -1,3 +1,7 @@
+"""
+负责配置与用户知识库绑定的读取、归属校验和替换，供配置管理流程协调保存。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +20,9 @@ async def get_user_knowledge_base_ids_for_profile(
     uid: str | None,
     profile_id: int,
 ) -> list[int]:
+    """
+    按所属用户读取配置绑定的用户知识库编号。
+    """
     if uid is None:
         return []
     knowledge_bases = await knowledge_base_profile_binding_crud.list_user_knowledge_bases_by_profile(
@@ -33,6 +40,10 @@ async def replace_user_knowledge_base_bindings(
     profile_id: int,
     knowledge_base_ids: list[int] | None,
 ) -> list[int] | None:
+    """
+    按传入列表校验知识库归属、去重并替换配置绑定，返回实际绑定编号或保留原配置的标记。
+    最终事务提交由调用方负责。
+    """
     if knowledge_base_ids is None:
         return None
 

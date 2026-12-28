@@ -1,3 +1,7 @@
+"""
+协调知识整理模型选择、快照冻结、分层执行、租约维护及作业提交查询与取消重试。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -59,6 +63,8 @@ logger = get_logger(__name__)
 
 
 def _contains_exception(exc: BaseException, exception_type: type[BaseException]) -> bool:
+    """沿异常组及关联原因识别指定异常类型。"""
+
     if isinstance(exc, exception_type):
         return True
     if isinstance(exc, BaseExceptionGroup):
@@ -71,6 +77,8 @@ def _contains_exception(exc: BaseException, exception_type: type[BaseException])
 
 
 def _work_key(snapshot: KnowledgeOrganizationSnapshot, *, organization_job_id: int) -> str:
+    """按快照和整理作业构造稳定工作标识。"""
+
     if isinstance(organization_job_id, bool) or not isinstance(organization_job_id, int) or organization_job_id < 1:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_RUN_INVALID))
     payload = {
@@ -89,6 +97,8 @@ async def _resolve_knowledge_organization_model(
     knowledge_base_id: int,
     model_candidates: tuple[organization_runtime.KnowledgeOrganizationModelConfig, ...] | None,
 ) -> organization_runtime.KnowledgeOrganizationModelConfig:
+    """从指定候选或用户设置读取本次整理模型。"""
+
     if model_candidates is not None:
         resolved = tuple(model_candidates)
     else:
@@ -110,6 +120,8 @@ async def _prepare_knowledge_organization_snapshot(
     knowledge_base_id: int,
     organization_job_id: int,
 ) -> tuple[KnowledgeOrganizationSnapshot, str]:
+    """冻结整理快照、复核知识库索引修订并保存作业快照引用，返回快照与向量集合。"""
+
     async with session_factory() as db:
         organization_job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=organization_job_id)
         payload = organization_job.payload if organization_job is not None else {}
@@ -186,6 +198,8 @@ async def _execute_knowledge_organization_run(
     analysis_caller: Callable[..., Any] | None = None,
     semantic_neighbor_loader: Callable[..., Any] | None = None,
 ) -> organization_types.KnowledgeOrganizationExecutionResult:
+    """从冻结范围逐层生成和归约整理计划，返回最终计划及阶段信息。"""
+
     model = initial_model or await _resolve_knowledge_organization_model(
         session_factory,
         uid=uid,
@@ -283,6 +297,8 @@ async def _create_direct_organization_job(
     uid: str,
     knowledge_base_id: int,
 ) -> tuple[int, str]:
+    """为直接执行入口创建已领取的手动整理作业与持有身份。"""
+
     run_nonce = uuid4().hex
     worker_id = uuid4().hex
     request_payload = {
@@ -334,6 +350,8 @@ async def _renew_direct_organization_job_lease(
     worker_id: str,
     done: asyncio.Event,
 ) -> None:
+    """在整理执行期间定期续期作业租约。"""
+
     while not done.is_set():
         try:
             await asyncio.wait_for(done.wait(), timeout=KNOWLEDGE_ORGANIZATION_JOB_LEASE_RENEW_INTERVAL_SECONDS)
@@ -366,6 +384,8 @@ async def _mark_direct_organization_job_terminal(
     result: organization_types.KnowledgeOrganizationExecutionResult | None,
     error: BaseException | None,
 ) -> bool:
+    """保存直接执行结果并协调整理结束与占用释放。"""
+
     if error is None:
         error_message = None
     else:
@@ -410,6 +430,8 @@ async def execute_knowledge_organization(
     analysis_caller: Callable[..., Any] | None = None,
     semantic_neighbor_loader: Callable[..., Any] | None = None,
 ) -> organization_types.KnowledgeOrganizationExecutionResult:
+    """创建直接整理作业，协调执行与租约任务并保存结束结果。"""
+
     initial_model = await _resolve_knowledge_organization_model(
         session_factory,
         uid=uid,
@@ -502,6 +524,8 @@ async def execute_knowledge_organization(
 
 
 def _published_organization_mutation_count(children: Iterable[KnowledgeJob]) -> int:
+    """统计变更动作及其发布作业均成功的数量。"""
+
     child_items = list(children)
     children_by_id = {child.id: child for child in child_items if child.id is not None}
     succeeded = 0
@@ -528,6 +552,8 @@ def _published_organization_mutation_count(children: Iterable[KnowledgeJob]) -> 
 
 
 def _can_retry_knowledge_organization_job(job: KnowledgeJob | None) -> bool:
+    """核对整理作业的重新执行条件。"""
+
     return (
         job is not None
         and job.operation
@@ -549,6 +575,8 @@ async def _organization_job_view(
     job: KnowledgeJob,
     children: Iterable[KnowledgeJob] = (),
 ) -> dict[str, Any]:
+    """汇集作业、快照阶段进度、子作业与发布统计。"""
+
     child_items = list(children)
     status = job.status.value if isinstance(job.status, KnowledgeJobStatus) else str(job.status)
     operation = job.operation.value if isinstance(job.operation, KnowledgeJobOperation) else str(job.operation)
@@ -617,6 +645,8 @@ async def submit_knowledge_organization(
     dedupe_key: str | None = None,
     commit: bool = True,
 ) -> KnowledgeJob:
+    """校验知识库归属和运行占用，按去重标识提交或复用整理作业。"""
+
     if source not in {"manual", "auto"}:
         raise ValueError(t(ERR_KNOWLEDGE_ORGANIZATION_RUN_INVALID))
     knowledge_base = await knowledge_base_crud.lock_owned_by_id(
@@ -727,6 +757,8 @@ async def submit_auto_knowledge_organization(
     knowledge_base_id: int,
     commit: bool = True,
 ) -> KnowledgeJob | None:
+    """按候选与新增变更数量触发自动整理并更新知识库调度记录。"""
+
     knowledge_base = await knowledge_base_crud.lock_owned_by_id(
         db,
         uid=uid,
@@ -798,6 +830,8 @@ async def get_knowledge_organization_job(
     uid: str,
     job_id: int,
 ) -> dict[str, Any]:
+    """读取用户整理作业详情与子作业进度。"""
+
     job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=job_id)
     if job is None or job.operation not in {
         KnowledgeJobOperation.AUTO_ORGANIZE,
@@ -816,6 +850,8 @@ async def list_knowledge_organization_jobs(
     skip: int = 0,
     limit: int = 20,
 ) -> dict[str, Any]:
+    """分页读取指定知识库的整理作业及进度。"""
+
     jobs, total = await knowledge_job_crud.list_page_for_knowledge_base(
         db,
         uid=uid,
@@ -839,6 +875,8 @@ async def cancel_knowledge_organization(
     job_id: int,
     commit: bool = True,
 ) -> dict[str, Any]:
+    """登记整理取消并协调父子作业状态，返回受理结果。"""
+
     job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=job_id)
     if job is None or job.operation not in {
         KnowledgeJobOperation.AUTO_ORGANIZE,
@@ -869,6 +907,8 @@ async def retry_knowledge_organization(
     job_id: int,
     commit: bool = True,
 ) -> dict[str, Any]:
+    """按原整理来源创建采用新快照的作业并返回受理结果。"""
+
     old_job = await knowledge_job_crud.get_by_id(db, uid=uid, job_id=job_id)
     if not _can_retry_knowledge_organization_job(old_job):
         raise KnowledgeOrganizationExecutionError(

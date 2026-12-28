@@ -1,3 +1,7 @@
+"""
+提供渠道调用、对话分发、任务、消息平台与工具运行的中文日志文案，供日志翻译服务加载。
+"""
+
 MESSAGES = {
     "LOG_ADAPTER_WEB_UNEXPECTED_ERROR": "WebChatAdapter 发生未预期错误: {error}",
     "LOG_ADAPTER_WS_UNEXPECTED_ERROR": "WebSocketChatAdapter 发生未预期错误: {error}",

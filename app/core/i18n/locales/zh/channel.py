@@ -1,3 +1,7 @@
+"""
+提供模型渠道管理、能力检测、模型配置及引用保护相关的中文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_CHANNEL_ROUTE_SUCCESS": "渠道路由成功",
     "MSG_CHANNEL_CREATED": "模型渠道创建成功",

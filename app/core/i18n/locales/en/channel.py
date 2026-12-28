@@ -1,3 +1,7 @@
+"""
+本模块提供模型渠道管理、能力检测、模型配置及引用保护相关的英文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "MSG_CHANNEL_ROUTE_SUCCESS": "Channel route success",
     "MSG_CHANNEL_CREATED": "Model channel created successfully",

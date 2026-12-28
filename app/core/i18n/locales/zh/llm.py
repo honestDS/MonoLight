@@ -1,3 +1,7 @@
+"""
+提供模型请求、响应、密钥处理与嵌入重排校验的中文提示文案，供翻译服务加载。
+"""
+
 MESSAGES = {
     "ERR_LLM_CONNECTION_FAILED": "连接大模型供应商网关失败，请检查网络或代理配置",
     "ERR_LLM_API_RESPONSE_ERROR": "大模型 API 返回异常响应",

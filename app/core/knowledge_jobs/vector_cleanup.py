@@ -1,3 +1,7 @@
+"""
+持久化登记并执行托管知识发布过程的暂存与替换向量清理，依据父作业和当前条目保留在用向量。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -44,16 +48,19 @@ _TERMINAL_STATUSES = frozenset(
 
 
 def _invalid_payload() -> KnowledgeJobDeterministicError:
+    """构造向量清理载荷校验反馈。"""
     return KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_PAYLOAD_INVALID))
 
 
 def _positive_int(value: Any) -> int | None:
+    """提取有效作业编号。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
     return value
 
 
 def _validate_vector_ids(value: Any) -> list[str]:
+    """校验并规范化唯一向量编号列表。"""
     if not isinstance(value, list) or not value:
         raise _invalid_payload()
     normalized: list[str] = []
@@ -73,6 +80,7 @@ def _build_payload(
     collection_name: str,
     vector_item_ids: list[str],
 ) -> dict[str, Any]:
+    """汇集来源作业、清理原因、集合和向量范围。"""
     return {
         "source_job_id": source_job_id,
         "reason": reason,
@@ -82,15 +90,18 @@ def _build_payload(
 
 
 def _request_hash(payload: dict[str, Any]) -> str:
+    """计算规范化清理请求内容标识。"""
     serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def _dedupe_key(source_job_id: int, reason: str, payload_hash: str) -> str:
+    """结合来源作业、原因和请求标识构造去重键。"""
     return f"knowledge-vector-cleanup:{source_job_id}:{reason}:{payload_hash}"
 
 
 def _validate_cleanup_job(job: KnowledgeJob) -> dict[str, Any]:
+    """复核清理作业类型、父关联和载荷，返回规范化范围。"""
     try:
         operation = KnowledgeJobOperation(job.operation)
     except (TypeError, ValueError) as exc:
@@ -133,6 +144,7 @@ async def create_managed_vector_cleanup_job(
     collection_name: str,
     vector_item_ids: list[str],
 ) -> KnowledgeJob:
+    """校验来源发布作业并创建或复用独立向量清理作业，暂存后返回记录。"""
     source_job_id = _positive_int(source_job.id)
     if source_job_id is None or not isinstance(source_job.uid, str) or not source_job.uid:
         raise _invalid_payload()
@@ -186,6 +198,7 @@ async def create_managed_vector_cleanup_job(
 async def execute_managed_vector_cleanup(
     context: KnowledgeJobExecutionContext,
 ) -> KnowledgeJobExecutionResult:
+    """待父作业结束后复核当前条目保留向量，清理待回收向量并返回数量，作业结束由执行器承接。"""
     cleanup_job = await context.checkpoint()
     payload = _validate_cleanup_job(cleanup_job)
     async with context.session_factory() as db:

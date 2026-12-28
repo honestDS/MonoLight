@@ -1,3 +1,7 @@
+"""
+复核整理任务、快照与最终计划的一致性，将更新及合并动作登记为持久化子作业。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -41,6 +45,7 @@ _SNAPSHOT_PAGE_SIZE = 200
 
 class KnowledgeOrganizationPlanStaleError(KnowledgeOrganizationExecutionError):
     def __init__(self) -> None:
+        """携带整理计划时效校验结果与重新整理提示。"""
         super().__init__(
             message=ERR_KNOWLEDGE_ORGANIZATION_PLAN_STALE,
             code=409,
@@ -55,10 +60,12 @@ class KnowledgeOrganizationPublicationResult:
 
 
 def _stale() -> NoReturn:
+    """以统一业务异常反馈计划时效校验结果。"""
     raise KnowledgeOrganizationPlanStaleError()
 
 
 def _normalize_plan(value: Any) -> KnowledgeOrganizationPlan:
+    """将传入计划转换并校验为整理计划结构。"""
     try:
         return value if isinstance(value, KnowledgeOrganizationPlan) else KnowledgeOrganizationPlan.model_validate(value)
     except (TypeError, ValueError):
@@ -66,6 +73,7 @@ def _normalize_plan(value: Any) -> KnowledgeOrganizationPlan:
 
 
 def _fragment_plan(fragment_result: Any) -> KnowledgeOrganizationPlan:
+    """从保存的片段结果读取整理计划。"""
     if not isinstance(fragment_result, Mapping):
         _stale()
     plan_value = fragment_result.get("plan")
@@ -75,10 +83,12 @@ def _fragment_plan(fragment_result: Any) -> KnowledgeOrganizationPlan:
 
 
 def _plans_match(left: KnowledgeOrganizationPlan, right: KnowledgeOrganizationPlan) -> bool:
+    """比对两个整理计划的规范化内容。"""
     return canonical_json_dumps(left.model_dump(mode="json")) == canonical_json_dumps(right.model_dump(mode="json"))
 
 
 def _item_sources(item: KnowledgeOrganizationPlanItem) -> tuple[Any, ...]:
+    """根据动作类型提取知识来源引用。"""
     if item.action in {"keep", "update"}:
         return (item.source,)
     return item.sources
@@ -87,6 +97,7 @@ def _item_sources(item: KnowledgeOrganizationPlanItem) -> tuple[Any, ...]:
 def _validate_plan_sources(
     plan: KnowledgeOrganizationPlan,
 ) -> dict[int, int]:
+    """校验动作、来源唯一性与合并主条目，返回来源预期版本。"""
     expected_versions: dict[int, int] = {}
     seen_source_ids: set[int] = set()
     for item in plan.items:
@@ -112,6 +123,7 @@ def _validate_current_items(
     snapshot_versions: Mapping[int, int],
     organization_job_id: int,
 ) -> None:
+    """对照快照复核条目归属、版本、召回状态和整理持有关系。"""
     by_id: dict[int, Any] = {}
     for item in items:
         if item.id is None or item.id in by_id:
@@ -145,6 +157,7 @@ def _mutation_payload(
     plan_item_index: int,
     item: KnowledgeOrganizationPlanItem,
 ) -> dict[str, Any]:
+    """构造关联快照、阶段、动作及来源的子作业载荷。"""
     payload: dict[str, Any] = {
         "snapshot_id": snapshot_id,
         "stage_id": stage_id,
@@ -172,6 +185,7 @@ async def load_knowledge_organization_mutation_item(
     stage_id: int,
     plan_item_index: int,
 ) -> KnowledgeOrganizationPlanItem:
+    """复核已完成快照阶段与片段，读取指定更新或合并动作。"""
     snapshot = await knowledge_organization_snapshot_crud.get_by_id(
         db,
         uid=uid,
@@ -200,6 +214,7 @@ async def load_knowledge_organization_mutation_item(
 
 
 def _mutation_target(item: KnowledgeOrganizationPlanItem) -> tuple[int, int]:
+    """按更新或合并主来源确定目标知识编号与版本。"""
     if item.action == "update":
         source = item.source
         return source.knowledge_id, source.expected_version
@@ -221,6 +236,7 @@ async def publish_knowledge_organization_plan(
     final_stage_id: int,
     plan: KnowledgeOrganizationPlan,
 ) -> KnowledgeOrganizationPublicationResult:
+    """在事务中复核父作业租约、完整快照、当前条目和最终计划，创建或复用变更子作业后提交，返回作业编号。"""
     normalized_plan = _normalize_plan(plan)
 
     async with session_factory() as db:

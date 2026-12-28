@@ -1,3 +1,7 @@
+"""
+负责知识整理分片的有界输入、并发处理与按序保存，汇总队列和执行峰值供调用方记录。
+"""
+
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +25,7 @@ __all__ = [
 
 
 def _item_index(value: Any) -> int:
+    """提取处理条目携带的整数序号。"""
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     fragment_index = getattr(value, "fragment_index", None)
@@ -43,6 +48,7 @@ async def run_bounded_knowledge_organization_pipeline[InputT, ResultT](
     result_queue_capacity: int = KNOWLEDGE_ORGANIZATION_RESULT_QUEUE_CAPACITY,
     reorder_window: int = KNOWLEDGE_ORGANIZATION_REORDER_WINDOW,
 ) -> KnowledgeOrganizationPipelineStats:
+    """按容量和并发限制处理连续分片、按序保存结果并返回峰值统计。"""
     if expected_count <= 0 or not 0 <= first_index <= expected_count:
         raise ValueError(t("invalid organization pipeline range"))
     if concurrency <= 0 or input_queue_capacity <= 0 or result_queue_capacity <= 0 or reorder_window <= 0:
@@ -60,6 +66,7 @@ async def run_bounded_knowledge_organization_pipeline[InputT, ResultT](
     max_reorder_size = 0
 
     async def produce() -> None:
+        """校验输入连续范围并按容量送入工作队列。"""
         nonlocal max_input_queue_size
         produced_count = first_index
         async for item in inputs:
@@ -75,6 +82,7 @@ async def run_bounded_knowledge_organization_pipeline[InputT, ResultT](
             await input_queue.put(None)
 
     async def work() -> None:
+        """领取分片执行处理并将匹配序号的结果送入结果队列。"""
         nonlocal active_tasks, max_active_tasks, max_result_queue_size
         while True:
             item = await input_queue.get()
@@ -95,6 +103,7 @@ async def run_bounded_knowledge_organization_pipeline[InputT, ResultT](
                 input_queue.task_done()
 
     async def persist_in_order() -> None:
+        """按连续序号保存结果并释放可用处理名额。"""
         nonlocal max_reorder_size
         next_index = first_index
         reorder_buffer: dict[int, ResultT] = {}
@@ -131,4 +140,5 @@ async def run_bounded_knowledge_organization_pipeline[InputT, ResultT](
 
 
 async def maybe_await(value: Any) -> Any:
+    """统一取得同步值或异步调用的结果。"""
     return await value if inspect.isawaitable(value) else value

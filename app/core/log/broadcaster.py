@@ -1,3 +1,7 @@
+"""
+从数据库按游标读取跨进程日志，管理 WebSocket 订阅与有界发送队列，将历史快照衔接到实时推送。
+"""
+
 import asyncio
 import json
 import sys
@@ -30,6 +34,7 @@ class LogBroadcaster:
     """
 
     def __init__(self):
+        """初始化连接、广播同步锁、轮询游标和运行控制状态。"""
         self.active_connections: dict[WebSocket, LogConnection] = {}
         self.lock = asyncio.Lock()
         self._poll_task: asyncio.Task | None = None
@@ -38,6 +43,7 @@ class LogBroadcaster:
         self._last_poll_error_report_at: float | None = None
 
     async def start(self) -> None:
+        """读取最新日志编号并启动增量广播循环。"""
         if self._poll_task is not None and not self._poll_task.done():
             return
         async with AsyncSessionLocal() as db:
@@ -46,6 +52,7 @@ class LogBroadcaster:
         self._poll_task = asyncio.create_task(self._poll_logs())
 
     async def stop(self) -> None:
+        """停止轮询并清理连接发送任务。"""
         self._stop_event.set()
         poll_task = self._poll_task
         self._poll_task = None
@@ -101,6 +108,7 @@ class LogBroadcaster:
             await self.disconnect(websocket)
 
     async def _poll_logs(self) -> None:
+        """按递增日志编号读取数据库记录并转换为实时广播内容。"""
         while not self._stop_event.is_set():
             try:
                 async with AsyncSessionLocal() as db:
@@ -137,6 +145,7 @@ class LogBroadcaster:
                 pass
 
     def _report_poll_error(self, exc: Exception) -> None:
+        """按时间间隔向标准诊断输出轮询反馈与堆栈。"""
         now = time.monotonic()
         if self._last_poll_error_report_at is not None and now - self._last_poll_error_report_at < LOG_POLL_ERROR_REPORT_INTERVAL_SECONDS:
             return
@@ -145,6 +154,7 @@ class LogBroadcaster:
         traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
 
     async def _send_messages(self, websocket: WebSocket, queue: asyncio.Queue[tuple[str, int | None]]) -> None:
+        """顺序发送连接队列消息并推进已发送日志游标。"""
         try:
             while True:
                 message, log_id = await queue.get()
@@ -160,6 +170,7 @@ class LogBroadcaster:
             await self._remove_connection(websocket)
 
     async def _remove_connection(self, websocket: WebSocket) -> LogConnection | None:
+        """在广播锁内移除指定连接并返回其状态。"""
         async with self.lock:
             return self.active_connections.pop(websocket, None)
 

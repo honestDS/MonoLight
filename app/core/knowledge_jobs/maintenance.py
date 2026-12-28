@@ -1,3 +1,8 @@
+"""
+提交知识库启动维护作业，按有效配置与并发边界核对向量引用、清理过期整理历史并登记索引修复需求。
+
+"""
+
 from __future__ import annotations
 
 from datetime import timedelta
@@ -40,6 +45,7 @@ async def submit_startup_knowledge_maintenance_jobs(
     *,
     batch_size: int = KNOWLEDGE_MAINTENANCE_BATCH_SIZE,
 ) -> int:
+    """分页为知识库创建启动维护作业并暂存，返回新增数量。"""
     now = await get_database_time(db)
     startup_token = uuid4().hex
     created_count = 0
@@ -101,6 +107,7 @@ async def _cleanup_expired_organization_history(
     uid: str,
     knowledge_base_id: int,
 ) -> int:
+    """按保留时间分批清理知识库整理阶段历史并累计数量。"""
     async with context.session_factory() as db:
         now = await get_database_time(db)
         await db.commit()
@@ -126,6 +133,7 @@ async def _assert_consistency_fence(
     *,
     knowledge_base: KnowledgeBase,
 ) -> None:
+    """复核执行租约、并行作业与知识库嵌入和索引修订一致性。"""
     await context.checkpoint()
     baseline_active = resolve_active_knowledge_base_embedding(knowledge_base)
     async with context.session_factory() as db:
@@ -145,6 +153,7 @@ async def _assert_consistency_fence(
 
 
 def _managed_vector_is_current(item: Any, item_id: str, metadata: dict[str, Any]) -> bool:
+    """对照托管知识当前版本、召回状态与向量引用判断向量有效性。"""
     if item is None or item.deleted_at is not None or item.is_recallable is not True:
         return False
     version = metadata.get("managed_knowledge_version")
@@ -152,6 +161,7 @@ def _managed_vector_is_current(item: Any, item_id: str, metadata: dict[str, Any]
 
 
 def _document_vector_is_current(document: Any, item_id: str) -> bool:
+    """按文档当前分块引用核对向量有效性。"""
     return document is not None and item_id in set(document.chunk_ids or ())
 
 
@@ -162,6 +172,7 @@ async def _classify_vector_page(
     item_ids: list[str],
     metadatas: list[Any],
 ) -> tuple[list[str], bool]:
+    """对照关系库记录区分待回收向量与待确认元数据。"""
     document_ids: set[int] = set()
     document_uuids: set[str] = set()
     managed_ids: set[int] = set()
@@ -229,6 +240,7 @@ async def _cleanup_orphan_vectors(
     knowledge_base: KnowledgeBase,
     collection_name: str,
 ) -> tuple[int, bool]:
+    """在配置一致性复核下分页清理待回收向量并返回处理统计。"""
     offset = 0
     deleted_total = 0
     unknown_metadata = False
@@ -278,6 +290,7 @@ async def _relation_vector_references(
     *,
     knowledge_base: KnowledgeBase,
 ) -> tuple[int, bool]:
+    """分批核对文档与托管知识向量引用，返回预期总量与完整性标志。"""
     expected_count = 0
     missing = False
     collection_name = resolve_active_knowledge_base_embedding(knowledge_base).collection_name
@@ -350,6 +363,7 @@ async def _mark_repair_required(
     *,
     knowledge_base: KnowledgeBase,
 ) -> None:
+    """锁定并复核知识库修订后登记索引修复需求。"""
     baseline_active = resolve_active_knowledge_base_embedding(knowledge_base)
     await context.checkpoint()
     async with context.session_factory() as db:
@@ -385,6 +399,7 @@ async def _mark_repair_required(
 
 
 def _collection_validation_failed(validation: Any, *, expected_count: int | None = None) -> bool:
+    """结合预期数量与空集合场景判断集合是否需要修复。"""
     if not getattr(validation, "exists", False):
         return True
     errors = tuple(getattr(validation, "errors", ()) or ())
@@ -398,6 +413,7 @@ def _collection_validation_failed(validation: Any, *, expected_count: int | None
 async def handle_knowledge_maintenance(
     context: KnowledgeJobExecutionContext,
 ) -> KnowledgeJobExecutionResult:
+    """清理过期整理历史、校验集合与引用、回收向量并保存修复需求，返回维护统计。"""
     job = await context.checkpoint()
     if job.id is None:
         raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_TARGET_STATE_CONFLICT))

@@ -1,3 +1,7 @@
+"""
+校验知识库迁移目标集合与来源快照，在增量一致和租约有效时切换生效嵌入并登记旧集合清理。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -53,6 +57,7 @@ async def _current_plans(
     context: KnowledgeJobExecutionContext,
     payload: dict[str, Any],
 ) -> tuple[list[_VectorPlan], int]:
+    """复核来源目标和已应用增量，按当前主记录构造校验向量计划。"""
     source = payload["from"]
     target = payload["target"]
     async with context.session_factory() as db:
@@ -91,6 +96,7 @@ async def _current_plans(
 def _flatten_plan_items(
     plans: list[_VectorPlan] | tuple[_VectorPlan, ...],
 ) -> dict[str, tuple[str, dict[str, Any]]]:
+    """将向量计划展开为向量编号到正文与元数据的映射。"""
     items: dict[str, tuple[str, dict[str, Any]]] = {}
     for plan in plans:
         for item_id, chunk, metadata in zip(
@@ -107,6 +113,7 @@ async def _validate_migration(
     context: KnowledgeJobExecutionContext,
     payload: dict[str, Any],
 ) -> _ValidationSnapshot:
+    """校验目标集合数量、元数据、维度、正文及查询可用性，按修复任务维护分词缓存并返回验证快照。"""
     plans, delta_watermark = await _current_plans(context, payload)
     expected = _flatten_plan_items(plans)
     target = payload["target"]
@@ -180,6 +187,7 @@ async def _switch_migration(
     payload: dict[str, Any],
     validation: _ValidationSnapshot,
 ) -> KnowledgeJobExecutionResult:
+    """在事务中复核租约与增量进度，更新文档向量引用、生效配置及索引修订，创建旧集合清理作业并完成迁移。"""
     job = await context.checkpoint()
     if job.id is None:
         raise KnowledgeJobLeaseLostError(t(ERR_KNOWLEDGE_JOB_LEASE_UNAVAILABLE))

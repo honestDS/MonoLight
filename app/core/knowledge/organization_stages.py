@@ -1,3 +1,7 @@
+"""
+维护知识整理阶段与片段的稳定身份、连续保存位置、结果读取及阶段状态。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -28,6 +32,8 @@ __all__ = []
 
 
 def _model_key(model: KnowledgeOrganizationModelConfig) -> str:
+    """根据渠道、模型和协议构造执行模型标识。"""
+
     execution_model = {
         "channel_id": model.channel_id,
         "model_id": model.model_id,
@@ -46,6 +52,8 @@ def _stage_key(
     expected_fragment_count: int,
     purpose: str,
 ) -> str:
+    """根据工作、快照、层级、模型和分组数量构造阶段标识。"""
+
     payload = {
         "snapshot_key": snapshot_key,
         "work_key": work_key,
@@ -59,6 +67,8 @@ def _stage_key(
 
 
 def _stage_model_snapshot(model: KnowledgeOrganizationModelConfig, *, purpose: str) -> dict[str, Any]:
+    """保存执行模型身份与阶段用途。"""
+
     return {
         "execution_model": {
             "channel_id": model.channel_id,
@@ -75,6 +85,8 @@ async def _write_plan_fragment(
     stage: KnowledgeOrganizationStage,
     result: KnowledgeOrganizationFragmentResult,
 ) -> None:
+    """保存计划片段及候选描述，核对已有连续结果的一致性。"""
+
     fragment = KnowledgeOrganizationFragment(
         dedupe_key=knowledge_organization_fragment_crud.build_dedupe_key(
             work_key=stage.work_key,
@@ -110,6 +122,8 @@ async def _stage_resume_index(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> int:
+    """读取与当前工作、快照及模型匹配的连续保存位置。"""
+
     async with session_factory() as db:
         value = await knowledge_organization_stage_crud.get_resume_fragment_index(
             db,
@@ -128,6 +142,8 @@ async def _mark_stage_completed(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> None:
+    """标记阶段完成并复核当前保存状态。"""
+
     async with session_factory() as db:
         completed = await knowledge_organization_stage_crud.mark_completed(
             db,
@@ -149,6 +165,8 @@ async def _fail_and_invalidate_stage(
     stage: KnowledgeOrganizationStage,
     error: str,
 ) -> None:
+    """记录阶段执行反馈并结束该阶段的继续执行资格。"""
+
     async with session_factory() as db:
         await knowledge_organization_stage_crud.mark_failed(
             db,
@@ -179,6 +197,8 @@ async def _create_stage(
     expected_fragment_count: int,
     purpose: str,
 ) -> KnowledgeOrganizationStage:
+    """构造并保存或复用身份一致的整理阶段。"""
+
     model_key = _model_key(model)
     stage_key = _stage_key(
         snapshot_key=snapshot.snapshot_key,
@@ -212,6 +232,8 @@ async def _iter_stage_fragments(
     *,
     stage: KnowledgeOrganizationStage,
 ) -> AsyncIterator[KnowledgeOrganizationFragment]:
+    """按页读取已完成片段并校验连续序号与总量。"""
+
     after_index = -1
     expected_index = 0
     while True:

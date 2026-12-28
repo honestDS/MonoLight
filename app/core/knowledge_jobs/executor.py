@@ -1,3 +1,7 @@
+"""
+定义知识作业执行上下文、结果与业务异常，按操作映射调用处理器并复核作业持有资格。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
@@ -28,6 +32,7 @@ type SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 class KnowledgeJobExecutionError(BaseBusinessException):
     def __init__(self, safe_message: str, result: dict[str, Any] | None = None) -> None:
+        """校验并保存可呈现的执行反馈及附加结果。"""
         if not isinstance(safe_message, str):
             raise TypeError(t(ERR_KNOWLEDGE_JOB_FIELD_INVALID, field="safe_message"))
         if result is not None and not isinstance(result, dict):
@@ -64,6 +69,7 @@ class KnowledgeJobExecutionContext:
     session_factory: SessionFactory = AsyncSessionLocal
 
     async def checkpoint(self) -> KnowledgeJob:
+        """读取当前领取记录并复核执行身份、租约和继续执行条件。"""
         if self.job.id is None or not self.job.uid or not self.worker_id:
             raise KnowledgeJobLeaseLostError(t(ERR_KNOWLEDGE_JOB_LEASE_UNAVAILABLE))
         async with self.session_factory() as db:
@@ -101,6 +107,7 @@ class KnowledgeJobExecutor:
         handlers: Mapping[KnowledgeJobOperation | str, Handler] | None = None,
         session_factory: SessionFactory = AsyncSessionLocal,
     ) -> None:
+        """校验并固定操作与处理器映射及会话工厂。"""
         normalized: dict[KnowledgeJobOperation, Handler] = {}
         if handlers is not None:
             for raw_operation, handler in handlers.items():
@@ -116,9 +123,11 @@ class KnowledgeJobExecutor:
 
     @property
     def enabled_operations(self) -> frozenset[KnowledgeJobOperation]:
+        """返回已注册处理器支持的作业操作集合。"""
         return frozenset(self._handlers)
 
     async def execute_claimed(self, job: KnowledgeJob, worker_id: str) -> KnowledgeJobExecutionResult:
+        """校验作业身份、调用对应处理器并复核已完成记录或继续执行资格，统一返回执行结果。"""
         if job.id is None:
             raise KnowledgeJobDeterministicError(t(ERR_KNOWLEDGE_JOB_FIELD_REQUIRED, field="id"))
         if not isinstance(job.uid, str) or not job.uid:
