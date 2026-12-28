@@ -1,3 +1,7 @@
+"""
+统一记忆正文、键、来源、发布载荷和记录快照的规范化与校验，并生成内容摘要和 Token 计数。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -56,6 +60,7 @@ class MemoryContentPublicationResult:
 
     @property
     def normalized_content(self) -> str:
+        """返回规范化正文。"""
         return self.content
 
 
@@ -63,6 +68,7 @@ MemoryContentValidationResult = MemoryContentPublicationResult
 
 
 def _normalize_text(value: Any, *, field: str, maximum: int, required: bool = True) -> str | None:
+    """统一字符和空白，并校验必填项及长度。"""
     if not isinstance(value, str):
         raise MemoryValidationError(ERR_MEMORY_FIELD_TYPE_INVALID, field=field)
     normalized = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", value).strip())
@@ -83,6 +89,7 @@ def _validate_identifier(
     required: bool = True,
     required_error: str = ERR_MEMORY_FIELD_REQUIRED,
 ) -> str | None:
+    """按字段要求校验标识文本并保留原标识。"""
     if not isinstance(value, str):
         raise MemoryValidationError(ERR_MEMORY_FIELD_TYPE_INVALID, field=field)
     if len(value) > maximum:
@@ -95,14 +102,17 @@ def _validate_identifier(
 
 
 def normalize_memory_content(content: str) -> str:
+    """规范化并校验记忆正文长度。"""
     return _normalize_text(content, field="content", maximum=MEMORY_CONTENT_MAX_CHARS) or ""
 
 
 def normalize_memory_key(memory_key: str) -> str:
+    """规范化并校验记忆键。"""
     return _normalize_text(memory_key, field="memory_key", maximum=MEMORY_KEY_MAX_CHARS) or ""
 
 
 def normalize_change_evidence(change_evidence: str | None) -> str | None:
+    """整理可选变更依据并校验长度。"""
     return (
         _normalize_text(
             change_evidence,
@@ -116,6 +126,7 @@ def normalize_change_evidence(change_evidence: str | None) -> str | None:
 
 
 def build_memory_content_hash(content: str) -> str:
+    """对规范化正文生成内容摘要。"""
     normalized_content = normalize_memory_content(content)
     return hashlib.sha256(normalized_content.encode("utf-8")).hexdigest()
 
@@ -125,6 +136,7 @@ def _normalize_memory_content_result(
     *,
     enforce_token_limit: bool,
 ) -> MemoryContentPublicationResult:
+    """汇总规范化正文、摘要及 Token 数，并按参数执行 Token 上限校验。"""
     normalized_content = normalize_memory_content(content)
     content_token_count = estimate_tokens(normalized_content)
     content_hash = hashlib.sha256(normalized_content.encode("utf-8")).hexdigest()
@@ -138,15 +150,18 @@ def _normalize_memory_content_result(
 
 
 def normalize_memory_content_for_publication(content: str) -> MemoryContentPublicationResult:
+    """为发布生成符合 Token 上限的正文结果。"""
     return _normalize_memory_content_result(content, enforce_token_limit=True)
 
 
 def _normalize_uid(uid: str) -> str:
+    """校验用户标识。"""
     normalized = _validate_identifier(uid, field="uid", maximum=_MEMORY_UID_MAX_CHARS)
     return normalized or ""
 
 
 def _normalize_dedupe_key(dedupe_key: str) -> str:
+    """校验作业重复请求识别键。"""
     normalized = _validate_identifier(
         dedupe_key,
         field="dedupe_key",
@@ -159,10 +174,12 @@ def _normalize_dedupe_key(dedupe_key: str) -> str:
 
 
 def _normalize_optional_source_id(value: str | None, *, field: str, maximum: int) -> str | None:
+    """校验可选来源标识。"""
     return _validate_identifier(value, field=field, maximum=maximum, required=False) if value is not None else None
 
 
 def _normalize_enum(value: Any, enum_type: type[StrEnum], *, field: str) -> StrEnum:
+    """校验并转换领域枚举。"""
     try:
         return enum_type(value)
     except (TypeError, ValueError) as exc:
@@ -170,6 +187,7 @@ def _normalize_enum(value: Any, enum_type: type[StrEnum], *, field: str) -> StrE
 
 
 def _require_positive(value: Any, *, field: str, error_key: str = ERR_MEMORY_ID_INVALID) -> int:
+    """校验并返回正整数标识。"""
     if isinstance(value, bool) or not isinstance(value, int):
         raise MemoryValidationError(ERR_MEMORY_FIELD_TYPE_INVALID, field=field)
     if value < 1:
@@ -178,6 +196,7 @@ def _require_positive(value: Any, *, field: str, error_key: str = ERR_MEMORY_ID_
 
 
 def _require_non_negative(value: Any, *, field: str, error_key: str = ERR_MEMORY_VERSION_INVALID) -> int:
+    """校验并返回零或正整数。"""
     if isinstance(value, bool) or not isinstance(value, int):
         raise MemoryValidationError(ERR_MEMORY_FIELD_TYPE_INVALID, field=field)
     if value < 0:
@@ -186,6 +205,7 @@ def _require_non_negative(value: Any, *, field: str, error_key: str = ERR_MEMORY
 
 
 def _validate_commit(commit: Any) -> bool:
+    """校验事务提交开关。"""
     if not isinstance(commit, bool):
         raise MemoryValidationError(ERR_MEMORY_FIELD_TYPE_INVALID, params={"field": "commit"})
     return commit
@@ -199,6 +219,7 @@ def _validate_source_fields(
     source_profile_id: int | None,
     source_message_id: int | None,
 ) -> tuple[LongTermMemorySource, str | None, str | None, int | None, int | None]:
+    """校验来源类别与会话、配置、消息等来源标识。"""
     normalized_source = _normalize_enum(source, LongTermMemorySource, field="source")
     normalized_source_id = _normalize_optional_source_id(source_id, field="source_id", maximum=_SOURCE_ID_MAX_CHARS)
     normalized_source_session_id = _normalize_optional_source_id(
@@ -230,6 +251,7 @@ def _publication_payload(
     source_message_id: int | None,
     enforce_content_token_limit: bool = True,
 ) -> dict[str, Any]:
+    """组装校验后的正文、类型、变更依据及来源发布数据。"""
     normalized_source, normalized_source_id, normalized_session_id, normalized_profile_id, normalized_message_id = _validate_source_fields(
         source=source,
         source_id=source_id,

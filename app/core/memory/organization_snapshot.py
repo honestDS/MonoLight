@@ -1,3 +1,7 @@
+"""
+从记忆记录生成稳定整理快照和请求标识，组装父子整理作业载荷并校验仓库提交条件。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -51,6 +55,7 @@ __all__ = [
 def build_organization_snapshot_items(
     records: Iterable[LongTermMemoryRecord],
 ) -> tuple[MemoryOrganizationSnapshotItem, ...]:
+    """按记忆标识排序并构建含版本及固定状态的条目快照。"""
     return tuple(
         MemoryOrganizationSnapshotItem.model_validate(
             {
@@ -74,6 +79,7 @@ def build_organization_snapshot_digest(
     index_revision: int,
     policy_version: int,
 ) -> str:
+    """依据排序条目、嵌入修订、索引修订及策略版本生成稳定摘要。"""
     ordered_items = tuple(sorted(items, key=lambda item: item.memory_id))
     digest_payload = {
         "active_embedding_revision": active_embedding_revision,
@@ -91,6 +97,7 @@ def build_organization_snapshot(
     index_revision: int,
     policy_version: int,
 ) -> MemoryOrganizationSnapshot:
+    """组合条目、数量、修订信息与摘要形成整理快照。"""
     items = build_organization_snapshot_items(records)
     digest = build_organization_snapshot_digest(
         items,
@@ -115,6 +122,7 @@ def build_organization_dedupe_key(
     policy_version: int,
     caller_dedupe_key: str | None = None,
 ) -> str:
+    """根据用户、快照、策略与调用方请求键生成整理请求标识。"""
     normalized_uid = _normalize_uid(uid)
     normalized_caller_key = _normalize_dedupe_key(caller_dedupe_key) if caller_dedupe_key is not None else None
     payload = {
@@ -133,6 +141,7 @@ def build_organization_job_payload(
     organization_model: MemoryOrganizationModelConfig,
     trigger: str = "manual",
 ) -> dict[str, Any]:
+    """校验触发方式并组合快照及模型配置为可序列化作业载荷。"""
     if not isinstance(trigger, str) or trigger not in _ORGANIZATION_TRIGGERS:
         _raise_organization_payload_invalid()
     payload = {
@@ -154,6 +163,7 @@ def build_organization_merge_child_payload(
     index_revision: int,
     policy_version: int,
 ) -> dict[str, Any]:
+    """根据校验后的更新或合并计划组装父作业关联、来源版本及目标发布数据。"""
     if not isinstance(item, MemoryOrganizationValidatedItem):
         raise ValueError(t(ERR_MEMORY_JOB_PAYLOAD_INVALID))
     if item.action not in {"update", "merge"} or item.target is None:
@@ -206,6 +216,7 @@ def build_organization_merge_child_dedupe_key(
     group_index: int,
     payload: Mapping[str, Any],
 ) -> str:
+    """根据父作业、分组序号及载荷生成子作业请求标识。"""
     if isinstance(parent_job_id, bool) or not isinstance(parent_job_id, int) or parent_job_id < 1:
         raise ValueError(t(ERR_MEMORY_JOB_PAYLOAD_INVALID))
     if isinstance(group_index, bool) or not isinstance(group_index, int) or group_index < 0:
@@ -225,6 +236,7 @@ def build_organization_merge_child_dedupe_key(
 
 
 def validate_organization_submission_store(store: LongTermMemoryStore) -> None:
+    """校验生效嵌入完整性及当前索引、迁移阶段是否满足整理提交条件。"""
     required = (
         store.active_embedding_channel_id,
         store.active_embedding_model_id,

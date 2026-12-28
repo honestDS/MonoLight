@@ -1,3 +1,7 @@
+"""
+校验删除清理和整理子作业载荷，复核整理父作业快照、来源版本、主记录固定策略及清理关联。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -39,6 +43,7 @@ __all__ = []
 
 
 def _validate_delete_payload(job: LongTermMemoryMutationJob, expected_version: int) -> dict[str, Any]:
+    """校验删除版本、记录快照和来源字段，并保留整理清理关联。"""
     payload = _payload(job)
     if payload.get("source") == LongTermMemorySource.AUTO_ORGANIZE.value:
         allowed_fields = {
@@ -83,6 +88,7 @@ def _validate_organization_merge_payload(
     *,
     allow_terminal_active_key: bool = False,
 ) -> tuple[dict[str, Any], tuple[dict[str, Any], ...], dict[str, Any]]:
+    """校验更新或合并来源、固定状态、目标发布数据及作业身份，返回规范化载荷。"""
     payload = _payload(job)
     if set(payload) != _ORGANIZATION_MERGE_PAYLOAD_FIELDS:
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
@@ -208,6 +214,7 @@ async def _validate_organization_merge_parent(
     job: LongTermMemoryMutationJob,
     payload: dict[str, Any],
 ) -> None:
+    """核对整理父作业身份及冻结快照与子作业修订一致。"""
     parent_job = await memory_job_crud.get_by_id(
         db,
         uid=job.uid,
@@ -243,6 +250,7 @@ async def _validate_organization_cleanup_source(
     memory_id: int,
     expected_version: int,
 ) -> tuple[int, int, dict[str, Any]]:
+    """复核已完成合并作业与整理父作业，确认清理记录属于合并归档来源。"""
     merge_job_id = _require_positive_int(job.parent_job_id, message_key=ERR_MEMORY_JOB_PAYLOAD_INVALID)
     merge_job = await memory_job_crud.get_by_id(
         db,

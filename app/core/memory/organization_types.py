@@ -1,3 +1,8 @@
+"""
+定义整理快照条目、来源版本和目标内容，以及保留、更新、合并和需协调条目，
+并以动作类型组织模型整理计划。
+"""
+
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -65,6 +70,7 @@ class MemoryOrganizationConflict(_MemoryOrganizationModel):
     @field_validator("reason")
     @classmethod
     def _validate_reason_not_blank(cls, value: str) -> str:
+        """校验需协调条目的说明包含有效文本。"""
         if not value.strip():
             raise ValueError(t(ERR_MEMORY_ORGANIZATION_PLAN_INVALID))
         return value

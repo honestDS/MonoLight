@@ -1,3 +1,7 @@
+"""
+记忆作业提交的共享结果与提示类型、请求身份校验、整理链识别、整理间隔和重试请求键规则。
+"""
+
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -86,10 +90,12 @@ class MemoryJobSubmissionResult:
 
 
 def _is_integer(value: Any) -> bool:
+    """判断整数类型字段。"""
     return isinstance(value, int) and not isinstance(value, bool)
 
 
 def is_organization_chain_job(job: LongTermMemoryMutationJob) -> bool:
+    """判断作业是否属于整理父子和清理链。"""
     try:
         operation = LongTermMemoryMutationOperation(job.operation)
     except (TypeError, ValueError):
@@ -103,6 +109,7 @@ def is_organization_chain_job(job: LongTermMemoryMutationJob) -> bool:
 
 
 def _require_non_empty_string(value: Any, *, field: str) -> str:
+    """校验并返回含有效字符的文本字段。"""
     if not isinstance(value, str):
         raise MemoryJobValidationError(t(ERR_MEMORY_JOB_FIELD_INVALID, field=field))
     if not value.strip():
@@ -116,6 +123,7 @@ def _validate_source_ids(
     source_profile_id: int | None,
     source_message_id: int | None,
 ) -> None:
+    """校验来源会话、配置和消息标识类型。"""
     if source_session_id is not None and not isinstance(source_session_id, str):
         raise MemoryJobValidationError(t(ERR_MEMORY_JOB_FIELD_INVALID, field="source_session_id"))
     for field, value in (
@@ -127,6 +135,7 @@ def _validate_source_ids(
 
 
 def _is_active_mutation_key_integrity_error(exc: IntegrityError) -> bool:
+    """识别活动变更占用唯一约束的校验信息。"""
     return is_unique_constraint_violation(
         exc,
         constraint_names=(_ACTIVE_MUTATION_KEY_CONSTRAINT,),
@@ -137,6 +146,7 @@ def _is_active_mutation_key_integrity_error(exc: IntegrityError) -> bool:
 def _organization_job_target_identity(
     job: LongTermMemoryMutationJob,
 ) -> tuple[str | None, str | None] | None:
+    """提取发布或整理作业的目标记忆键与正文摘要。"""
     try:
         operation = LongTermMemoryMutationOperation(job.operation)
     except (TypeError, ValueError):
@@ -177,6 +187,7 @@ def _job_matches_submission_identity(
     max_attempts: int,
     available_at: datetime | None,
 ) -> bool:
+    """比较操作、占用、目标、载荷及来源等提交身份。"""
     try:
         existing_operation = LongTermMemoryMutationOperation(job.operation)
     except (TypeError, ValueError):
@@ -219,6 +230,7 @@ def _validate_existing_organization_job(
     active_mutation_key: str,
     expected_trigger: str | None = None,
 ) -> LongTermMemoryMutationStatus:
+    """校验已有整理请求的身份、快照、策略及状态对应占用并返回状态。"""
     try:
         if job.uid != uid or job.dedupe_key != dedupe_key:
             raise ValueError(t(ERR_MEMORY_JOB_PAYLOAD_INVALID))
@@ -262,10 +274,12 @@ def _validate_existing_organization_job(
 
 
 def _organization_interval_elapsed(last_run_at: datetime | None, now: datetime) -> bool:
+    """判断两次整理是否达到要求间隔。"""
     if last_run_at is None:
         return True
 
     def as_utc_naive(value: datetime) -> datetime:
+        """将时间转换为统一UTC比较形式。"""
         if value.tzinfo is not None:
             return value.astimezone(UTC).replace(tzinfo=None)
         return value
@@ -274,12 +288,14 @@ def _organization_interval_elapsed(last_run_at: datetime | None, now: datetime) 
 
 
 def _build_organization_retry_dedupe_key(dedupe_key: str) -> str:
+    """在长度范围内生成整理重试请求键。"""
     retry_suffix = f"{_ORGANIZATION_RETRY_KEY_SEPARATOR}{uuid4().hex}"
     prefix_length = _ORGANIZATION_RETRY_KEY_MAX_LENGTH - len(retry_suffix)
     return f"{dedupe_key[:prefix_length]}{retry_suffix}"
 
 
 def _organization_retry_prefix(stable_dedupe_key: str) -> str:
+    """截取稳定整理键供重试前缀匹配。"""
     retry_suffix_length = len(_ORGANIZATION_RETRY_KEY_SEPARATOR) + _ORGANIZATION_RETRY_ID_LENGTH
     return stable_dedupe_key[: _ORGANIZATION_RETRY_KEY_MAX_LENGTH - retry_suffix_length]
 
@@ -289,6 +305,7 @@ def _organization_retry_key_claims_stable_key(
     *,
     stable_dedupe_key: str,
 ) -> bool:
+    """判断重试请求键是否使用指定稳定键前缀。"""
     if not isinstance(dedupe_key, str) or not isinstance(stable_dedupe_key, str):
         return False
     return dedupe_key.startswith(f"{_organization_retry_prefix(stable_dedupe_key)}{_ORGANIZATION_RETRY_KEY_SEPARATOR}")
@@ -299,6 +316,7 @@ def _is_organization_retry_dedupe_key(
     *,
     stable_dedupe_key: str,
 ) -> bool:
+    """校验整理重试键的前缀、长度及随机标识格式。"""
     if not isinstance(dedupe_key, str) or not isinstance(stable_dedupe_key, str):
         return False
     expected_prefix = _organization_retry_prefix(stable_dedupe_key)
@@ -323,6 +341,7 @@ def _validate_existing_organization_retry_job(
     policy_version: int,
     active_mutation_key: str,
 ) -> LongTermMemoryMutationStatus:
+    """复核重试键及自动整理请求身份。"""
     if not _is_organization_retry_dedupe_key(job.dedupe_key, stable_dedupe_key=stable_dedupe_key):
         raise MemoryJobValidationError(t(ERR_MEMORY_JOB_DEDUPE_CONFLICT))
     return _validate_existing_organization_job(
@@ -337,6 +356,7 @@ def _validate_existing_organization_retry_job(
 
 
 def _safe_auto_organization_error(exc: Exception) -> tuple[str, str]:
+    """提取可公开保存的自动整理提示键和文本。"""
     if isinstance(exc, BaseBusinessException):
         try:
             return exc.message, exc.render_message()

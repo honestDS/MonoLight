@@ -1,3 +1,7 @@
+"""
+统一校验普通记忆变更、整理父作业及维护作业的提交身份和参数，复用重复请求并为适用的记录变更建立作业占用。
+"""
+
 from datetime import datetime
 from typing import Any
 
@@ -57,6 +61,7 @@ class MemoryJobSubmission:
         *,
         uid: str,
     ) -> LongTermMemoryStore:
+        """按渠道和仓库顺序取得整理提交锁，并复核整理渠道选择一致。"""
         from app.core.memory.errors import MemoryConflictError
 
         snapshot_store = await memory_store_crud.get_snapshot_by_uid(db, uid=uid)
@@ -95,6 +100,7 @@ class MemoryJobSubmission:
         available_at: datetime | None = None,
         commit: bool = True,
     ) -> MemoryJobSubmissionResult:
+        """按作业类型校验目标、来源和执行参数，创建或复用一致请求，保存记录变更占用并返回提交结果。"""
         try:
             uid = _require_non_empty_string(uid, field="uid")
             dedupe_key = _require_non_empty_string(dedupe_key, field="dedupe_key")

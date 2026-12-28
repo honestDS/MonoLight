@@ -1,3 +1,7 @@
+"""
+承载记忆整理的快照、模型配置、检查点、执行预算与执行请求，以及校验后的整理计划和统计结果。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -44,6 +48,7 @@ class MemoryOrganizationSnapshot:
     items: tuple[MemoryOrganizationSnapshotItem, ...]
 
     def to_job_snapshot(self) -> dict[str, Any]:
+        """导出包含修订信息和记忆条目的作业快照。"""
         return {
             "digest": self.digest,
             "count": self.count,
@@ -80,9 +85,11 @@ class MemoryOrganizationModelConfig:
     timeout: float = MEMORY_ORGANIZE_LLM_TIMEOUT_SECONDS
 
     def __post_init__(self) -> None:
+        """复制并固定自定义请求头映射。"""
         object.__setattr__(self, "custom_headers", MappingProxyType(dict(self.custom_headers)))
 
     def to_job_snapshot(self) -> dict[str, Any]:
+        """导出作业执行所需的完整模型配置快照。"""
         return {
             "channel_id": self.channel_id,
             "channel_name": self.channel_name,
@@ -106,6 +113,7 @@ class MemoryOrganizationModelConfig:
         }
 
     def to_public_dict(self) -> dict[str, Any]:
+        """导出供设置展示的模型与预算字段。"""
         return {
             "channel_id": self.channel_id,
             "channel_name": self.channel_name,
@@ -153,9 +161,11 @@ class MemoryOrganizationExecutionBudget:
 
     @property
     def exceeds_hard_window(self) -> bool:
+        """判断请求输入是否超出可用上下文容量。"""
         return self.required_input_tokens > self.available_input_tokens
 
     def to_dict(self) -> dict[str, int]:
+        """导出输入、输出与各组成部分的 Token 预算。"""
         return {
             "required_input_tokens": self.required_input_tokens,
             "available_input_tokens": self.available_input_tokens,
@@ -181,6 +191,7 @@ class MemoryOrganizationExecutionRequest:
 
 class MemoryOrganizationContextExceededError(MemoryValidationError):
     def __init__(self, budget: MemoryOrganizationExecutionBudget) -> None:
+        """携带整理请求预算与所需和可用的 Token 数，形成容量校验提示。"""
         super().__init__(
             message=ERR_MEMORY_ORGANIZATION_CONTEXT_EXCEEDED,
             params={
@@ -205,6 +216,7 @@ class MemoryOrganizationPlanCounts:
     conflict_count: int = 0
 
     def to_dict(self) -> dict[str, int]:
+        """导出整理动作的分类统计。"""
         return {
             "keep_count": self.keep_count,
             "update_count": self.update_count,
@@ -245,22 +257,27 @@ class MemoryOrganizationValidatedPlan:
 
     @property
     def keep_count(self) -> int:
+        """统计保留条目的数量。"""
         return sum(item.action == "keep" for item in self.items)
 
     @property
     def update_count(self) -> int:
+        """统计更新条目的数量。"""
         return sum(item.action == "update" for item in self.items)
 
     @property
     def merge_count(self) -> int:
+        """统计合并条目的数量。"""
         return sum(item.action == "merge" for item in self.items)
 
     @property
     def conflict_count(self) -> int:
+        """统计需协调条目的数量。"""
         return sum(item.action == "conflict" for item in self.items)
 
     @property
     def counts(self) -> MemoryOrganizationPlanCounts:
+        """汇总各类整理动作的计数。"""
         return MemoryOrganizationPlanCounts(
             keep_count=self.keep_count,
             update_count=self.update_count,
@@ -270,6 +287,7 @@ class MemoryOrganizationValidatedPlan:
 
     @property
     def plan_summary(self) -> dict[str, Any]:
+        """汇总来源版本、目标内容摘要、协调依据及整理后的记录数量。"""
         summary_items: list[dict[str, Any]] = []
         for item in self.items:
             summary: dict[str, Any] = {"action": item.action}

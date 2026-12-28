@@ -1,3 +1,7 @@
+"""
+在同一事务中复核执行资格与发布条件，保存记忆版本、修订历史、迁移增量、后续清理作业及完成结果。
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -73,6 +77,7 @@ async def _publish_version(
     snapshot: _MemoryPublicationSnapshot,
     vector_item_id: str,
 ) -> MemoryJobExecutionResult:
+    """复核发布快照和容量，保存普通创建或更新版本、历史及迁移增量，并登记旧向量清理与作业完成结果。"""
     await context.checkpoint()
     async with context.session_factory() as db:
         try:
@@ -244,6 +249,7 @@ async def _publish_replacement(
     snapshot: _MemoryReplacementSnapshot,
     vector_item_id: str,
 ) -> MemoryJobExecutionResult:
+    """复核容量替换快照，发布新记录并提交原记录清理，同时保存迁移增量和作业完成结果。"""
     await context.checkpoint()
     async with context.session_factory() as db:
         try:

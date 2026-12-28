@@ -1,3 +1,7 @@
+"""
+校验长期记忆创建请求和容量，协调重复记录识别、容量替换候选占用及创建作业提交，向量生成与记录发布由记忆作业组件承接。
+"""
+
 from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +79,7 @@ class LongTermMemoryCreate:
         max_attempts: int = 3,
         commit: bool = True,
     ) -> MemoryMutationResult:
+        """校验发布内容与容量，复用已有记录或请求，按容量情况提交普通创建或替换作业，并按提交参数保存事务。"""
         try:
             _validate_commit(commit)
             normalized_uid = _normalize_uid(uid)

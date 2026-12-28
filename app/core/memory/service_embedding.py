@@ -1,3 +1,7 @@
+"""
+在记忆嵌入迁移的准备、构建、追平和校验阶段保存记忆变更增量，并维护迁移增量序号供目标集合追平。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -46,6 +50,7 @@ async def append_memory_embedding_delta(
     snapshot: dict[str, Any],
     commit: bool = False,
 ) -> LongTermMemoryEmbeddingDelta | None:
+    """校验变更快照，在活动迁移阶段占用下一增量序号并写入关联记忆和来源作业的增量记录。"""
     _validate_commit(commit)
     _require_positive(memory_id, field="memory_id")
     _require_non_negative(memory_version, field="memory_version")

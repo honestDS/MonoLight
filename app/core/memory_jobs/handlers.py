@@ -1,3 +1,7 @@
+"""
+集中导出记忆作业处理器集合与默认执行器的装配入口，供消费器及后台进程接入。
+"""
+
 from .handler_factory import (
     create_default_memory_job_executor as create_default_memory_job_executor,
 )

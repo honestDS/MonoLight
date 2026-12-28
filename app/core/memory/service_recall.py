@@ -1,3 +1,8 @@
+"""
+依据用户当前生效嵌入进行记忆混合召回，校验检索来源、修订及主记录版本，
+组装结果并更新最近召回时间。
+"""
+
 from __future__ import annotations
 
 import math
@@ -52,6 +57,7 @@ class LongTermMemoryRecall:
         top_k: int = 5,
         candidate_k: int = 10,
     ) -> MemoryRecallResult:
+        """生成查询向量并执行混合检索，复核运行快照与候选记录，返回带状态的记忆结果并登记召回时间。"""
         normalized_uid = _normalize_uid(uid)
         normalized_query = normalize_memory_content(query)
         normalized_top_k = _require_positive(top_k, field="top_k")

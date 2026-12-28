@@ -1,3 +1,7 @@
+"""
+依据服务端记录的记忆固定状态评估合并主记录选择，返回固定来源和待归档来源标识。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -31,6 +35,7 @@ class MemoryOrganizationPinPolicyResult:
 
 
 def _deduplicate_memory_ids(memory_ids: Iterable[int]) -> tuple[int, ...]:
+    """按首次出现顺序整理唯一记忆标识。"""
     seen: set[int] = set()
     ordered_ids: list[int] = []
     for memory_id in memory_ids:

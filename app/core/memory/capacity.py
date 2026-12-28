@@ -1,3 +1,7 @@
+"""
+汇总用户有效记忆、待创建作业占用以及正文超量记录，为记忆容量判断提供依据。
+"""
+
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,10 +20,12 @@ class MemoryCapacitySnapshot:
 
     @property
     def occupied_count(self) -> int:
+        """返回用户有效记忆与待创建作业共同占用的容量数量。"""
         return self.active_count + self.pending_create_count
 
     @property
     def is_over_limit(self) -> bool:
+        """判断用户有效记忆数量或正文大小是否超出容量限制。"""
         return self.active_count > self.max_active_records or self.oversized_count > 0
 
 
@@ -28,6 +34,7 @@ async def load_memory_capacity_snapshot(
     uid: str,
     max_active_records: int,
 ) -> MemoryCapacitySnapshot:
+    """读取用户有效记忆、待创建作业和正文超量记录数量，形成容量快照。"""
     active_count = await memory_record_crud.count_active(db, uid=uid)
     pending_create_count = await memory_job_crud.count_pending_create(db, uid=uid)
     oversized_count = await memory_record_crud.count_active_oversized(

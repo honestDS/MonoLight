@@ -1,3 +1,8 @@
+"""
+定义发布、删除、整理合并及容量替换处理器使用的载荷字段和执行快照，
+并提供共享的身份、参数与来源校验。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -244,32 +249,38 @@ class _MemoryReplacementSnapshot:
 
 
 def _deterministic(message_key: str, **kwargs: Any) -> MemoryJobDeterministicError:
+    """生成供消费器结束当前尝试的执行提示。"""
     return MemoryJobDeterministicError(t(message_key, **kwargs))
 
 
 def _retryable(message_key: str, **kwargs: Any) -> MemoryJobRetryableError:
+    """生成可交回消费器安排重试的执行提示。"""
     return MemoryJobRetryableError(t(message_key, **kwargs))
 
 
 def _require_job_id(job: LongTermMemoryMutationJob) -> int:
+    """校验并返回持久化作业标识。"""
     if isinstance(job.id, bool) or not isinstance(job.id, int) or job.id < 1:
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
     return job.id
 
 
 def _require_positive_int(value: Any, *, message_key: str = ERR_MEMORY_JOB_TARGET_STATE_CONFLICT) -> int:
+    """校验并返回正整数标识。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise _deterministic(message_key)
     return value
 
 
 def _require_non_negative_int(value: Any, *, message_key: str = ERR_MEMORY_JOB_TARGET_STATE_CONFLICT) -> int:
+    """校验并返回零或正整数版本。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise _deterministic(message_key)
     return value
 
 
 def _operation(value: Any) -> LongTermMemoryMutationOperation:
+    """转换并校验记忆变更操作类型。"""
     try:
         return LongTermMemoryMutationOperation(value)
     except (TypeError, ValueError) as exc:
@@ -277,6 +288,7 @@ def _operation(value: Any) -> LongTermMemoryMutationOperation:
 
 
 def _payload(job: LongTermMemoryMutationJob) -> dict[str, Any]:
+    """校验并复制归属于当前作业的载荷。"""
     if not isinstance(job.payload, dict):
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
     if "uid" in job.payload:
@@ -289,6 +301,7 @@ def _validate_claim(
     claim: LongTermMemoryMutationJob | None,
     operation: LongTermMemoryMutationOperation,
 ) -> LongTermMemoryMutationJob:
+    """核对领取身份及操作类型并返回当前作业。"""
     if claim is None or claim.id != context.job.id or claim.uid != context.job.uid or claim.locked_by != context.worker_id:
         raise MemoryJobLeaseLostError(t(ERR_MEMORY_JOB_LEASE_UNAVAILABLE))
     if _operation(claim.operation) != operation:
@@ -297,6 +310,7 @@ def _validate_claim(
 
 
 def _validate_payload_source_fields(payload: dict[str, Any], job: LongTermMemoryMutationJob) -> None:
+    """校验载荷来源与作业持久化来源一致。"""
     for payload_field, job_field in _SOURCE_PAYLOAD_FIELDS:
         if payload.get(payload_field) != getattr(job, job_field):
             raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
@@ -306,6 +320,7 @@ def _normalize_publication_for_job(
     job: LongTermMemoryMutationJob,
     operation: LongTermMemoryMutationOperation,
 ) -> dict[str, Any]:
+    """按创建或更新类型校验发布载荷字段和来源。"""
     payload = normalize_memory_publication_payload(_payload(job))
     allowed_fields = _PUBLICATION_PAYLOAD_FIELDS
     if operation == LongTermMemoryMutationOperation.UPDATE:

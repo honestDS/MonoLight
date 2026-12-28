@@ -1,3 +1,7 @@
+"""
+在调用嵌入服务前校验领取身份、发布数据、仓库配置和来源记录，为普通发布、容量替换、整理合并和删除清理生成独立执行快照并保存必要占位关联。
+"""
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -76,6 +80,7 @@ async def _prepare_publication(
     context: MemoryJobExecutionContext,
     operation: LongTermMemoryMutationOperation,
 ) -> _MemoryPublicationSnapshot:
+    """校验创建或更新条件，按需建立新记录占位并加载生效嵌入配置，保存准备事务后返回发布快照。"""
     checkpoint_job = await context.checkpoint()
     job_id = _require_job_id(checkpoint_job)
     async with context.session_factory() as db:
@@ -202,6 +207,7 @@ async def _prepare_publication(
 
 
 async def _prepare_replacement(context: MemoryJobExecutionContext) -> _MemoryReplacementSnapshot:
+    """复核替换候选、容量和仓库快照，分配新记录占位并返回容量替换执行快照。"""
     checkpoint_job = await context.checkpoint()
     job_id = _require_job_id(checkpoint_job)
     async with context.session_factory() as db:
@@ -308,6 +314,7 @@ async def _prepare_replacement(context: MemoryJobExecutionContext) -> _MemoryRep
 
 
 async def _prepare_organization_merge(context: MemoryJobExecutionContext) -> _MemoryOrganizationMergeSnapshot:
+    """复核整理父作业、来源组及仓库修订，返回目标发布与生效嵌入配置快照。"""
     checkpoint_job = await context.checkpoint()
     job_id = _require_job_id(checkpoint_job)
     async with context.session_factory() as db:
@@ -388,6 +395,7 @@ async def _prepare_organization_merge(context: MemoryJobExecutionContext) -> _Me
 
 
 async def _prepare_delete_cleanup(context: MemoryJobExecutionContext) -> _MemoryDeleteCleanupSnapshot:
+    """复核删除来源、记录版本和待清理向量，返回与整理关联一致的清理快照。"""
     checkpoint_job = await context.checkpoint()
     job_id = _require_job_id(checkpoint_job)
     async with context.session_factory() as db:

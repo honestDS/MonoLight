@@ -1,3 +1,7 @@
+"""
+执行记忆索引重建的快照冻结、批量构建、集合验证、检索缓存同步、集合切换及旧集合清理。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -66,6 +70,7 @@ async def _persist_reindex_payload(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    """依据有效领取保存重建阶段和进度载荷。"""
     async with context.session_factory() as db:
         updated = await memory_maintenance_job_crud.update_running_payload(
             db,
@@ -91,6 +96,7 @@ async def _prepare_reindex(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    """核对源配置并冻结记录边界，重置目标集合后转入构建阶段。"""
     source = payload["from"]
     target = payload["target"]
     progress = payload["progress"]
@@ -141,6 +147,7 @@ async def _build_reindex(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
+    """按冻结边界分批写入目标集合并保存游标及处理数量。"""
     source = payload["from"]
     target = payload["target"]
     config = build_reindex_target_config(source, target)
@@ -174,6 +181,7 @@ async def _reindex_validation(
     context: MemoryJobExecutionContext,
     payload: dict[str, Any],
 ) -> ValidationSnapshot:
+    """核对目标集合和样例召回，刷新聊天及集合分词缓存并返回验证快照。"""
     source = payload["from"]
     target = payload["target"]
     records = await list_current_records(context)
@@ -202,6 +210,7 @@ async def _switch_reindex(
     payload: dict[str, Any],
     validation: ValidationSnapshot,
 ) -> MemoryJobExecutionResult:
+    """复核领取和当前记录快照，在事务中切换生效索引并转入旧集合清理。"""
     source = payload["from"]
     target = payload["target"]
     job_id = require_job_id(context.job)
@@ -270,6 +279,7 @@ async def _switch_reindex(
 
 
 async def handle_reindex(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """根据已保存阶段接续索引重建并协调整体取消清理。"""
     try:
         payload = validate_reindex_payload(await context.checkpoint())
         store = await read_store(context)

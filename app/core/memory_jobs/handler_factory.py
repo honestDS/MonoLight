@@ -1,3 +1,7 @@
+"""
+汇总记忆维护、整理、发布、删除及向量清理处理器，装配默认作业执行器。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -34,6 +38,7 @@ __all__ = [
 
 
 def create_memory_job_handlers() -> Mapping[LongTermMemoryMutationOperation, Handler]:
+    """组合各类记忆作业处理器并返回只读操作映射。"""
     handlers = {
         **create_memory_maintenance_job_handlers(),
         **create_memory_organization_job_handlers(),
@@ -48,6 +53,7 @@ def create_memory_job_handlers() -> Mapping[LongTermMemoryMutationOperation, Han
 
 
 def create_default_memory_job_executor(session_factory: SessionFactory = AsyncSessionLocal) -> MemoryJobExecutor:
+    """使用完整处理器集合和指定数据库会话工厂创建执行器。"""
     return MemoryJobExecutor(create_memory_job_handlers(), session_factory=session_factory)
 
 

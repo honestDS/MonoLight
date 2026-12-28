@@ -1,3 +1,7 @@
+"""
+持久化记忆发布期间的暂存向量引用，为暂存资源和被替换旧向量创建独立清理作业，提供执行及重试。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -61,18 +65,22 @@ class VectorCleanupSubmission:
 
 
 def _deterministic(message_key: str) -> MemoryJobDeterministicError:
+    """统一向量清理的执行校验提示。"""
     return MemoryJobDeterministicError(t(message_key))
 
 
 def _is_positive_int(value: Any) -> bool:
+    """判断正整数标识。"""
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 def _is_non_empty_string(value: Any) -> bool:
+    """判断文本是否包含有效字符。"""
     return isinstance(value, str) and bool(value.strip())
 
 
 def _operation(value: Any) -> LongTermMemoryMutationOperation:
+    """校验并转换清理关联操作。"""
     try:
         return LongTermMemoryMutationOperation(value)
     except (TypeError, ValueError) as exc:
@@ -80,18 +88,21 @@ def _operation(value: Any) -> LongTermMemoryMutationOperation:
 
 
 def _require_job_id(job: LongTermMemoryMutationJob) -> int:
+    """校验作业标识。"""
     if not _is_positive_int(job.id):
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
     return job.id
 
 
 def _require_uid(job: LongTermMemoryMutationJob) -> str:
+    """校验作业用户标识。"""
     if not _is_non_empty_string(job.uid):
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
     return job.uid
 
 
 def _require_vector_reference(collection_name: Any, item_id: Any) -> tuple[str, str]:
+    """校验集合名称和向量条目标识。"""
     if not _is_non_empty_string(collection_name) or not _is_non_empty_string(item_id):
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
     return collection_name, item_id
@@ -104,6 +115,7 @@ def _cleanup_payload(
     collection_name: str,
     item_id: str,
 ) -> dict[str, Any]:
+    """组装来源作业、原因及向量位置。"""
     return {
         "source_job_id": source_job_id,
         "reason": reason,
@@ -119,11 +131,13 @@ def _cleanup_dedupe_key(
     collection_name: str,
     item_id: str,
 ) -> str:
+    """根据来源作业、清理原因及向量位置生成稳定请求标识。"""
     vector_digest = hashlib.sha256(f"{collection_name}:{item_id}".encode()).hexdigest()
     return f"memory-vector-cleanup:{source_job_id}:{reason}:{vector_digest}"
 
 
 def _validate_source_job(source_job: LongTermMemoryMutationJob) -> tuple[int, str, int]:
+    """校验来源操作和身份并确定清理重试次数。"""
     source_job_id = _require_job_id(source_job)
     uid = _require_uid(source_job)
     operation = _operation(source_job.operation)
@@ -139,6 +153,7 @@ def _validate_cleanup_job(
     *,
     expected_reason: str | None = None,
 ) -> dict[str, Any]:
+    """校验清理作业类型、父子关联和字段范围，返回规范化载荷。"""
     operation = _operation(job.operation)
     if operation != LongTermMemoryMutationOperation.VECTOR_CLEANUP:
         raise _deterministic(ERR_MEMORY_JOB_OPERATION_INVALID)
@@ -182,6 +197,7 @@ def _cleanup_job_matches(
     payload: dict[str, Any],
     max_attempts: int,
 ) -> bool:
+    """核对已有清理作业与目标请求身份一致。"""
     try:
         normalized_payload = _validate_cleanup_job(job)
     except MemoryJobDeterministicError:
@@ -195,6 +211,7 @@ async def persist_staged_vector_reference(
     collection_name: str,
     item_id: str,
 ) -> None:
+    """在有效领取下保存暂存向量位置到作业结果。"""
     collection_name, item_id = _require_vector_reference(collection_name, item_id)
     job_id = _require_job_id(context.job)
     uid = _require_uid(context.job)
@@ -229,6 +246,7 @@ async def _create_vector_cleanup_job(
     collection_name: str,
     item_id: str,
 ) -> LongTermMemoryMutationJob:
+    """创建或复用与来源身份一致的独立向量清理作业。"""
     source_job_id, uid, max_attempts = _validate_source_job(source_job)
     if reason not in _VECTOR_CLEANUP_REASONS:
         raise _deterministic(ERR_MEMORY_JOB_PAYLOAD_INVALID)
@@ -287,6 +305,7 @@ async def create_superseded_vector_cleanup_job(
     collection_name: str,
     item_id: str,
 ) -> LongTermMemoryMutationJob:
+    """为新版本替换的旧向量登记清理作业。"""
     return await _create_vector_cleanup_job(
         db,
         source_job=source_job,
@@ -302,6 +321,7 @@ async def finalize_staged_vector_terminal_state(
     job: LongTermMemoryMutationJob,
     status: LongTermMemoryMutationStatus,
 ) -> LongTermMemoryMutationJob | None:
+    """在发布作业结束后根据保存的暂存引用登记清理。"""
     try:
         terminal_status = LongTermMemoryMutationStatus(status)
     except (TypeError, ValueError) as exc:
@@ -345,6 +365,7 @@ async def finalize_staged_vector_terminal_state(
 async def execute_vector_cleanup(
     context: MemoryJobExecutionContext,
 ) -> MemoryJobExecutionResult:
+    """复核领取后清理目标集合条目并返回执行结果。"""
     claim = await context.checkpoint()
     if claim is None:
         raise MemoryJobLeaseLostError(t(ERR_MEMORY_JOB_LEASE_UNAVAILABLE))
@@ -378,6 +399,7 @@ async def retry_vector_cleanup_job(
     *,
     failed_job: LongTermMemoryMutationJob,
 ) -> VectorCleanupSubmission:
+    """基于原清理载荷生成新请求并提交再次执行作业。"""
     try:
         operation = LongTermMemoryMutationOperation(failed_job.operation)
         status = LongTermMemoryMutationStatus(failed_job.status)

@@ -1,3 +1,7 @@
+"""
+从持久化载荷恢复整理快照与模型配置，测算请求预算，并调用整理模型及识别上下文容量提示。
+"""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -81,6 +85,7 @@ _CONTEXT_LENGTH_ERROR_TERMS = (
 
 
 def _restore_organization_snapshot(value: Any) -> MemoryOrganizationSnapshot:
+    """校验条目唯一性、顺序、数量及摘要并恢复冻结快照。"""
     if not isinstance(value, dict) or set(value) != _ORGANIZATION_SNAPSHOT_FIELDS:
         _raise_organization_payload_invalid()
 
@@ -129,6 +134,7 @@ def _restore_organization_snapshot(value: Any) -> MemoryOrganizationSnapshot:
 
 
 def _restore_organization_plan_checkpoint(value: Any) -> MemoryOrganizationPlanCheckpoint:
+    """恢复保存的模型输出、用量与结束原因。"""
     if not isinstance(value, dict) or set(value) != _ORGANIZATION_PLAN_CHECKPOINT_FIELDS:
         _raise_organization_payload_invalid()
     model_output = value.get("model_output")
@@ -148,6 +154,7 @@ def _restore_organization_model_config(
     *,
     snapshot: MemoryOrganizationSnapshot,
 ) -> MemoryOrganizationModelConfig:
+    """复核连接参数、协议、快照数量及预算并恢复冻结模型配置。"""
     if not isinstance(value, dict) or set(value) not in {
         _ORGANIZATION_MODEL_FIELDS,
         _ORGANIZATION_MODEL_FIELDS | {"reasoning_effort"},
@@ -246,6 +253,7 @@ def _restore_organization_model_config(
 
 
 def restore_organization_execution_payload(payload: Any) -> MemoryOrganizationExecutionPayload:
+    """校验触发来源并还原快照、模型配置及可选计划检查点。"""
     if not isinstance(payload, dict) or set(payload) not in {
         _ORGANIZATION_PAYLOAD_FIELDS,
         _ORGANIZATION_PAYLOAD_FIELDS | {"plan_checkpoint"},
@@ -270,6 +278,7 @@ def restore_organization_execution_payload(payload: Any) -> MemoryOrganizationEx
 
 
 def build_organization_execution_request(payload: Any) -> MemoryOrganizationExecutionRequest:
+    """由冻结载荷组装模型消息并测算实际输入输出预算。"""
     restored = restore_organization_execution_payload(payload)
     messages = _build_organization_execution_messages(restored.snapshot.items)
     usage = measure_context_request_usage(
@@ -301,6 +310,7 @@ def build_organization_execution_request(payload: Any) -> MemoryOrganizationExec
 
 
 async def call_organization_model(request: MemoryOrganizationExecutionRequest) -> InternalResponse:
+    """校验执行容量和快照后按冻结配置调用上游模型，返回统一响应。"""
     if request.budget.exceeds_hard_window:
         raise MemoryOrganizationContextExceededError(request.budget)
     if request.snapshot.count == 0:
@@ -332,9 +342,11 @@ async def call_organization_model(request: MemoryOrganizationExecutionRequest) -
 
 
 def is_external_context_length_error(exc: BaseException) -> bool:
+    """识别模型调用提示中的上下文长度限制。"""
     visited: set[int] = set()
 
     def visit(value: Any) -> bool:
+        """递归检查提示文本、响应详情和关联原因中的上下文长度信息。"""
         if value is None or id(value) in visited:
             return False
         visited.add(id(value))

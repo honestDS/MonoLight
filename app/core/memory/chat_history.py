@@ -1,3 +1,8 @@
+"""
+按用户读取聊天历史，维护检索窗口与分词缓存，
+使用稀疏检索返回带来源的历史片段。
+"""
+
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -114,6 +119,7 @@ class ChatHistoryRecallService:
 
     @staticmethod
     def _build_items(hits: list[RetrievalHit]) -> tuple[ChatHistoryRecallItem, ...]:
+        """将检索命中转换为带消息来源与稀疏得分的聊天历史结果。"""
         items: list[ChatHistoryRecallItem] = []
         for hit in hits:
             metadata = hit.metadata or {}

@@ -1,3 +1,8 @@
+"""
+管理接口提供记忆列表、详情、历史、固定设置、作业控制以及嵌入迁移查询与重试。
+具体变更交由领域服务或作业管理。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -77,6 +82,7 @@ async def list_memories(
     sort_by: str | None = None,
     sort_order: str = "desc",
 ) -> dict[str, Any]:
+    """按可选用户和检索条件筛选、分页返回记忆记录及总数。"""
     normalized_uid = _normalize_uid(uid) if uid is not None else None
     normalized_skip, normalized_limit = _page(skip, limit)
     normalized_type = _optional_enum(memory_type, LongTermMemoryType, field="memory_type")
@@ -100,6 +106,7 @@ async def list_memories(
 
 
 async def get_memory(db: AsyncSession, *, uid: str, memory_id: int) -> dict[str, Any]:
+    """按用户读取记忆记录，并附带待处理的变更作业。"""
     normalized_uid = _normalize_uid(uid)
     normalized_memory_id = _require_positive(memory_id, field="memory_id")
     record = await memory_record_crud.get_by_id(db, uid=normalized_uid, memory_id=normalized_memory_id)
@@ -117,6 +124,7 @@ async def get_memory(db: AsyncSession, *, uid: str, memory_id: int) -> dict[str,
 
 
 async def pin_memory(db: AsyncSession, *, uid: str, memory_id: int) -> dict[str, Any]:
+    """通过领域服务更新记忆固定状态并返回记录视图。"""
     normalized_uid = _normalize_uid(uid)
     normalized_memory_id = _require_positive(memory_id, field="memory_id")
     record = await memory_service.pin(db, normalized_uid, normalized_memory_id)
@@ -124,6 +132,7 @@ async def pin_memory(db: AsyncSession, *, uid: str, memory_id: int) -> dict[str,
 
 
 async def unpin_memory(db: AsyncSession, *, uid: str, memory_id: int) -> dict[str, Any]:
+    """通过领域服务解除记忆固定并返回记录视图。"""
     normalized_uid = _normalize_uid(uid)
     normalized_memory_id = _require_positive(memory_id, field="memory_id")
     record = await memory_service.unpin(db, normalized_uid, normalized_memory_id)
@@ -138,6 +147,7 @@ async def update_memory_settings(
     organization_channel_id: int | None,
     organization_model_id: str | None,
 ) -> dict[str, Any]:
+    """更新自动整理与模型选择设置并返回汇总设置。"""
     normalized_uid = _normalize_uid(uid)
     try:
         await update_organization_settings(
@@ -159,6 +169,7 @@ async def submit_memory_organization(
     uid: str,
     dedupe_key: str | None = None,
 ) -> dict[str, Any]:
+    """提交记忆整理作业并返回作业标识及受理结果。"""
     normalized_uid = _normalize_uid(uid)
     try:
         submission = await memory_job_manager.submit_organization(
@@ -185,6 +196,7 @@ async def list_memory_history(
     skip: int = 0,
     limit: int = 100,
 ) -> dict[str, Any]:
+    """分页读取指定记忆的修订历史及总数。"""
     normalized_uid = _normalize_uid(uid)
     normalized_memory_id = _require_positive(memory_id, field="memory_id")
     normalized_skip, normalized_limit = _page(skip, limit)
@@ -216,6 +228,7 @@ async def list_jobs(
     operation: LongTermMemoryMutationOperation | str | None = None,
     memory_id: int | None = None,
 ) -> dict[str, Any]:
+    """按用户、状态、类型和记忆目标分页查询作业。"""
     normalized_uid = _normalize_uid(uid) if uid is not None else None
     normalized_skip, normalized_limit = _page(skip, limit)
     normalized_status = _optional_enum(status, LongTermMemoryMutationStatus, field="status")
@@ -241,6 +254,7 @@ async def list_jobs(
 
 
 async def get_job(db: AsyncSession, *, uid: str, job_id: int) -> dict[str, Any]:
+    """读取用户的作业管理视图。"""
     normalized_uid = _normalize_uid(uid)
     normalized_job_id = _require_positive(job_id, field="job_id")
     job = await memory_job_crud.get_by_id(db, uid=normalized_uid, job_id=normalized_job_id)
@@ -250,6 +264,7 @@ async def get_job(db: AsyncSession, *, uid: str, job_id: int) -> dict[str, Any]:
 
 
 async def _get_job_or_raise(db: AsyncSession, *, uid: str, job_id: int, error_key: str = ERR_MEMORY_JOB_NOT_FOUND) -> LongTermMemoryMutationJob:
+    """按用户加载作业并统一处理资源定位提示。"""
     job = await memory_job_crud.get_by_id(db, uid=uid, job_id=job_id)
     if job is None:
         raise MemoryNotFoundError(error_key)
@@ -262,6 +277,7 @@ async def _retry_publication_job(
     uid: str,
     job: LongTermMemoryMutationJob,
 ) -> dict[str, Any]:
+    """基于存储的发布载荷重新提交创建或更新作业。"""
     stored_payload = dict(job.payload or {})
     if job.operation == LongTermMemoryMutationOperation.CREATE_WITH_EVICTION:
         publication = stored_payload.get("publication")
@@ -317,6 +333,7 @@ async def _retry_organization_with_new_snapshot(
     uid: str,
     job: LongTermMemoryMutationJob,
 ) -> dict[str, Any]:
+    """以当前记忆快照重新提交整理作业。"""
     try:
         submission = await memory_job_manager.submit_organization(
             db,
@@ -334,6 +351,7 @@ async def _retry_organization_with_new_snapshot(
 
 
 async def retry_job(db: AsyncSession, *, uid: str, job_id: int) -> dict[str, Any]:
+    """按可重试状态和作业类型协调清理、迁移、重建、发布及整理重试并提交事务。"""
     normalized_uid = _normalize_uid(uid)
     normalized_job_id = _require_positive(job_id, field="job_id")
     try:
@@ -400,12 +418,14 @@ async def retry_job(db: AsyncSession, *, uid: str, job_id: int) -> dict[str, Any
 
 
 async def _cancel_loaded_job(db: AsyncSession, *, uid: str, job: LongTermMemoryMutationJob) -> dict[str, Any]:
+    """请求取消已加载作业并提交结果。"""
     cancellation = await memory_job_manager.request_cancel(db, uid=uid, job_id=job.id, commit=False)
     await db.commit()
     return _cancel_view(cancellation)
 
 
 async def cancel_job(db: AsyncSession, *, uid: str, job_id: int) -> dict[str, Any]:
+    """校验用户和作业后发起取消。"""
     normalized_uid = _normalize_uid(uid)
     normalized_job_id = _require_positive(job_id, field="job_id")
     try:
@@ -423,6 +443,7 @@ async def list_embedding_migrations(
     skip: int = 0,
     limit: int = 100,
 ) -> dict[str, Any]:
+    """分页汇总迁移作业、修订及仓库状态。"""
     normalized_uid = _normalize_uid(uid) if uid is not None else None
     normalized_skip, normalized_limit = _page(skip, limit)
     jobs = await memory_job_crud.get_page(
@@ -446,6 +467,7 @@ async def list_embedding_migrations(
 
 
 async def get_embedding_migration(db: AsyncSession, *, uid: str, migration_id: int) -> dict[str, Any]:
+    """查询指定迁移并组装详情。"""
     normalized_uid = _normalize_uid(uid)
     normalized_migration_id = _require_positive(migration_id, field="migration_id")
     job = await _get_job_or_raise(
@@ -472,6 +494,7 @@ async def retry_embedding_migration(
     migration_id: int,
     commit: bool = True,
 ) -> dict[str, Any]:
+    """复核源嵌入及维护条件，为原目标创建新修订和迁移作业并同步仓库，按 commit 参数提交。"""
     normalized_uid = _normalize_uid(uid)
     normalized_migration_id = _require_positive(migration_id, field="migration_id")
     try:
@@ -580,6 +603,7 @@ async def retry_embedding_migration(
 
 
 async def cancel_embedding_migration(db: AsyncSession, *, uid: str, migration_id: int) -> dict[str, Any]:
+    """校验迁移类型并请求取消。"""
     normalized_uid = _normalize_uid(uid)
     normalized_migration_id = _require_positive(migration_id, field="migration_id")
     try:
@@ -598,6 +622,7 @@ async def cancel_embedding_migration(db: AsyncSession, *, uid: str, migration_id
 
 
 def _job_operation(job: LongTermMemoryMutationJob) -> LongTermMemoryMutationOperation | None:
+    """提取作业操作枚举。"""
     try:
         return LongTermMemoryMutationOperation(job.operation)
     except (TypeError, ValueError):
@@ -610,6 +635,7 @@ def _blocking_state(
     job: LongTermMemoryMutationJob | None = None,
     operation: LongTermMemoryMutationOperation | None = None,
 ) -> dict[str, Any]:
+    """组装操作执行条件及关联作业信息。"""
     resolved_operation = operation or (_job_operation(job) if job is not None else None)
     return {
         "blocked": reason is not None,
@@ -620,6 +646,7 @@ def _blocking_state(
 
 
 async def get_memory_settings(db: AsyncSession, *, uid: str) -> dict[str, Any]:
+    """汇总嵌入运行态、容量、整理、维护进度与操作执行条件。"""
     normalized_uid = _normalize_uid(uid)
     store = await memory_store_crud.get_snapshot_by_uid(db, uid=normalized_uid)
     active_count = await memory_record_crud.count_active(db, uid=normalized_uid)
@@ -708,6 +735,7 @@ async def get_memory_settings(db: AsyncSession, *, uid: str) -> dict[str, Any]:
     jobs_by_id = {job.id: job for job in unfinished_jobs if isinstance(job.id, int) and not isinstance(job.id, bool)}
 
     async def load_related_job(job_id: Any) -> LongTermMemoryMutationJob | None:
+        """优先复用已加载作业，再按用户补查关联作业。"""
         if isinstance(job_id, bool) or not isinstance(job_id, int) or job_id < 1:
             return None
         if job_id in jobs_by_id:

@@ -1,3 +1,7 @@
+"""
+根据用户、嵌入版本与变更目标构建集合、向量条目和作业占用标识。
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -21,11 +25,13 @@ _PURPOSE_PATTERN = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 def _validate_positive_integer(value: int, name: str) -> None:
+    """校验标识使用的正整数。"""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(t(ERR_VALUE_MUST_BE_POSITIVE, field=name))
 
 
 def build_memory_collection_name(uid: str, embedding_signature: str, revision: int, purpose: str) -> str:
+    """校验集合参数并根据用户、嵌入签名摘要、修订与用途生成名称。"""
     if not isinstance(uid, str) or not uid:
         raise ValueError(t(ERR_MEMORY_UID_REQUIRED, field="uid"))
     if not isinstance(embedding_signature, str) or not embedding_signature:
@@ -41,12 +47,14 @@ def build_memory_collection_name(uid: str, embedding_signature: str, revision: i
 
 
 def build_memory_vector_item_id(memory_id: int, version: int) -> str:
+    """根据记忆及版本生成稳定向量标识。"""
     _validate_positive_integer(memory_id, "memory_id")
     _validate_positive_integer(version, "version")
     return f"memory_{memory_id}_v{version}"
 
 
 def build_memory_staged_vector_item_id(memory_id: int, version: int, job_id: int, owner: str) -> str:
+    """校验作业归属参数并生成作业暂存向量标识。"""
     _validate_positive_integer(memory_id, "memory_id")
     _validate_positive_integer(version, "version")
     _validate_positive_integer(job_id, "job_id")
@@ -61,6 +69,7 @@ def build_memory_active_mutation_key(
     memory_id: int | None = None,
     memory_key: str | None = None,
 ) -> str:
+    """按用户与单一记忆目标生成活动变更占用键。"""
     normalized_uid = _normalize_uid(uid)
     if (memory_id is None) == (memory_key is None):
         raise MemoryValidationError(ERR_MEMORY_MUTATION_TARGET_INVALID)
@@ -73,6 +82,7 @@ def build_memory_active_mutation_key(
 
 
 def build_memory_organization_active_mutation_key(uid: str) -> str:
+    """按用户生成整理作业占用键。"""
     normalized_uid = _normalize_uid(uid)
     canonical = canonical_json_dumps({"scope": "memory_organization", "uid": normalized_uid})
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

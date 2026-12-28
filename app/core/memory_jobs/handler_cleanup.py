@@ -1,3 +1,7 @@
+"""
+执行记忆删除清理作业，复核记录版本及整理来源，清理向量和删除占位记录，并保存作业完成结果。
+"""
+
 from __future__ import annotations
 
 from typing import Any
@@ -57,6 +61,7 @@ async def _finalize_delete_cleanup(
     context: MemoryJobExecutionContext,
     snapshot: _MemoryDeleteCleanupSnapshot,
 ) -> MemoryJobExecutionResult:
+    """复核领取、来源快照与删除记录，清除占位记录并在同一事务中保存作业完成结果。"""
     await context.checkpoint()
     async with context.session_factory() as db:
         try:
@@ -175,6 +180,7 @@ async def _finalize_delete_cleanup(
 
 
 async def _handle_delete_cleanup(context: MemoryJobExecutionContext) -> MemoryJobExecutionResult:
+    """准备清理快照并删除对应集合向量，随后完成记录清理和作业结果保存。"""
     snapshot: _MemoryDeleteCleanupSnapshot | None = None
     phase = "preparation"
     try:

@@ -1,3 +1,7 @@
+"""
+定义记忆变更受理状态、关联作业与记录结果，以及混合召回状态和条目数据。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -24,6 +28,9 @@ class MemoryMutationResult:
     memory_id: int | None = field(init=False)
 
     def __post_init__(self) -> None:
+        """
+        从关联作业和记录中补齐结果的作业标识与记忆标识。
+        """
         object.__setattr__(self, "job_id", self.job.id if self.job is not None else None)
         object.__setattr__(
             self,

@@ -1,3 +1,7 @@
+"""
+根据记忆作业类型和维护阶段受理取消，协调暂存向量、整理模型引用及迁移资源状态收尾。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
@@ -32,6 +36,7 @@ class MemoryJobControl:
         job_id: int,
         commit: bool = True,
     ) -> MemoryJobCancelResult:
+        """结合集合切换及清理阶段判断取消条件，保存取消请求并同步相关资源状态，返回受理与更新结果。"""
         job = await memory_job_crud.get_by_id(db, uid=uid, job_id=job_id)
         if job is None or job.operation not in {
             LongTermMemoryMutationOperation.REINDEX,

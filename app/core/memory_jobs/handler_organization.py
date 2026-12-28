@@ -1,3 +1,7 @@
+"""
+复核记忆整理子作业及来源快照，发布主记录新版本，将其他来源交给清理作业，并同步修订历史、迁移增量、仓库容量及作业结果。
+"""
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -64,6 +68,7 @@ async def _publish_organization_merge(
     snapshot: _MemoryOrganizationMergeSnapshot,
     vector_item_id: str,
 ) -> MemoryJobExecutionResult:
+    """在同一事务中完成整理目标发布、来源清理转交、历史与迁移增量登记，并保存容量状态和作业完成结果。"""
     await context.checkpoint()
     async with context.session_factory() as db:
         try:

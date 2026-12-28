@@ -1,3 +1,8 @@
+"""
+冻结整理记忆快照，校验模型请求预算并提交手动或自动整理。
+自动提交结合开关、数量阈值、运行间隔和活动占用决定是否执行。
+"""
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
@@ -42,6 +47,7 @@ class MemoryJobOrganization:
         trigger: str,
         caller_dedupe_key: str | None,
     ) -> MemoryJobSubmissionResult:
+        """在已锁仓库下构建稳定快照和模型配置，复用一致请求或建立自动重试并提交整理作业。"""
         from app.core.memory.identifiers import build_memory_organization_active_mutation_key
         from app.core.memory.organization import (
             MemoryOrganizationContextExceededError,
@@ -144,6 +150,7 @@ class MemoryJobOrganization:
         dedupe_key: str | None = None,
         commit: bool = True,
     ) -> MemoryJobSubmissionResult:
+        """校验仓库提交条件并提交手动整理，按参数保存事务。"""
         from app.core.memory.normalization import _normalize_dedupe_key, _normalize_uid, _validate_commit
         from app.core.memory.organization import validate_organization_submission_store
 
@@ -178,6 +185,7 @@ class MemoryJobOrganization:
         uid: str,
         commit: bool = True,
     ) -> MemoryJobSubmissionResult | None:
+        """根据开关、记录数、整理间隔和活动作业决定提交自动整理并保存最近触发信息。"""
         from app.core.memory.errors import MemoryConflictError
         from app.core.memory.identifiers import build_memory_organization_active_mutation_key
         from app.core.memory.normalization import _normalize_uid, _validate_commit
@@ -186,6 +194,7 @@ class MemoryJobOrganization:
         normalized_commit = _validate_commit(commit)
 
         async def skip() -> None:
+            """按提交参数完成本次条件检查的事务保存。"""
             if normalized_commit:
                 await db.commit()
             else:

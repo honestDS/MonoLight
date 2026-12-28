@@ -1,3 +1,7 @@
+"""
+容量替换和整理合并创建记录清理作业，复用一致请求并维护记录占用，提供删除清理重试。
+"""
+
 from typing import Any
 from uuid import uuid4
 
@@ -40,6 +44,7 @@ class MemoryJobCleanup:
         replacement_job: LongTermMemoryMutationJob,
         commit: bool = False,
     ) -> LongTermMemoryMutationJob:
+        """校验容量替换候选与来源，创建或复用清理作业并转交候选记录占用。"""
         from app.core.memory.errors import MemoryValidationError
         from app.core.memory.identifiers import build_memory_active_mutation_key
         from app.core.memory.normalization import normalize_memory_record_snapshot
@@ -157,6 +162,7 @@ class MemoryJobCleanup:
         replacement_job: LongTermMemoryMutationJob,
         commit: bool = False,
     ) -> LongTermMemoryMutationJob:
+        """承接容量替换发布后的原记录清理提交。"""
         return await self._create_eviction_cleanup_job(
             db,
             replacement_job=replacement_job,
@@ -174,6 +180,7 @@ class MemoryJobCleanup:
         record_snapshot: dict[str, Any],
         commit: bool = False,
     ) -> LongTermMemoryMutationJob:
+        """根据整理合并来源快照创建关联父作业的记录清理请求。"""
         from app.core.memory.errors import MemoryValidationError
         from app.core.memory.identifiers import build_memory_active_mutation_key
         from app.core.memory.normalization import normalize_memory_record_snapshot
@@ -270,6 +277,7 @@ class MemoryJobCleanup:
         failed_job: LongTermMemoryMutationJob,
         commit: bool = False,
     ) -> MemoryJobSubmissionResult:
+        """复核原清理作业及整理关联，创建再次执行请求并重新占用待清理记录。"""
         from app.core.memory.identifiers import build_memory_active_mutation_key
 
         try:

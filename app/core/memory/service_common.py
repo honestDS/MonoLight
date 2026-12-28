@@ -1,3 +1,7 @@
+"""
+提供领域服务共用的仓库加载、参数校验、重复请求确认、作业提交、事务保存和混合检索调用。
+"""
+
 from __future__ import annotations
 
 from enum import StrEnum
@@ -74,10 +78,12 @@ logger = get_logger(__name__)
 
 
 def _enum_value(value: Any) -> Any:
+    """统一枚举值表示。"""
     return value.value if isinstance(value, StrEnum) else value
 
 
 def _same_operation(left: Any, right: Any) -> bool:
+    """比较两项记忆作业操作是否相同。"""
     try:
         return LongTermMemoryMutationOperation(left) == LongTermMemoryMutationOperation(right)
     except (TypeError, ValueError):
@@ -89,6 +95,7 @@ def _is_legacy_publication_payload(
     existing_payload: Any,
     requested_payload: dict[str, Any],
 ) -> bool:
+    """比较发布载荷既有字段范围，识别正文计数字段补充前的相同请求。"""
     try:
         normalized_operation = LongTermMemoryMutationOperation(operation)
     except (TypeError, ValueError):
@@ -106,6 +113,7 @@ def _is_legacy_publication_payload(
 
 
 def _is_terminal_mutation_status(value: Any) -> bool:
+    """判断变更作业是否已结束。"""
     try:
         return LongTermMemoryMutationStatus(value) in {
             LongTermMemoryMutationStatus.SUCCEEDED,
@@ -117,10 +125,12 @@ def _is_terminal_mutation_status(value: Any) -> bool:
 
 
 def _same_publication(record: LongTermMemoryRecord, payload: dict[str, Any]) -> bool:
+    """比较记录与载荷的键、正文、摘要及类型。"""
     return all(_enum_value(getattr(record, field, None)) == payload.get(field) for field in _PUBLICATION_FIELDS)
 
 
 def _existing_create_publication(job: LongTermMemoryMutationJob) -> dict[str, Any] | None:
+    """从普通创建或容量替换作业提取发布数据。"""
     if _same_operation(job.operation, LongTermMemoryMutationOperation.CREATE):
         return job.payload if isinstance(job.payload, dict) else None
     if _same_operation(job.operation, LongTermMemoryMutationOperation.CREATE_WITH_EVICTION):
@@ -130,6 +140,7 @@ def _existing_create_publication(job: LongTermMemoryMutationJob) -> dict[str, An
 
 
 def _existing_active_mutation_key(job: LongTermMemoryMutationJob) -> str | None:
+    """读取已有占用键或按发布目标重建变更占用标识。"""
     if job.active_mutation_key is not None:
         return job.active_mutation_key
     publication = _existing_create_publication(job)
@@ -141,6 +152,7 @@ def _existing_active_mutation_key(job: LongTermMemoryMutationJob) -> str | None:
 
 
 def _validate_page(skip: Any, limit: Any) -> tuple[int, int]:
+    """校验分页起点与数量。"""
     skip_value = _require_non_negative(skip, field="skip", error_key=ERR_VALUE_MUST_BE_NON_NEGATIVE)
     limit_value = _require_positive(limit, field="limit")
     if limit_value > 100:
@@ -149,6 +161,7 @@ def _validate_page(skip: Any, limit: Any) -> tuple[int, int]:
 
 
 def _validate_active_store(store: LongTermMemoryStore) -> None:
+    """校验生效嵌入、容量上限及整理触发配置。"""
     required = (
         store.active_embedding_channel_id,
         store.active_embedding_model_id,
@@ -172,6 +185,7 @@ def _validate_active_store(store: LongTermMemoryStore) -> None:
 
 
 async def _lock_active_store(db: AsyncSession, uid: str) -> LongTermMemoryStore:
+    """锁定并校验用户记忆仓库供变更使用。"""
     store = await memory_store_crud.lock_for_mutation(db, uid=uid, commit=False)
     if store is None:
         raise MemoryConflictError(ERR_MEMORY_NOT_CONFIGURED)
@@ -180,6 +194,7 @@ async def _lock_active_store(db: AsyncSession, uid: str) -> LongTermMemoryStore:
 
 
 async def _finish(db: AsyncSession, *, commit: bool) -> None:
+    """根据提交开关提交事务或写入当前事务。"""
     if commit:
         await db.commit()
     else:
@@ -187,10 +202,12 @@ async def _finish(db: AsyncSession, *, commit: bool) -> None:
 
 
 def _accepted(submission: MemoryJobSubmissionResult) -> MemoryMutationResult:
+    """将作业提交结果转换为记忆变更受理结果。"""
     return MemoryMutationResult(status=MemoryMutationStatus.ACCEPTED, job=submission.job)
 
 
 def _translate_submission_error(exc: MemoryJobSubmissionError) -> MemoryConflictError | MemoryValidationError:
+    """将作业提交校验结果映射为记忆领域提示。"""
     if isinstance(exc, MemoryJobTargetBusyError):
         return MemoryConflictError(ERR_MEMORY_MUTATION_PENDING)
     if isinstance(exc, MemoryJobValidationError):
@@ -199,6 +216,7 @@ def _translate_submission_error(exc: MemoryJobSubmissionError) -> MemoryConflict
 
 
 async def _submit_job(db: AsyncSession, **kwargs: Any) -> MemoryJobSubmissionResult:
+    """在当前事务中提交记忆作业并统一领域提示。"""
     try:
         return await memory_job_manager.submit(db, commit=False, **kwargs)
     except MemoryJobSubmissionError as exc:
@@ -220,6 +238,7 @@ async def _accept_existing_job(
     max_attempts: int | None = None,
     use_existing_identity: bool = True,
 ) -> MemoryJobSubmissionResult:
+    """核对请求身份并复用已提交作业及其活动变更占用。"""
     if use_existing_identity:
         operation = existing.operation
         payload = dict(existing.payload or {})
@@ -286,6 +305,7 @@ def _validate_source_and_attempts(
     source_profile_id: int | None,
     source_message_id: int | None,
 ) -> tuple[int, LongTermMemorySource, str | None, str | None, int | None, int | None]:
+    """统一校验来源标识与重试次数。"""
     attempts = _require_positive(max_attempts, field="max_attempts", error_key=ERR_VALUE_MUST_BE_POSITIVE)
     normalized_source, normalized_source_id, normalized_session_id, normalized_profile_id, normalized_message_id = _validate_source_fields(
         source=source,
@@ -304,6 +324,7 @@ async def _hybrid_query_collection(
     limit: int,
     error_key: str = ERR_DENSE_RETRIEVAL_FAILED,
 ) -> list[Any]:
+    """调用共用集合混合检索能力并返回候选结果。"""
     from app.core.retrieval.hybrid import hybrid_query_collection
 
     return await hybrid_query_collection(collection_name, query_embedding, query, limit, error_key=error_key)
