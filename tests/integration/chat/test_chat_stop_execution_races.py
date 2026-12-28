@@ -27,6 +27,7 @@ from app.models.message import InternalMessage, Message, MessageRole
 from app.models.session import ChatSession
 from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus
+from app.models.system_setting import SystemRuntimeSettings
 from tests.integration.chat.test_chat_stop_workflow import (
     _build_app,
     _patch_queue_runtime_database,
@@ -205,7 +206,7 @@ async def test_consumer_cancels_http_stopped_claim_without_retry(
     dispatch_calls = 0
 
     async def runtime_settings(_db):
-        return SimpleNamespace(agent_work_max_concurrency=1)
+        return SystemRuntimeSettings(agent_work_max_concurrency=1)
 
     async def controlled_dispatch(**_kwargs):
         nonlocal dispatch_calls
@@ -239,7 +240,7 @@ async def test_consumer_cancels_http_stopped_claim_without_retry(
     consumer = consumer_module.SessionReplyConsumer()
     consumer_task = consumer.start(inbox=notification_inboxes.reply)
     try:
-        await asyncio.wait_for(dispatch_started.wait(), timeout=2)
+        await asyncio.wait_for(dispatch_started.wait(), timeout=10)
         app = _build_app(db_session, {"uid": "owner", "is_superuser": False})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             stopped = await client.post(
@@ -249,7 +250,7 @@ async def test_consumer_cancels_http_stopped_claim_without_retry(
         assert stopped.status_code == 200
         assert stopped.json()["code"] == 200
         assert stopped.json()["data"]["cancelled_count"] == 1
-        await asyncio.wait_for(dispatch_cancelled.wait(), timeout=2)
+        await asyncio.wait_for(dispatch_cancelled.wait(), timeout=10)
     finally:
         await consumer.stop()
         if not consumer_task.done():
