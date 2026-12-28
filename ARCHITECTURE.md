@@ -102,7 +102,8 @@ app/adapters/
 
 ```text
 app/api/
-└── knowledge_input.py       # 知识录入请求体限制与上传文件的有界流式读取
+├── knowledge_base_helpers.py # 知识库接口权限校验、响应组装与嵌入选项
+└── knowledge_input.py        # 知识录入请求体限制与上传文件的有界流式读取
 ```
 
 
@@ -112,9 +113,10 @@ app/api/
 app/api/v1/
 ├── auth.py                 # 认证与令牌接口
 ├── channels.py             # 模型渠道与模型条目接口
-├── chat.py                 # 对话、会话、消息、任务与子代理看板接口
+├── chat.py                 # HTTP/WS提交、待办、删除、标题、任务及会话路由装配
+├── chat_sessions.py        # 会话列表、看板、控制、设置、指导与历史接口
 ├── files.py                # 文件上传、下载与发送文件访问接口
-├── knowledge_base.py       # 知识库接口
+├── knowledge_base.py       # 知识库接口路由装配
 ├── memories.py             # 长期记忆管理接口
 ├── message_platforms.py    # 消息平台接口
 ├── profile.py              # Profile 配置接口
@@ -241,6 +243,7 @@ app/core/audit/
 ├── context_budget.py       # 审计模型请求预算与证据裁剪
 ├── integrity.py            # 审计完整性数据
 ├── persistence.py          # 审计持久化协调
+├── result_validation.py    # 模型审计结果与文件证据一致性校验、分数判定
 ├── service.py              # 模型风险评估、取证与摘要
 ├── startup.py              # 审计启动支持
 ├── storage.py              # 审计文件存储
@@ -277,8 +280,10 @@ app/core/background_tasks/
 ├── runner.py               # 后台任务执行组件
 ├── scheduler.py            # 间隔/Cron 调度、会话配置解析与独立任务入队
 ├── schemas.py              # 后台任务内部数据结构
-├── terminal_watch_coordinator.py # 终端自动观察、上下文冻结与结果协调
-└── terminal_watch_reply.py # 终端观察通知回传与回复路由
+├── terminal_watch_context.py # 观察来源请求、目的与冻结上下文
+├── terminal_watch_coordinator.py # 终端自动观察、订阅创建与轮次完成协调
+├── terminal_watch_reply.py # 终端观察通知回传与回复路由
+└── terminal_watch_waiters.py # 工作专属输出等待、交付对象与清理
 ```
 
 ### 知识领域：`app/core/knowledge/`
@@ -425,7 +430,8 @@ app/core/session_reply_queue/
 ├── executor_replies.py     # 前台回复与冻结上下文的后台续接
 ├── executor_resume.py      # 交互工作 checkpoint 工具结果恢复
 ├── child_checkpoint.py     # 父工作中断后的子代理入队回执与执行检查点恢复
-├── child_delivery.py       # 子代理进度与结果通知的标识、交付及父回复唤起
+├── child_delivery_common.py # 子代理通知身份、检查点消息与父工作唤醒/回执校验
+├── child_delivery.py       # 子代理结果与看板进度交付、父工作复核与收尾协调
 ├── child_lifecycle.py      # 子代理轮次完成、等待确认、晚到消息协调与阶段结束记录持久化
 ├── child_recovery.py       # 未交付子代理结果的补偿
 ├── child_result.py         # 子代理状态结果投影
@@ -511,7 +517,8 @@ app/core/crud/
 ├── knowledge/
 │   ├── base.py                 # 知识库数据访问
 │   ├── embedding_transition.py # 知识库嵌入模型切换数据访问
-│   ├── job.py                  # 知识作业数据访问
+│   ├── job.py                  # 知识作业组合入口及租约/控制
+│   ├── job_store.py            # 作业查询创建、目标与载荷持久化
 │   ├── managed.py              # 托管知识数据访问
 │   └── organization.py         # 知识整理快照、阶段与片段持久化
 ├── memory/
@@ -540,23 +547,30 @@ app/core/crud/
 ├── session/
 │   ├── message.py              # 主会话与独立工作消息读写、历史隔离与专属消息清理、无引用子代理通知清理
 │   ├── session.py              # 会话设置、上下文状态与累计用量访问
-│   ├── subagent.py             # 子代理身份、轮次、工具关联、看板阶段记录与分页查询、历史轮次清理、交付状态与空闲数据清理
+│   ├── subagent.py             # 子代理身份、轮次、工具关联、看板阶段记录与分页查询、交付状态
 │   ├── subagent_revision.py    # 子代理看板版本写入
 │   ├── event.py                # 会话事件数据访问
 │   ├── external_work.py        # 外部异步操作关联数据访问
 │   ├── todo.py                 # 会话 Todo 计划数据访问
 │   ├── reply_stream_event.py   # 回复流事件数据访问与工作阶段查询
-│   ├── reply_work_item.py      # 回复工作认领、父子任务分类、队列序号与并发限制、检查点/恢复状态持久化及复核排序、依赖记录保留
+│   ├── reply_work_common.py    # 工作分类、范围、看板版本与通知
+│   ├── reply_work_protection.py # 工作保留依赖与方言清理条件
+│   ├── reply_work_cleanup.py   # 工作历史、检查点及关联清理
+│   ├── reply_work_query.py     # 工作读取、检查点/冻结消息与会话恢复查询
+│   ├── reply_work_item.py      # 回复工作组合入口及入队、调度、租约、状态恢复
+│   ├── subagent_cleanup.py     # 空闲子代理、历史轮次与工作数据清理
 │   └── terminal_watch.py       # 终端观察通知数据访问
 ├── system/
 │   ├── log.py                  # 系统日志查询与保留清理数据访问
 │   └── setting.py              # 系统运行设置与日志保留策略数据访问
 ├── task/
-│   ├── background.py           # 后台任务数据访问
+│   ├── background.py           # 后台任务组合入口、创建查询/终端观察/回复租约
+│   ├── background_lifecycle.py # 后台任务取消、执行租约、结果状态及启动恢复
 │   ├── interrupted.py          # 异常中断任务数据访问
 │   └── scheduled.py            # 定时任务数据访问
 ├── terminal/
-│   └── session.py              # 终端会话数据访问
+│   ├── control_command.py      # 终端控制命令入队、领取和结果
+│   └── session.py              # 终端会话数据访问与统一导出
 └── worker/
     └── lease.py                # Worker 协调数据访问
 ```
@@ -573,6 +587,7 @@ app/core/dispatchers/
 ├── interactive_generation.py # 单轮模型生成与流输出
 ├── interactive_helpers.py  # 交互式分发辅助
 ├── interactive_runtime.py  # 交互式代理循环协调、按回复绑定阶段通知并声明运行阶段
+├── interactive_results.py  # 恢复通知、外部结果接入与回复对象组装
 ├── interactive_state.py    # 构建交互运行状态，持有当前回复的阶段通知方法
 ├── interactive_tools.py    # 工具轮次执行与审计状态持久化
 ├── memory/                 # 长期记忆召回组件
@@ -835,7 +850,8 @@ app/transformers/
 ├── cohere_rerank.py        # Cohere 重排协议转换
 ├── deepseek/                # DeepSeek 协议转换
 │   ├── chat_completions.py  # DeepSeek 对话协议与推理内容转换
-│   └── responses.py         # DeepSeek Responses 协议与推理条目转换
+│   ├── responses.py         # DeepSeek Responses 协议与推理条目转换
+│   └── responses_result.py  # Responses元数据、用量、结束原因、错误
 ├── http_transport.py        # 模型列表、JSON 请求与事件流 HTTP 传输
 └── openai/
     ├── __init__.py         # OpenAI 转换器导出

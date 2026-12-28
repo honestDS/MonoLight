@@ -9,6 +9,7 @@ from app.core.constants import (
     ERR_SESSION_NO_PERMISSION,
     ERR_SESSION_READ_ONLY,
 )
+from app.core.crud.session.message import message_crud
 from app.core.crud.session.todo import session_todo_crud
 from app.core.exceptions import ForbiddenException
 from app.core.utils import session as session_utils
@@ -80,7 +81,7 @@ async def test_create_guidance_rejects_non_external_session_sources(monkeypatch,
         raise AssertionError("non-external session must not persist guidance")
 
     monkeypatch.setattr(chat_api.session_crud, "get_by_session_id", get_by_session_id)
-    monkeypatch.setattr(chat_api.message_crud, "create_guidance", create_guidance)
+    monkeypatch.setattr(message_crud, "create_guidance", create_guidance)
 
     response = await chat_api.create_session_guidance(
         chat_api.SessionGuidanceRequest(session_id="session-1", content="guide"),
