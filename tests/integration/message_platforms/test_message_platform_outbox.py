@@ -10,7 +10,7 @@ from sqlalchemy import update
 from sqlmodel import select
 
 import app.core.crud.channel.cursor as channel_cursor_module
-import app.core.crud.session.reply_work_item as reply_work_item_module
+import app.core.crud.session.reply_work_common as reply_work_common_module
 import app.core.message_platforms.manager as manager_module
 from app.adapters.weixin_openclaw.constants import WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT
 from app.core.constants import (
@@ -1278,7 +1278,7 @@ async def test_update_claimed_notifies_capacity_until_last_foreground_work_compl
     def _collect_notification(_db, _topic, *, event, **_kwargs):
         notified_events.append(event)
 
-    monkeypatch.setattr(reply_work_item_module, "notify_after_commit", _collect_notification)
+    monkeypatch.setattr(reply_work_common_module, "notify_after_commit", _collect_notification)
 
     async with AsyncSessionLocal() as db:
         assert await session_reply_work_item_crud.update_claimed(
