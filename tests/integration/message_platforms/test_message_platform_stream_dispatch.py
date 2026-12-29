@@ -12,6 +12,7 @@ from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePla
 from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
 from app.models.session import ChatSession
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 
 def test_message_platform_create_defaults_and_accepts_stream_dispatch_setting():
@@ -55,7 +56,15 @@ class RecordingRetractionHandler(MessagePlatformHandler):
     async def run(self, platform_id: int) -> None:
         return None
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         self.sent_events.append((uid, session_id, source, event))
         return True
 
@@ -74,7 +83,15 @@ class UnsupportedRetractionHandler(MessagePlatformHandler):
     async def run(self, platform_id: int) -> None:
         return None
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         self.received_events.append((uid, session_id, source, event))
         if event.get("type") == "response_retracted":
             raise UnsupportedMessagePlatformEvent("response_retracted")

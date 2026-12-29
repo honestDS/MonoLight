@@ -121,6 +121,16 @@ EXPECTED_FOREIGN_KEY_CONSTRAINTS = {
     ("profile", ("prompt_id",), "prompt", ("id",), "RESTRICT"),
     ("chat_session", ("profile_override_id",), "profile", ("id",), "RESTRICT"),
     ("message_platform", ("profile_id",), "profile", ("id",), "RESTRICT"),
+    ("message_platform_message", ("uid",), "user", ("uid",), "CASCADE"),
+    ("message_platform_message", ("platform_id",), "message_platform", ("id",), "CASCADE"),
+    (
+        "message_platform_message",
+        ("session_id", "uid"),
+        "chat_session",
+        ("session_id", "uid"),
+        "CASCADE",
+    ),
+    ("message_platform_message", ("internal_message_id",), "message", ("id",), "CASCADE"),
     (
         "session_event",
         ("session_id", "uid"),

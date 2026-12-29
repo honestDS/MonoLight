@@ -15,6 +15,12 @@ from app.core.i18n import t
 from app.core.retrieval.chat_cache import merge_chat_search_windows
 from app.core.utils.context_messages import merge_user_message_contents
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
+from app.core.utils.message_references import (
+    format_message_for_log,
+    load_message_references,
+    merge_message_references,
+    serialize_message_references,
+)
 from app.core.utils.time import to_timestamp
 from app.models.message import InternalMessage, Message, MessagePart, MessageRole, MessageType, decode_message_content
 from app.models.session_reply_work_item import (
@@ -114,6 +120,7 @@ class SessionReplyFreeze:
             (message.guidance_prompt for message in reversed(messages) if isinstance(message.guidance_prompt, str) and message.guidance_prompt.strip()),
             None,
         )
+        message_references = merge_message_references(messages)
         execution_state = {
             **(work.execution_state or {}),
             "stream_requested": stream_requested,
@@ -124,6 +131,8 @@ class SessionReplyFreeze:
         }
         if latest_guidance_prompt is not None:
             execution_state["guidance_prompt"] = latest_guidance_prompt
+        if message_references:
+            execution_state["message_references"] = serialize_message_references(message_references)
         updated = await session_reply_work_item_crud.update_claimed(
             db,
             work_id=work.id,
@@ -243,6 +252,10 @@ class SessionReplyFreeze:
             "show_tool_calls": all(bool((item.execution_state or {}).get("show_tool_calls", True)) for item in merged_work),
             "expose_tool_call_content": all(bool((item.execution_state or {}).get("expose_tool_call_content", True)) for item in merged_work),
         }
+        additional_message_references = merge_message_references(messages)
+        if additional_message_references:
+            existing_message_references = load_message_references(execution_state.get("message_references")) or []
+            execution_state["message_references"] = serialize_message_references([*existing_message_references, *additional_message_references])
         updated = await session_reply_work_item_crud.update_claimed(
             db,
             work_id=work.id,
@@ -279,7 +292,11 @@ class SessionReplyFreeze:
             content=content or None,
             attachments=attachments or None,
             guidance_prompt=latest_guidance_prompt,
+            message_references=additional_message_references,
         )
+        log_content = content
+        if additional_message_references:
+            log_content = format_message_for_log(combined_message)
         logger.bind(
             uid=work.uid,
             session_id=work.session_id,
@@ -288,7 +305,7 @@ class SessionReplyFreeze:
         ).info(
             t(
                 "LOG_DISPATCHER_NON_STREAM_ADDITIONAL_MESSAGES",
-                message=content,
+                message=log_content,
                 attachments=str(attachments),
             )
         )

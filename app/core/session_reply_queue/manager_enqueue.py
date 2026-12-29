@@ -21,10 +21,12 @@ from app.core.exceptions import ParameterException, ResourceNotFoundException
 from app.core.i18n import get_current_locale, t
 from app.core.retrieval.chat_cache import refresh_chat_history_cache, register_chat_search_window
 from app.core.session.message_store import persist_chat_message
+from app.core.utils.message_references import load_message_references, serialize_message_references
 from app.core.utils.time import to_timestamp
 from app.models.agent_work import AgentWorkReportTarget, AgentWorkSpec
 from app.models.message import (
     InternalMessage,
+    InternalMessageReference,
     Message,
     MessageContentFormat,
     MessageRole,
@@ -123,6 +125,7 @@ class SessionReplyEnqueue:
         additional_system_prompt: str | None = None,
         actor_uid: str | None = None,
         actor_username: str | None = None,
+        message_references: list[InternalMessageReference] | None = None,
     ) -> tuple[InternalMessage, SessionReplyWorkItem]:
         """提交前台输入并返回内部消息与对应回复工作。"""
         if not hasattr(db, "execute"):
@@ -140,6 +143,7 @@ class SessionReplyEnqueue:
                 additional_system_prompt=additional_system_prompt,
                 actor_uid=actor_uid,
                 actor_username=actor_username,
+                message_references=message_references,
             )
         initial_message, work, _status, _confirmation_update_events = await self.submit_user_message(
             db,
@@ -156,6 +160,7 @@ class SessionReplyEnqueue:
             additional_system_prompt=additional_system_prompt,
             actor_uid=actor_uid,
             actor_username=actor_username,
+            message_references=message_references,
         )
         return initial_message, work
 
@@ -178,6 +183,7 @@ class SessionReplyEnqueue:
         additional_system_prompt: str | None = None,
         actor_uid: str | None = None,
         actor_username: str | None = None,
+        message_references: list[InternalMessageReference] | None = None,
     ) -> tuple[InternalMessage, SessionReplyWorkItem]:
         """保存或复用前台消息，创建工作并关联请求、身份、运行指引和检索范围。"""
         profile_id = profile.id if profile and profile.id else -1
@@ -207,6 +213,7 @@ class SessionReplyEnqueue:
                 content_format=MessageContentFormat.PARTS if isinstance(message, list) else MessageContentFormat.TEXT,
                 content=_serialize_message_content(message),
                 attachments=attachments,
+                message_references=serialize_message_references(message_references),
                 profile_id=profile_id,
                 is_processed=False,
             )
@@ -269,6 +276,7 @@ class SessionReplyEnqueue:
                 id=message_row.id,
                 type=message_row.type,
                 content=decode_message_content(message_row.content, message_row.content_format),
+                message_references=load_message_references(message_row.message_references),
                 attachments=message_row.attachments,
                 guidance_prompt=message_row.guidance_prompt,
                 created_at=to_timestamp(message_row.created_at),

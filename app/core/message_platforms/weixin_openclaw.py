@@ -16,11 +16,13 @@ from app.core.crud.message_platform.platform import message_platform_crud
 from app.core.crud.session.session import session_crud
 from app.core.i18n import t
 from app.core.log import get_logger
+from app.core.message_platforms import message_flow
 from app.core.message_platforms.base import MessagePlatformHandler
 from app.core.message_platforms.inbound_collector import InboundMessageCollector
 from app.core.utils.reply_activity import ReplyPhase
 from app.models.message_platform import MessagePlatform, MessagePlatformStatus, MessagePlatformType
 from app.providers.database import AsyncSessionLocal
+from app.schemas.message_platform import MessagePlatformSendReceipt, MessagePlatformSendReceiptHandler
 
 logger = get_logger(__name__)
 
@@ -103,7 +105,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                         if is_confirmation_candidate(
                             message.text,
                             attachments=message.attachments,
-                            has_quote=message_has_quote(message.raw),
+                            has_quote=message_has_quote(message.raw) or any(pm.references for pm in message.platform_messages),
                         ):
                             await collector.flush_and_wait(collector_key)
                             await self._handle_message(
@@ -158,6 +160,22 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                     return False
 
             async with AsyncSessionLocal() as db:
+
+                async def _save_error_reply_receipt(receipt: MessagePlatformSendReceipt) -> None:
+                    """保存直接错误回复的发送回执并提交当前事务。"""
+                    try:
+                        await message_flow.save_message_platform_send_receipt(
+                            db,
+                            uid=uid,
+                            session_id=message.session_id,
+                            source="weixin-openclaw",
+                            receipt=receipt,
+                        )
+                        await db.commit()
+                    except Exception:
+                        await db.rollback()
+                        logger.bind(uid=uid, session_id=message.session_id, platform_id=platform_id).exception("saving error reply receipt failed")
+
                 await self._dispatch_inbound_message(
                     db,
                     uid=uid,
@@ -174,6 +192,7 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                         message.user_id,
                         text,
                         context_token=message.context_token,
+                        on_send_receipt=_save_error_reply_receipt,
                     ),
                 )
         except Exception:
@@ -357,13 +376,27 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
             context_tokens[message.user_id] = message.context_token
             await message_platform_crud.update_runtime_state(db, platform=platform, state={"context_tokens": context_tokens})
 
-    async def _send_temporary_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def _send_temporary_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         """使用临时会话适配器发送事件并释放连接。"""
         async with self._build_session_adapter(uid, session_id, source) as session_adapter:
             if session_adapter is None:
                 return False
             adapter, user_id, _ = session_adapter
-            return await adapter.send_session_event(uid, session_id, event, message_platform_user_id=user_id)
+            return await adapter.send_session_event(
+                uid,
+                session_id,
+                event,
+                message_platform_user_id=user_id,
+                on_send_receipt=on_send_receipt,
+            )
 
     async def _send_activity_thinking(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
         """复用活动适配器发送思考状态并登记会话关联。"""
@@ -403,14 +436,22 @@ class WeixinOpenClawPlatformHandler(MessagePlatformHandler):
                 return await self._send_activity_thinking(uid, session_id, source, event)
             return await self._send_activity_completed(uid, session_id, source, event)
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         """按会话来源和回复阶段选择活动或临时事件投递。"""
         if source not in self.sources:
             return False
         reply_phase = event.get("phase")
         if event.get("type") == "reply_activity" and reply_phase in (ReplyPhase.THINKING.value, ReplyPhase.COMPLETED.value):
             return await self._send_activity_event(uid, session_id, source, event, reply_phase)
-        return await self._send_temporary_event(uid, session_id, source, event)
+        return await self._send_temporary_event(uid, session_id, source, event, on_send_receipt=on_send_receipt)
 
     async def close_session(self, uid: str, session_id: str) -> None:
         """释放指定会话关联的资源，不发送消息。"""

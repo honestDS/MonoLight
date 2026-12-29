@@ -158,9 +158,41 @@ class InternalConversationSummary(BaseModel):
     covered_user_message_id: int | None = PyField(default=None, gt=0)
 
 
+class MessageReferenceAttachment(BaseModel):
+    """表示引用消息中可供请求准备使用的图片或文件附件。"""
+
+    type: Literal["image", "file"]
+    path: str
+
+
+class InternalQuotedMessage(BaseModel):
+    """保存单条平台无关的引用消息，兼容未知角色、缺失正文和空字符串。"""
+
+    role: MessageRole | None = None
+    content: str | None = None
+    title: str | None = None
+    attachments: list[MessageReferenceAttachment] = PyField(default_factory=list, exclude_if=lambda value: not value)
+
+
+class MessageReferenceAttachmentInput(BaseModel):
+    """表示引用附件在当前请求中的临时准备结果。"""
+
+    attachment: MessageReferenceAttachment
+    part: ImagePart | FilePart | None = None
+    status: Literal["attached", "missing", "unsupported", "unavailable"] = "unavailable"
+
+
+class InternalMessageReference(BaseModel):
+    """按源用户原文分组保存引用消息，便于合并时保持对应关系。"""
+
+    user_message: str | None = None
+    quoted_messages: list[InternalQuotedMessage] = PyField(default_factory=list)
+
+
 class StoredConversationSummary(BaseModel):
     conversation_summary: str
     user_message: str | None = None
+    message_references: list[InternalMessageReference] | None = None
     covered_user_message_id: int | None = PyField(default=None, gt=0)
     current_session_todo: dict[str, Any] | None = None
     current_terminal_watch: dict[str, Any] | None = None
@@ -171,6 +203,8 @@ class InternalMessage(BaseModel):
     role: MessageRole
     type: MessageType | None = None
     content: str | list[VoiceTextPart | TextPart | ImagePart | AudioPart | FilePart | MessagePart] | None = None
+    message_references: list[InternalMessageReference] | None = None
+    reference_attachment_inputs: list[MessageReferenceAttachmentInput] | None = PyField(default=None, exclude=True, repr=False)
     conversation_summary: InternalConversationSummary | None = None
     current_session_todo: dict[str, Any] | None = None
     current_terminal_watch: dict[str, Any] | None = None
@@ -186,6 +220,7 @@ class InternalMessage(BaseModel):
     # 工具执行状态独立于可截断的结果正文。
     tool_execution_status: Literal["succeeded", "failed", "execution_unknown"] | None = None
     attachments: list[str] | None = None
+    attachment_types: dict[str, Literal["image", "file"]] = PyField(default_factory=dict, exclude_if=lambda value: not value)
     assembled_attachment_part_count: int | None = PyField(default=None, ge=0, repr=False)
     created_at: float = PyField(default_factory=lambda: time.time())
 
@@ -254,6 +289,7 @@ class MessageBase(SQLModel):
     )
     content: str | None = Field(default=None)
     attachments: list[str] | None = Field(default=None, sa_column=Column(JSON))
+    message_references: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     is_processed: bool = Field(default=False)
 
 

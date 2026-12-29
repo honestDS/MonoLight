@@ -33,6 +33,7 @@ from app.models.profile import Profile
 from app.models.session import ChatSession
 from app.models.user import User
 from app.providers.database import get_db
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 _UID = "message-platform-notification-owner"
 _PROFILE_ID = 1
@@ -74,6 +75,8 @@ class RecordingHandler(MessagePlatformHandler):
         session_id: str,
         source: str,
         event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
     ) -> bool:
         return True
 

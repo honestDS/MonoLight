@@ -66,6 +66,7 @@ from app.core.utils.dispatcher.save_initial_message import save_initial_message
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
 from app.core.utils.dispatcher.validate_profile_and_cfg import validate_profile_and_cfg
 from app.core.utils.message_assembler import MessageAssembler
+from app.core.utils.message_references import format_message_for_log
 from app.core.utils.reply_activity import ReplyActivityCallback, ReplyPhase, create_reply_phase_notifier
 from app.core.utils.time import get_local_time
 from app.models.message import InternalMessage, MessageRole, MessageType
@@ -194,20 +195,19 @@ async def dispatch_interactive(
             username = user.username if user else "Unknown"
         profile = await profile_crud.get_with_relations(db, persisted_profile_id) if persisted_profile_id is not None else await resolve_profile_for_session(db, uid=uid, session_id=session_id)
 
+        log_content = message
+        if execution_resume_state is None and persisted_initial_message is not None and persisted_initial_message.message_references:
+            log_content = format_message_for_log(persisted_initial_message)
+        log_key = "LOG_DISPATCHER_USER_MESSAGE"
+        if tool_workflow == TOOL_WORKFLOW_SUBAGENT:
+            log_key = LOG_DISPATCHER_MAIN_AGENT_MESSAGE
         if execution_resume_state is None:
-            if tool_workflow == TOOL_WORKFLOW_SUBAGENT:
-                log_message = t(
-                    LOG_DISPATCHER_MAIN_AGENT_MESSAGE,
-                    message=message,
-                    attachments=str(attachments),
-                )
-            else:
-                log_message = t(
-                    "LOG_DISPATCHER_USER_MESSAGE",
-                    username=username,
-                    message=message,
-                    attachments=str(attachments),
-                )
+            log_message = t(
+                log_key,
+                username=username,
+                message=log_content,
+                attachments=str(attachments),
+            )
             dispatch_logger.bind(uid=uid, session_id=session_id).info(log_message)
 
         await validate_initial_message_before_save(

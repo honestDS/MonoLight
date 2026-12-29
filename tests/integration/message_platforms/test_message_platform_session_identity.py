@@ -31,6 +31,7 @@ from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePla
 from app.models.session import ChatSession
 from app.models.session_reply_work_item import SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
 from app.models.user import User
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 from tests.integration.message_platforms.test_message_platform_session_settings import (
     EXTERNAL_USER,
     FINAL_TEXT,
@@ -511,9 +512,11 @@ async def test_weixin_openclaw_typing_refresh_stays_thinking_until_all_platform_
             session_id: str,
             source: str,
             event: dict[str, Any],
+            *,
+            on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
         ) -> bool:
             delivered_events.append((uid, session_id, source, dict(event)))
-            return await original_send_session_event(uid, session_id, source, event)
+            return await original_send_session_event(uid, session_id, source, event, on_send_receipt=on_send_receipt)
 
         monkeypatch.setattr(handler, "send_session_event", _capture_session_event)
         polling_manager = MessagePlatformPollingManager((handler,))

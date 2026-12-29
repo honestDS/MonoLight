@@ -15,7 +15,10 @@ from sqlmodel import select
 from app.core.crud.message_platform import outbox as outbox_crud_module
 from app.core.crud.message_platform.outbox import message_platform_outbox_crud
 from app.core.message_platforms import manager as manager_module
-from app.core.message_platforms.base import MessagePlatformHandler
+from app.core.message_platforms.base import (
+    MessagePlatformHandler,
+    MessagePlatformSendReceiptHandler,
+)
 from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.core.notifications.client import NotificationClient
 from app.core.notifications.config import NotificationConfig
@@ -53,6 +56,8 @@ class RecordingHandler(MessagePlatformHandler):
         session_id: str,
         source: str,
         event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
     ) -> bool:
         assert uid == "outbox-user"
         assert session_id == "outbox-session"

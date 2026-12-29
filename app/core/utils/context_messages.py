@@ -4,6 +4,7 @@
 
 import json
 
+from app.core.utils.message_references import message_references_for_model
 from app.models.message import (
     InternalMessage,
     MessagePart,
@@ -51,7 +52,7 @@ def message_token_text(msg: InternalMessage) -> str:
     """将消息正文、工具调用与结构化上下文转换为 Token 估算文本。"""
     if msg.tool_calls:
         return msg.model_dump_json(exclude_none=True)
-    if msg.conversation_summary is not None or msg.current_session_todo is not None or msg.current_terminal_watch is not None:
+    if msg.conversation_summary is not None or msg.current_session_todo is not None or msg.current_terminal_watch is not None or msg.message_references:
         payload: dict[str, object] = {}
         if msg.role == MessageRole.TOOL:
             tool_result = msg.content
@@ -63,6 +64,8 @@ def message_token_text(msg: InternalMessage) -> str:
             payload["tool_result"] = tool_result
         else:
             payload["user_message"] = to_jsonable(msg.content)
+        if msg.message_references:
+            payload["message_references"] = message_references_for_model(msg.message_references)
         if msg.conversation_summary is not None:
             payload["conversation_summary"] = msg.conversation_summary.content
         if msg.current_session_todo is not None:

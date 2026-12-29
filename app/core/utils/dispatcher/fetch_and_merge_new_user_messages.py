@@ -9,6 +9,7 @@ from app.core.crud.session.message import message_crud
 from app.core.i18n import t
 from app.core.utils.context_messages import merge_user_message_contents
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
+from app.core.utils.message_references import merge_message_references
 from app.models.message import InternalMessage, MessageRole, decode_message_content
 
 
@@ -63,6 +64,7 @@ async def fetch_and_merge_new_user_messages(
         id=source_message_ids[-1],
         content=merge_user_message_contents(merged_content) if merged_content else None,
         attachments=list(dict.fromkeys(merged_attachments)) if merged_attachments else None,
+        message_references=merge_message_references(user_messages),
     )
     return UserInputBatch(
         messages=(combined_message,),

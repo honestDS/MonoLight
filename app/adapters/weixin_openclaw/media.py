@@ -1,6 +1,6 @@
 """
 处理微信入站图片、文件的下载落盘，以及出站媒体上传与消息项组装。
-按用户临时目录保存入站文件，通过下载凭证定位出站文件，并调用现有协议加解密能力。
+按用户临时目录保存入站文件，按需为带回执的出站媒体创建用户引用副本，通过下载凭证定位出站文件，并调用现有协议加解密能力。
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import asyncio
 import base64
 import hashlib
 import mimetypes
+import shutil
 import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -41,6 +42,8 @@ from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.paths import TEMP_DIR, USER_TEMP_DIR_PREFIX, get_user_temp_dir
 from app.core.tools.send_file_to_user import resolve_file_token
+from app.models.message import InternalMessage, MessageRole
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 logger = get_logger(__name__)
 
@@ -110,8 +113,32 @@ class WeixinOpenClawMediaMixin:
             logger.bind(item_type=FILE_ITEM_TYPE, file_name=file_name).warning(t("LOG_WEIXIN_OPENCLAW_INBOUND_FILE_RESOLVE_FAILED", error=str(exc)))
             return None
 
+    def _get_user_media_dir(self) -> Path:
+        """校验用户归属并创建经过路径边界复核的用户媒体临时目录。"""
+        owner_uid = self.config.owner_uid
+        if not isinstance(owner_uid, str) or not owner_uid.strip() or "\x00" in owner_uid or owner_uid in {".", ".."} or PurePosixPath(owner_uid).name != owner_uid or PureWindowsPath(owner_uid).name != owner_uid:
+            raise ParameterException(ERR_FILE_ARGUMENT_INVALID)
+
+        target_dir = get_user_temp_dir(TEMP_DIR.parent, owner_uid)
+        expected_dir_name = f"{USER_TEMP_DIR_PREFIX}{owner_uid}"
+        normalized_temp_dir = TEMP_DIR.resolve(strict=False)
+
+        def _ensure_target_dir_is_safe() -> None:
+            # 复核目标目录解析后的父目录及用户目录名称。
+            try:
+                resolved_target_dir = target_dir.resolve(strict=False)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ForbiddenException(ERR_SESSION_NO_PERMISSION) from exc
+            if resolved_target_dir.parent != normalized_temp_dir or resolved_target_dir.name != expected_dir_name:
+                raise ForbiddenException(ERR_SESSION_NO_PERMISSION)
+
+        _ensure_target_dir_is_safe()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_target_dir_is_safe()
+        return target_dir
+
     def save_inbound_media(self, content: bytes, *, prefix: str, file_name: str, fallback_suffix: str) -> Path:
-        # 检查媒体大小、用户标识和目标目录边界后写入唯一命名的临时文件。
+        # 检查媒体大小并写入唯一命名的用户临时文件。
         max_bytes = self.config.max_inbound_media_size_mb * 1024 * 1024
         if len(content) > max_bytes:
             raise RuntimeError(
@@ -122,29 +149,10 @@ class WeixinOpenClawMediaMixin:
                 )
             )
 
-        owner_uid = self.config.owner_uid
-        if not isinstance(owner_uid, str) or not owner_uid.strip() or "\x00" in owner_uid or owner_uid in {".", ".."} or PurePosixPath(owner_uid).name != owner_uid or PureWindowsPath(owner_uid).name != owner_uid:
-            raise ParameterException(ERR_FILE_ARGUMENT_INVALID)
-
         normalized_name = self.normalize_inbound_filename(file_name, f"{prefix}{fallback_suffix}")
         stem = Path(normalized_name).stem or prefix
         suffix = Path(normalized_name).suffix or fallback_suffix
-        target_dir = get_user_temp_dir(TEMP_DIR.parent, owner_uid)
-        expected_dir_name = f"{USER_TEMP_DIR_PREFIX}{owner_uid}"
-        normalized_temp_dir = TEMP_DIR.resolve(strict=False)
-
-        def ensure_target_dir_is_safe() -> None:
-            # 复核目标目录解析后的父目录及用户目录名称。
-            try:
-                resolved_target_dir = target_dir.resolve(strict=False)
-            except (OSError, RuntimeError, ValueError) as exc:
-                raise ForbiddenException(ERR_SESSION_NO_PERMISSION) from exc
-            if resolved_target_dir.parent != normalized_temp_dir or resolved_target_dir.name != expected_dir_name:
-                raise ForbiddenException(ERR_SESSION_NO_PERMISSION)
-
-        ensure_target_dir_is_safe()
-        target_dir.mkdir(parents=True, exist_ok=True)
-        ensure_target_dir_is_safe()
+        target_dir = self._get_user_media_dir()
         target = target_dir / f"{prefix}_{uuid.uuid4().hex}_{stem}{suffix}"
         target.write_bytes(content)
         return target
@@ -176,8 +184,28 @@ class WeixinOpenClawMediaMixin:
         key = parse_media_aes_key(aes_key_value)
         return pkcs7_unpad(aes_ecb_decrypt(encrypted, key))
 
-    async def reply_file_item(self, user_id: str, file_item: dict[str, Any], *, context_token: str = "") -> bool:
-        # 解析下载凭证对应的文件，上传并发送图片或文件消息项。
+    def _prepare_outbound_reference_path(self, media_path: Path) -> Path:
+        """为带发送回执的出站媒体创建用户引用副本并返回其路径。"""
+        target_dir = self._get_user_media_dir()
+        resolved_media_path = media_path.resolve()
+        if resolved_media_path.is_relative_to(target_dir.resolve()):
+            return resolved_media_path
+
+        target_dir = target_dir / f"weixin_openclaw_sent_{uuid.uuid4().hex}"
+        target_dir.mkdir()
+        target = target_dir / media_path.name
+        shutil.copyfile(resolved_media_path, target)
+        return target
+
+    async def reply_file_item(
+        self,
+        user_id: str,
+        file_item: dict[str, Any],
+        *,
+        context_token: str = "",
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
+        # 解析下载凭证对应的文件，按需创建用户引用副本，上传并通过统一发送流程交付图片或文件消息项及附件回执。
         try:
             media_path = await asyncio.to_thread(self.resolve_outbound_file_path, file_item)
             if media_path is None:
@@ -189,6 +217,8 @@ class WeixinOpenClawMediaMixin:
             is_image = mime_type.startswith("image/") or media_path.suffix.lower() in IMAGE_EXTENSIONS
             upload_media_type = IMAGE_UPLOAD_TYPE if is_image else FILE_UPLOAD_TYPE
             item_type = IMAGE_ITEM_TYPE if is_image else FILE_ITEM_TYPE
+            if on_send_receipt is not None:
+                media_path = await asyncio.to_thread(self._prepare_outbound_reference_path, media_path)
             media_item = await self.prepare_media_item(
                 user_id=user_id,
                 media_path=media_path,
@@ -196,7 +226,21 @@ class WeixinOpenClawMediaMixin:
                 item_type=item_type,
                 file_name=file_name,
             )
-            return await self.reply_items(user_id, [media_item], context_token=context_token)
+            attachment_type = "file"
+            if item_type == IMAGE_ITEM_TYPE:
+                attachment_type = "image"
+            sent_message = InternalMessage(
+                role=MessageRole.ASSISTANT,
+                attachments=[str(media_path)],
+                attachment_types={str(media_path): attachment_type},
+            )
+            return await self.reply_items(
+                user_id,
+                [media_item],
+                context_token=context_token,
+                on_send_receipt=on_send_receipt,
+                sent_message=sent_message,
+            )
         except Exception as exc:
             logger.bind(user_id=user_id, file_name=file_item.get("name")).exception(t("LOG_WEIXIN_OPENCLAW_OUTBOUND_FILE_SEND_FAILED", error=str(exc)))
             return False

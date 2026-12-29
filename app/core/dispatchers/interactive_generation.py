@@ -62,6 +62,7 @@ from app.core.utils.dispatcher.tool_call_correction import build_virtual_tool_fe
 from app.core.utils.http_proxy import get_channel_http_proxy
 from app.core.utils.llm_request_params import build_session_cache_key
 from app.core.utils.message_assembler import MessageAssembler
+from app.core.utils.message_reference_inputs import prepare_message_reference_inputs
 from app.core.utils.model_request_headers import get_model_custom_headers
 from app.core.utils.request_token_baseline import (
     MAIN_DIALOGUE_REQUEST_PURPOSE,
@@ -280,6 +281,12 @@ async def generate_interactive_turn(
             current_channel_id = current_channel_id if isinstance(current_channel_id, int) and not isinstance(current_channel_id, bool) and current_channel_id > 0 else None
             model_id = state.model_entry["model_id"]
             protocol = resolve_model_protocol(state.model_entry)
+            await prepare_message_reference_inputs(
+                state.messages,
+                uid=state.uid,
+                image_understanding=state.img_understanding,
+                tool_config=state.cfg.tool,
+            )
             if is_subagent_work:
                 if not state.checkpoint_state.subagent_context_exhausted:
                     candidate_request_messages = _build_request_messages(state.messages)

@@ -7,6 +7,7 @@ import app.models.message_platform as message_platform_model
 from app.core.message_platforms.base import MessagePlatformHandler, UnsupportedMessagePlatformEvent
 from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.models.message_platform import MessagePlatform, MessagePlatformResponse, MessagePlatformType
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 
 class StubMessagePlatformHandler(MessagePlatformHandler):
@@ -19,12 +20,28 @@ class StubMessagePlatformHandler(MessagePlatformHandler):
     async def run(self, platform_id: int) -> None:
         return None
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         return source in self.sources
 
 
 class UnsupportedEventMessagePlatformHandler(StubMessagePlatformHandler):
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         raise UnsupportedMessagePlatformEvent(event["type"])
 
 
