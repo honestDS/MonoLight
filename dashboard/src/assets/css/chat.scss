@@ -1674,3 +1674,69 @@
     padding-left: 14px;
   }
 }
+
+.chat-main .message-list .message-item.user > .message-references {
+  align-self: flex-end;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  padding: 0 10px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  border-right: 2px solid var(--el-border-color);
+  background: #f5f5f5;
+  padding: 4px 10px;
+  border-radius: 4px;
+
+  .collapsible-message-text__toggle:hover {
+    background: var(--el-fill-color);
+  }
+
+  .collapsible-message-text__toggle:focus-visible {
+    outline: 2px solid var(--el-text-color-primary);
+    outline-offset: 2px;
+  }
+
+  .message-reference-group {
+    min-width: 0;
+
+    & + .message-reference-group {
+      margin-top: 8px;
+    }
+  }
+
+  .message-reference-source,
+  .message-reference-title,
+  .message-reference-line {
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .message-reference-source,
+  .message-reference-title {
+    margin-bottom: 4px;
+  }
+
+  .message-reference-source-label {
+    font-weight: 600;
+  }
+
+  .message-reference-line {
+    min-width: 0;
+  }
+
+  blockquote.message-reference {
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
+
+    & + blockquote.message-reference {
+      margin-top: 4px;
+    }
+  }
+}

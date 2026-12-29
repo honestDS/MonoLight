@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { createHarness, createSession } from '../../chatDraftHarness.js'
 import { receiveWs, selectSession } from './sessionCompositionHarness.js'
+import { useChatMessagePresentation } from './recoveredPresentationHarness.js'
 
 test('composed history respects background result visibility and preserves ordinary messages', async t => {
   for (const source of ['ws', 'http', 'external']) {
@@ -356,4 +357,100 @@ test('composed initial history deduplicates database ids without deduplicating d
     Array.from(sameContentResponses, message => [String(message.db_id), message.response_id]),
     [['2', 'response-2'], ['3', 'response-3']]
   )
+})
+
+test('composed external history preserves message references through reload and presentation', async t => {
+  const repeatedContent = [{ type: 'text', text: '相同正文' }]
+  const firstReferences = [{
+    user_message: '第一条用户引用原文',
+    quoted_messages: [
+      { role: 'assistant', content: '引用原文\n第二行', title: '独立title' },
+      { role: 'user', content: '', title: null },
+      { role: null, content: null, title: '仅引用标题' }
+    ]
+  }]
+  const secondReferences = [{
+    user_message: null,
+    quoted_messages: [
+      { role: 'assistant', content: '第二条引用原文', title: null }
+    ]
+  }]
+  const historyMessages = [
+    {
+      id: 501,
+      type: 'text',
+      role: 'user',
+      content: repeatedContent,
+      message_references: firstReferences
+    },
+    {
+      id: 502,
+      type: 'text',
+      role: 'user',
+      content: repeatedContent,
+      message_references: secondReferences
+    },
+    {
+      id: 503,
+      type: 'text',
+      role: 'user',
+      content: '普通正文',
+      message_references: null
+    }
+  ]
+  const historySnapshot = JSON.stringify(historyMessages)
+  const expectedMessages = [
+    { id: 501, content: repeatedContent, message_references: firstReferences },
+    { id: 502, content: repeatedContent, message_references: secondReferences },
+    { id: 503, content: '普通正文', message_references: null }
+  ]
+  const roundTrip = value => JSON.parse(JSON.stringify(value))
+  const assertMessages = (messages) => {
+    assert.equal(messages.length, expectedMessages.length)
+    assert.deepEqual(
+      messages.map(message => [message.id, message.type, message.role]),
+      expectedMessages.map(message => [message.id, 'text', 'user'])
+    )
+    for (const [index, expected] of expectedMessages.entries()) {
+      assert.deepEqual(messages[index].content, expected.content)
+      assert.deepEqual(messages[index].message_references, expected.message_references)
+    }
+    assert.notDeepEqual(messages[0].message_references, messages[1].message_references)
+    assert.equal(new Set(messages.map(message => message.id)).size, expectedMessages.length)
+  }
+  const assertHistoryAndPresentation = () => {
+    const messages = roundTrip(chat.messages.value)
+    assertMessages(messages)
+
+    const presentation = useChatMessagePresentation({
+      props: { messages: chat.messages.value, currentSessionShowReasoning: true },
+      t: key => key
+    })
+    assertMessages(roundTrip(presentation.displayMessages.value))
+    assert.equal(JSON.stringify(historyMessages), historySnapshot)
+  }
+
+  const harness = await createHarness(t, {
+    sessions: [createSession('A', {
+      source: 'weixin-openclaw',
+      messages: historyMessages
+    })],
+    initialRoute: { path: '/', query: { session_id: 'A' } }
+  })
+  const { chat } = harness
+
+  await harness.flush()
+  await selectSession(harness, 'A')
+  assertHistoryAndPresentation()
+
+  await chat.reloadCurrentSessionHistory()
+  await harness.flush()
+  assertHistoryAndPresentation()
+
+  await selectSession(harness, 'A')
+  assertHistoryAndPresentation()
+
+  await chat.reloadCurrentSessionHistory()
+  await harness.flush()
+  assertHistoryAndPresentation()
 })

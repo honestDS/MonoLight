@@ -232,6 +232,47 @@
             </CollapsibleMessageText>
           </div>
 
+          <div
+            v-if="msg.role === 'user' && msg.message_references?.length"
+            class="message-references"
+            :aria-label="$t('chat.message_references')"
+          >
+            <CollapsibleMessageText
+              :expanded="expandedReferenceMessages.has(getDisplayKey(msg))"
+              @update:expanded="setReferenceMessageExpanded(msg, $event)"
+            >
+              <div
+                v-for="(reference, referenceIndex) in msg.message_references"
+                :key="referenceIndex"
+                class="message-reference-group"
+              >
+                <div
+                  v-if="reference.user_message && (msg.message_references.length > 1 || reference.user_message !== getMessageText(msg))"
+                  class="message-reference-source"
+                >
+                  <span class="message-reference-source-label">{{ $t('chat.reference_source_message') }}</span>
+                  {{ reference.user_message }}
+                </div>
+                <blockquote
+                  v-for="(quote, quoteIndex) in reference.quoted_messages"
+                  :key="quoteIndex"
+                  class="message-reference"
+                >
+                  <div v-if="quote.title" class="message-reference-title">{{ quote.title }}</div>
+                  <div class="message-reference-line">
+                    <span v-if="getReferenceRoleLabel(quote.role)" class="message-reference-role">{{ getReferenceRoleLabel(quote.role) }}: </span>
+                    <span v-if="quote.content === null" class="message-reference-placeholder">
+                      {{ $t('chat.reference_content_unavailable') }}
+                    </span>
+                    <span v-if="quote.content !== null" class="message-reference-text">
+                      {{ quote.content === '' ? $t('chat.reference_content_empty') : quote.content }}
+                    </span>
+                  </div>
+                </blockquote>
+              </div>
+            </CollapsibleMessageText>
+          </div>
+
           <ChatMessageAttachments
             v-if="getMessageFiles(msg).length > 0"
             :files="getMessageFiles(msg).map(toSentAttachment)"
@@ -401,9 +442,23 @@ const unreadMessageKeys = ref([])
 const latestLlmMessageVisible = ref(true)
 const followsOutput = ref(true)
 const expandedUserMessages = ref(new Set())
+const expandedReferenceMessages = ref(new Set())
 let unreadTrackingReady = false
 let unreadTrackingGeneration = 0
 let visibilityFrameId = null
+
+const referenceRoleI18nKeys = {
+  user: 'chat.reference_role_user',
+  assistant: 'chat.reference_role_assistant',
+  system: 'chat.reference_role_system',
+  tool: 'chat.reference_role_tool',
+  err: 'chat.reference_role_err'
+}
+const getReferenceRoleLabel = (role) => {
+  const key = referenceRoleI18nKeys[role]
+  if (!key) return ''
+  return t(key)
+}
 
 const isIncomingMessage = message => message.type === 'tool_group' || (
   message.role !== 'thinking' && (message.role !== 'user' || props.currentSessionReadOnly)
@@ -475,6 +530,12 @@ const setUserMessageExpanded = (msg, expanded) => {
   }
   scheduleUnreadVisibilityCheck()
 }
+const setReferenceMessageExpanded = (msg, expanded) => {
+  const key = getDisplayKey(msg)
+  expandedReferenceMessages.value.delete(key)
+  if (expanded) expandedReferenceMessages.value.add(key)
+  scheduleUnreadVisibilityCheck()
+}
 let messageListResizeObserver = null
 const bindMessageListResizeObserver = () => {
   if (messageListResizeObserver === null) {
@@ -522,6 +583,7 @@ const getIncomingMessageFields = message => ({
   role: message?.role,
   type: message?.type,
   content: message?.content,
+  message_references: message?.message_references,
   reasoning_content: message?.reasoning_content,
   status: message?.status,
   attachments: message?.attachments,
@@ -591,6 +653,7 @@ const handleChangedIncomingMessages = async (changedMessages, replaceUnread = fa
 watch(() => props.currentSessionId, () => {
   reasoningCollapseModel.value = []
   expandedUserMessages.value.clear()
+  expandedReferenceMessages.value.clear()
 }, { flush: 'sync' })
 
 watch(

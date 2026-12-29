@@ -1073,20 +1073,22 @@ async def test_weixin_inbound_attachments_are_user_scoped_and_downloadable(
         assert adapter.config.owner_uid == owner_uid
 
         direct_png = make_png((32 + owner_index, 96, 160))
-        quoted_png = make_png((160, 96, 32 + owner_index))
+        encrypted_png = make_png((160, 96, 32 + owner_index))
         file_bytes = f"encrypted attachment for {owner_uid}".encode()
         image_key = bytes([owner_index + 1]) * 16
         file_key = bytes([owner_index + 3]) * 16
         direct_query = f"{sender_uid}/direct-image"
-        quoted_query = f"{sender_uid}/quoted-image"
+        encrypted_query = f"{sender_uid}/encrypted-image"
         file_query = f"{sender_uid}/document"
         downloaded_payloads = {
             direct_query: direct_png,
-            quoted_query: aes_ecb_encrypt(pkcs7_pad(quoted_png), image_key),
+            encrypted_query: aes_ecb_encrypt(pkcs7_pad(encrypted_png), image_key),
             file_query: aes_ecb_encrypt(pkcs7_pad(file_bytes), file_key),
         }
+        downloaded_queries: list[str] = []
 
         async def download_cdn_bytes(encrypted_query_param: str) -> bytes:
+            downloaded_queries.append(encrypted_query_param)
             return downloaded_payloads[encrypted_query_param]
 
         monkeypatch.setattr(adapter.client, "download_cdn_bytes", download_cdn_bytes)
@@ -1094,7 +1096,7 @@ async def test_weixin_inbound_attachments_are_user_scoped_and_downloadable(
             "type": IMAGE_ITEM_TYPE,
             "image_item": {
                 "aeskey": image_key.hex(),
-                "media": {"encrypt_query_param": quoted_query},
+                "media": {"encrypt_query_param": encrypted_query},
             },
         }
         inbound_messages = (
@@ -1105,18 +1107,9 @@ async def test_weixin_inbound_attachments_are_user_scoped_and_downloadable(
                 ".png",
             ),
             (
-                "quoted-image",
-                {
-                    "from_user_id": sender_uid,
-                    "item_list": [
-                        {
-                            "type": TEXT_ITEM_TYPE,
-                            "text_item": {"text": "quoted image"},
-                            "ref_msg": {"message_item": encrypted_image_item},
-                        }
-                    ],
-                },
-                quoted_png,
+                "encrypted-image",
+                {"from_user_id": sender_uid, "item_list": [encrypted_image_item]},
+                encrypted_png,
                 ".png",
             ),
             (
@@ -1144,6 +1137,32 @@ async def test_weixin_inbound_attachments_are_user_scoped_and_downloadable(
         try:
             session_id = f"weixin-openclaw:{sender_uid}"
             owner_expectations: list[tuple[str, bytes, str]] = []
+            quoted_converted = await adapter.convert_message(
+                {
+                    "from_user_id": sender_uid,
+                    "item_list": [
+                        {
+                            "type": TEXT_ITEM_TYPE,
+                            "text_item": {"text": "quoted image"},
+                            "ref_msg": {
+                                "svr_id": "quoted-image-reference",
+                                "title": "引用图片",
+                                "message_item": encrypted_image_item,
+                            },
+                        }
+                    ],
+                }
+            )
+            assert quoted_converted is not None
+            assert quoted_converted.text == "quoted image"
+            assert quoted_converted.attachments == []
+            assert len(quoted_converted.platform_messages) == 1
+            assert len(quoted_converted.platform_messages[0].references) == 1
+            quoted_reference = quoted_converted.platform_messages[0].references[0]
+            assert quoted_reference.external_message_id == "quoted-image-reference"
+            assert quoted_reference.title == "引用图片"
+            assert quoted_reference.content is None
+            assert downloaded_queries == []
             for case_name, raw_message, expected_content, expected_suffix in inbound_messages:
                 converted = await adapter.convert_message(raw_message)
                 assert converted is not None
@@ -1161,6 +1180,7 @@ async def test_weixin_inbound_attachments_are_user_scoped_and_downloadable(
                         attachments=converted.attachments,
                     )
                 )
+            assert downloaded_queries == [direct_query, encrypted_query, file_query]
 
             sessions.append(
                 ChatSession(

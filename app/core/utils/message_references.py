@@ -1,11 +1,12 @@
 """
-提供消息引用分组的序列化、还原、合并及模型投影能力。
+提供消息引用分组的序列化、还原、合并、模型投影及日志展示能力。
 """
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
-from app.models.message import InternalMessageReference, Message
+from app.models.message import InternalMessage, InternalMessageReference, Message
 
 
 def serialize_message_references(
@@ -19,6 +20,20 @@ def serialize_message_references(
     for reference in references:
         serialized.append(reference.model_dump(mode="json"))
     return serialized
+
+
+def format_message_for_log(message: InternalMessage) -> Any:
+    """将消息格式化为日志内容，普通消息保留原始正文。"""
+    if not message.message_references:
+        return message.content
+
+    return json.dumps(
+        {
+            "user_message": message.model_dump(mode="json", include={"content"})["content"],
+            "message_references": serialize_message_references(message.message_references),
+        },
+        ensure_ascii=False,
+    )
 
 
 def load_message_references(

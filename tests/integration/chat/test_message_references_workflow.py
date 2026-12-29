@@ -3,15 +3,18 @@
 """
 
 import json
+from collections.abc import Generator
 from datetime import datetime
 from typing import Any
 
 import pytest
+from loguru import logger
 from sqlmodel import select
 
 from app.core.constants import ERR_CHAT_REQUEST_ID_CONFLICT, SESSION_REPLY_WORK_CLAIM_INFO_KEY
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.exceptions import ParameterException
+from app.core.i18n import t
 from app.core.session_reply_queue import executor_replies
 from app.core.session_reply_queue.manager import SessionReplyQueueManager
 from app.core.utils.dispatcher.checkpoint_message import CheckpointMessageSerializer
@@ -44,6 +47,26 @@ SESSION_ID = "message-reference-session"
 PROFILE_ID = 1
 MODEL_ID = "message-reference-model"
 WORKER_ID = "message-reference-worker"
+
+
+@pytest.fixture
+def message_log_records() -> Generator[list[dict[str, Any]]]:
+    """捕获当前测试会话的 Loguru 消息记录并在测试结束时移除专属 sink。"""
+    records: list[dict[str, Any]] = []
+
+    def capture(message) -> None:
+        """保存目标用户和会话的最终日志记录。"""
+        record = message.record
+        extra = record["extra"]
+        if extra.get("uid") != UID or extra.get("session_id") != SESSION_ID:
+            return
+        records.append(record)
+
+    sink_id = logger.add(capture)
+    try:
+        yield records
+    finally:
+        logger.remove(sink_id)
 
 
 def _profile_configs() -> dict[str, Any]:
@@ -359,7 +382,7 @@ async def test_freeze_merges_reference_groups_and_executor_builds_initial_messag
 
 
 @pytest.mark.asyncio
-async def test_absorb_and_checkpoint_keep_incremental_references_across_sessions(database_factory) -> None:
+async def test_absorb_and_checkpoint_keep_incremental_references_across_sessions(database_factory, message_log_records) -> None:
     """验证运行中吸收新增引用、工作状态及检查点和冻结上下文的跨会话恢复。"""
     first_references = _references("第一组")
     second_references = _references("第二组")
@@ -405,6 +428,26 @@ async def test_absorb_and_checkpoint_keep_incremental_references_across_sessions
             all_references = first_references + second_references + third_references
             assert load_message_references(claimed.execution_state["message_references"]) == all_references
             assert claimed.input_message_ids == [first_message.id, second_message.id, third_message.id]
+            expected_additional_log = t(
+                "LOG_DISPATCHER_NON_STREAM_ADDITIONAL_MESSAGES",
+                message=json.dumps(
+                    {
+                        "user_message": "运行中新增第三条",
+                        "message_references": [reference.model_dump(mode="json") for reference in third_references],
+                    },
+                    ensure_ascii=False,
+                ),
+                attachments=str([]),
+            )
+            assert [record["message"] for record in message_log_records] == [expected_additional_log]
+
+            empty_batch = await manager.absorb_contiguous_foreground_messages(
+                db,
+                work_id=claimed.id,
+                worker_id=WORKER_ID,
+            )
+            assert empty_batch is None
+            assert [record["message"] for record in message_log_records] == [expected_additional_log]
 
         async with factory() as db:
             restored_work = await session_reply_work_item_crud.get(db, first_work.id)
@@ -582,11 +625,18 @@ async def test_non_queue_fetch_merges_media_and_keeps_reference_groups(database_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_references", [False, True], ids=["ordinary", "quoted"])
-async def test_real_dispatch_projects_references_as_independent_model_fields(database_factory, monkeypatch, with_references) -> None:
+async def test_real_dispatch_projects_references_as_independent_model_fields(database_factory, monkeypatch, message_log_records, with_references) -> None:
     """验证真实队列到 OpenAI 转换链路将用户原文和引用投影为独立字段。"""
     references = None
     if with_references:
         references = _references("模型")
+        references[0].quoted_messages.append(
+            InternalQuotedMessage(
+                role=MessageRole.ASSISTANT,
+                content="引用原文\n第二行",
+                title="独立引用标题",
+            )
+        )
 
     async with database_factory(foreign_keys=True, wal=True) as factory:
         profile = await _seed_context(factory, with_channel=True)
@@ -605,7 +655,24 @@ async def test_real_dispatch_projects_references_as_independent_model_fields(dat
             assert claimed is not None
             db.info[SESSION_REPLY_WORK_CLAIM_INFO_KEY] = (claimed.id, WORKER_ID)
             response = await executor_replies._execute_foreground(db, claimed, WORKER_ID)
-            assert response["choices"][0]["message"]["content"] == "模型回答"
+    assert response["choices"][0]["message"]["content"] == "模型回答"
+
+    expected_user_message = "模型正文"
+    if with_references:
+        expected_user_message = json.dumps(
+            {
+                "user_message": "模型正文",
+                "message_references": [reference.model_dump(mode="json") for reference in references],
+            },
+            ensure_ascii=False,
+        )
+    expected_user_log = t(
+        "LOG_DISPATCHER_USER_MESSAGE",
+        username="message_reference_user",
+        message=expected_user_message,
+        attachments=str(None),
+    )
+    assert [record["message"] for record in message_log_records].count(expected_user_log) == 1
 
     assert len(payloads) == 1
     model_messages = payloads[0]["messages"]
@@ -619,9 +686,17 @@ async def test_real_dispatch_projects_references_as_independent_model_fields(dat
 
     if with_references:
         quoted_messages = projected["message_references"][0]["quoted_messages"]
-        assert [quote["role"] for quote in quoted_messages] == ["user", "assistant", None]
-        assert [quote["content"] for quote in quoted_messages] == ["", None, None]
-        assert [quote["content_available"] for quote in quoted_messages] == [True, False, False]
-        assert [quote["title"] for quote in quoted_messages] == ["模型空正文", "模型摘要", "模型仅摘要"]
+        assert [quote["role"] for quote in quoted_messages] == ["user", "assistant", None, "assistant"]
+        assert [quote["content"] for quote in quoted_messages] == ["", None, None, "引用原文\n第二行"]
+        assert [quote["content_available"] for quote in quoted_messages] == [True, False, False, True]
+        assert [quote["title"] for quote in quoted_messages] == [
+            "模型空正文",
+            "模型摘要",
+            "模型仅摘要",
+            "独立引用标题",
+        ]
+        assert references[0].quoted_messages[-1].role == MessageRole.ASSISTANT
+        assert references[0].quoted_messages[-1].content == "引用原文\n第二行"
+        assert references[0].quoted_messages[-1].title == "独立引用标题"
     if not with_references:
         assert "message_references" not in projected

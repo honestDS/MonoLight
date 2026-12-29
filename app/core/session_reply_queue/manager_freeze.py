@@ -15,7 +15,12 @@ from app.core.i18n import t
 from app.core.retrieval.chat_cache import merge_chat_search_windows
 from app.core.utils.context_messages import merge_user_message_contents
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
-from app.core.utils.message_references import load_message_references, merge_message_references, serialize_message_references
+from app.core.utils.message_references import (
+    format_message_for_log,
+    load_message_references,
+    merge_message_references,
+    serialize_message_references,
+)
 from app.core.utils.time import to_timestamp
 from app.models.message import InternalMessage, Message, MessagePart, MessageRole, MessageType, decode_message_content
 from app.models.session_reply_work_item import (
@@ -289,6 +294,9 @@ class SessionReplyFreeze:
             guidance_prompt=latest_guidance_prompt,
             message_references=additional_message_references,
         )
+        log_content = content
+        if additional_message_references:
+            log_content = format_message_for_log(combined_message)
         logger.bind(
             uid=work.uid,
             session_id=work.session_id,
@@ -297,7 +305,7 @@ class SessionReplyFreeze:
         ).info(
             t(
                 "LOG_DISPATCHER_NON_STREAM_ADDITIONAL_MESSAGES",
-                message=content,
+                message=log_content,
                 attachments=str(attachments),
             )
         )
