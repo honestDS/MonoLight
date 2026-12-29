@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable, MutableSet
+from collections.abc import Awaitable, Callable, MutableSet, Sequence
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,22 +17,22 @@ from app.adapters.base import BaseChatAdapter
 from app.adapters.weixin_openclaw.client import WeixinOpenClawClient
 from app.adapters.weixin_openclaw.config import WeixinOpenClawConfig
 from app.adapters.weixin_openclaw.constants import (
+    TEXT_ITEM_TYPE,
     WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT,
 )
 from app.adapters.weixin_openclaw.media import WeixinOpenClawMediaMixin
 from app.adapters.weixin_openclaw.message import (
     build_session_id,
+    convert_inbound_message,
     extract_context_token,
-    extract_message_timestamp,
     extract_messages,
     extract_sender_id,
-    extract_text_and_attachments,
     parse_session_user_id,
     text_item,
     update_sync_buf,
 )
 from app.adapters.weixin_openclaw.outbound import build_weixin_openclaw_concise_output_system_prompt
-from app.adapters.weixin_openclaw.response import extract_event_reply
+from app.adapters.weixin_openclaw.response import convert_text_send_receipt, extract_event_reply
 from app.adapters.weixin_openclaw.schemas import WeixinOpenClawChatResult, WeixinOpenClawMessage
 from app.core.confirmation import message_has_quote
 from app.core.constants import (
@@ -51,14 +51,15 @@ from app.core.exceptions import BaseBusinessException
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.base import UnsupportedMessagePlatformEvent
+from app.core.message_platforms.message_flow import submit_message_platform_input
 from app.core.message_platforms.outbound_text import split_outbound_text_by_newline
 from app.core.profile.selection import resolve_profile_for_session
-from app.core.session_reply_queue.manager import session_reply_queue_manager
 from app.core.utils.context_messages import message_token_text
 from app.core.utils.reply_activity import ReplyPhase
 from app.core.utils.session import generate_session_title_for_selected_profile
 from app.models.message import InternalMessage, MessageRole
 from app.models.message_platform import MessagePlatformSessionSettings, MessagePlatformStatus, MessagePlatformType
+from app.schemas.message_platform import MessagePlatformMessage, MessagePlatformSendReceiptHandler
 
 logger = get_logger(__name__)
 
@@ -69,6 +70,24 @@ _TYPING_REFRESH_TIMEOUT_SECONDS = 3.0
 def _get_outbound_text_metrics(text: str) -> tuple[int, int]:
     # 统计出站文本的字符数和 UTF-8 字节数。
     return len(text), len(text.encode("utf-8"))
+
+
+def _extract_outbound_text(item_list: list[dict[str, Any]]) -> str | None:
+    """从实际出站消息项提取文本正文并按顺序合并。"""
+    texts: list[str] = []
+    for item in item_list:
+        if item.get("type") != TEXT_ITEM_TYPE:
+            continue
+        text_item = item.get("text_item")
+        if not isinstance(text_item, dict):
+            continue
+        text = text_item.get("text")
+        if not isinstance(text, str):
+            continue
+        texts.append(text)
+    if not texts:
+        return None
+    return "\n".join(texts)
 
 
 class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
@@ -243,6 +262,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         event: dict[str, Any],
         *,
         message_platform_user_id: str | None = None,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
     ) -> bool:
         # 将回复活动映射为输入状态，将主动回复事件交付为微信文本和文件；不支持的事件向上报告。
         user_id = message_platform_user_id
@@ -282,9 +302,9 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                 utf8_byte_limit=WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT,
             )
         if has_visible_text and text_parts is not None:
-            any_sent = await self.reply_text_parts(user_id, text_parts)
+            any_sent = await self.reply_text_parts(user_id, text_parts, on_send_receipt=on_send_receipt)
         if has_visible_text and text_parts is None:
-            any_sent = await self.reply_text(user_id, text)
+            any_sent = await self.reply_text(user_id, text, on_send_receipt=on_send_receipt)
         for file_item in files:
             any_sent = await self.reply_file_item(user_id, file_item) or any_sent
 
@@ -306,6 +326,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         message_platform_id: int | None = None,
         stream_requested: bool = False,
         message_platform_user_id: str | None = None,
+        platform_messages: Sequence[MessagePlatformMessage] | None = None,
     ) -> WeixinOpenClawChatResult:
         # 校验平台和会话归属，应用绑定配置并将微信用户消息提交公共回复队列。
         if not session_id:
@@ -379,7 +400,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                 raise BaseBusinessException(message=ERR_SESSION_NO_PERMISSION)
             if settings and session is not None and session.uid == uid and session.source == "weixin-openclaw":
                 await session_crud.update(db, db_obj=session, obj_in=settings, commit=False)
-        await session_reply_queue_manager.submit_user_message(
+        await submit_message_platform_input(
             db,
             uid=uid,
             session_id=session_id,
@@ -387,6 +408,8 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             message=message,
             attachments=attachments,
             source="weixin-openclaw",
+            platform_id=message_platform_id,
+            platform_messages=platform_messages,
             has_quote=has_quote,
             additional_system_prompt=build_weixin_openclaw_concise_output_system_prompt(),
             stream_requested=stream_requested,
@@ -427,7 +450,14 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                 messages.append(converted)
         return messages
 
-    async def reply_text(self, user_id: str, text: str, *, context_token: str = "") -> bool:
+    async def reply_text(
+        self,
+        user_id: str,
+        text: str,
+        *,
+        context_token: str = "",
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         # 检查文本字节上限后构造并发送文本消息项。
         character_count, utf8_bytes = _get_outbound_text_metrics(text)
         if utf8_bytes > WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT:
@@ -445,20 +475,44 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
                 )
             )
             return False
-        return await self.reply_items(user_id, [text_item(text)], context_token=context_token)
+        return await self.reply_items(
+            user_id,
+            [text_item(text)],
+            context_token=context_token,
+            on_send_receipt=on_send_receipt,
+        )
 
-    async def reply_text_parts(self, user_id: str, text_parts: tuple[str, str], *, context_token: str = "") -> bool:
+    async def reply_text_parts(
+        self,
+        user_id: str,
+        text_parts: tuple[str, str],
+        *,
+        context_token: str = "",
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         # 按平台字节限制校验两段文本并依次发送。
         if not isinstance(text_parts, tuple) or len(text_parts) != 2:
             return False
         if any(not isinstance(text, str) or not text or len(text.encode("utf-8")) > WEIXIN_OPENCLAW_OUTBOUND_TEXT_UTF8_BYTE_LIMIT for text in text_parts):
             return False
         for text in text_parts:
-            if not await self.reply_items(user_id, [text_item(text)], context_token=context_token):
+            if not await self.reply_items(
+                user_id,
+                [text_item(text)],
+                context_token=context_token,
+                on_send_receipt=on_send_receipt,
+            ):
                 return False
         return True
 
-    async def reply_items(self, user_id: str, item_list: list[dict[str, Any]], *, context_token: str = "") -> bool:
+    async def reply_items(
+        self,
+        user_id: str,
+        item_list: list[dict[str, Any]],
+        *,
+        context_token: str = "",
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         # 使用用户上下文封装并发送一组微信消息项。
         token = context_token or self.context_tokens.get(user_id, "")
         if not token:
@@ -467,7 +521,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         if not item_list:
             logger.bind(user_id=user_id).warning(t("LOG_WEIXIN_OPENCLAW_EMPTY_ITEM_LIST_IGNORED"))
             return False
-        await self.request_json(
+        response = await self.request_json(
             "POST",
             "ilink/bot/sendmessage",
             payload={
@@ -484,6 +538,18 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             },
             token_required=True,
         )
+        if any(response.get(key) not in (None, "", 0, "0") for key in ("ret", "errcode")):
+            return False
+        text = _extract_outbound_text(item_list)
+        if on_send_receipt is not None and text is not None:
+            await on_send_receipt(
+                convert_text_send_receipt(
+                    response,
+                    user_id=user_id,
+                    text=text,
+                    account_id=self.config.account_id,
+                )
+            )
         return True
 
     async def handle_message(
@@ -537,6 +603,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             message.session_id = selected_session_id or f"weixin-openclaw:{uuid.uuid4().hex}"
 
         dispatch_text = message.text
+        platform_messages = message.platform_messages
         chat_kwargs: dict[str, Any] = {
             "db": db,
             "message": dispatch_text,
@@ -544,10 +611,12 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
             "session_id": message.session_id,
             "attachments": message.attachments or None,
             "active_tasks": active_tasks,
-            "has_quote": message_has_quote(getattr(message, "raw", None)),
+            "has_quote": message_has_quote(getattr(message, "raw", None)) or any(platform_message.references for platform_message in platform_messages),
             "message_platform_id": message_platform_id,
             "stream_requested": stream_requested,
         }
+        if platform_messages:
+            chat_kwargs["platform_messages"] = platform_messages
         if message_platform_id is not None:
             chat_kwargs["message_platform_user_id"] = message.user_id
         result = await self.chat(**chat_kwargs)
@@ -579,16 +648,4 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         if context_token and user_id:
             self.context_tokens[user_id] = context_token
 
-        text, attachments = await extract_text_and_attachments(self, message.get("item_list"))
-        if not user_id or (not text and not attachments):
-            logger.bind(user_id=user_id, has_text=bool(text), attachment_count=len(attachments), message_keys=list(message.keys())).warning(t("LOG_WEIXIN_OPENCLAW_INBOUND_MESSAGE_IGNORED"))
-            return None
-        return WeixinOpenClawMessage(
-            user_id=user_id,
-            text=text,
-            session_id=build_session_id(user_id),
-            context_token=context_token,
-            attachments=attachments,
-            raw=message,
-            created_at=extract_message_timestamp(message),
-        )
+        return await convert_inbound_message(self, message)

@@ -24,6 +24,7 @@ from app.models.session import ChatSession
 from app.models.system_log import SystemLog
 from app.models.system_setting import SystemRuntimeSettings, SystemSetting
 from app.models.user import User
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 
 class StubMessagePlatformHandler(MessagePlatformHandler):
@@ -36,7 +37,15 @@ class StubMessagePlatformHandler(MessagePlatformHandler):
     async def run(self, platform_id: int) -> None:
         pass
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         return True
 
 
@@ -374,3 +383,130 @@ async def test_weixin_openclaw_inbound_error_display_rolls_back_failed_dispatch(
 
         async with factory() as verification_db:
             assert await system_setting_crud.get_by_key(verification_db, marker_key) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply_text", "expected_parts"),
+    [
+        pytest.param("实际回复", ("实际回复",), id="short"),
+        pytest.param(
+            "a" * 1800 + "\n" + "b" * 1800,
+            ("a" * 1800, "b" * 1800),
+            id="split",
+        ),
+    ],
+)
+async def test_send_receipt_storage_failure_keeps_successful_weixin_outbox_sent(
+    database_factory,
+    monkeypatch,
+    reply_text: str,
+    expected_parts: tuple[str, ...],
+) -> None:
+    sent_texts: list[str] = []
+    request_payloads: list[dict[str, Any]] = []
+
+    async def capture_send(
+        self: WeixinOpenClawAdapter,
+        method: str,
+        endpoint: str,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        assert method == "POST"
+        assert endpoint == "ilink/bot/sendmessage"
+        payload = kwargs.get("payload")
+        assert isinstance(payload, dict)
+        message = payload.get("msg")
+        assert isinstance(message, dict)
+        item_list = message.get("item_list")
+        assert isinstance(item_list, list)
+        assert len(item_list) == 1
+        item = item_list[0]
+        assert isinstance(item, dict)
+        text_item = item.get("text_item")
+        assert isinstance(text_item, dict)
+        text = text_item.get("text")
+        assert isinstance(text, str)
+        sent_texts.append(text)
+        request_payloads.append(payload)
+        return {"ret": 0, "message_id": f"receipt-failure-message-{len(sent_texts)}"}
+
+    async def fail_save_send_receipt(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("receipt storage failed")
+
+    monkeypatch.setattr(WeixinOpenClawAdapter, "request_json", capture_send)
+    monkeypatch.setattr(manager_module, "save_message_platform_send_receipt", fail_save_send_receipt)
+
+    session_id = "send-receipt-failure-session"
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        monkeypatch.setattr(weixin_openclaw_platform, "AsyncSessionLocal", factory)
+        monkeypatch.setattr(manager_module, "AsyncSessionLocal", factory)
+        monkeypatch.setattr(notifier_module, "AsyncSessionLocal", factory)
+
+        async with factory() as db:
+            db.add(User(uid="owner", username="send-receipt-owner"))
+            profile = Profile(uid="owner", name="Send receipt profile", configs={})
+            db.add(profile)
+            await db.flush()
+            assert profile.id is not None
+            profile_id = profile.id
+
+            platform = MessagePlatform(
+                name="Send receipt failure test",
+                platform_type=MessagePlatformType.WEIXIN_OPENCLAW,
+                status=MessagePlatformStatus.CONNECTED,
+                is_enabled=True,
+                uid="owner",
+                profile_id=profile_id,
+                config={"token": "test-platform-token"},
+                state={"context_tokens": {"external-user": "context-token"}},
+            )
+            db.add(platform)
+            await db.flush()
+            assert platform.id is not None
+            platform_id = platform.id
+            db.add(
+                ChatSession(
+                    session_id=session_id,
+                    uid="owner",
+                    profile_id=profile_id,
+                    source="weixin-openclaw",
+                    message_platform_id=platform_id,
+                    message_platform_user_id="external-user",
+                )
+            )
+            await db.commit()
+
+        await notifier_module.send_session_event(
+            "owner",
+            session_id,
+            {
+                "event_id": "send-receipt-storage-failure-event",
+                "type": "proactive_reply",
+                "content": reply_text,
+            },
+        )
+
+        async with factory() as verification_db:
+            outbox_items = (await verification_db.execute(select(MessagePlatformOutbox))).scalars().all()
+            assert len(outbox_items) == 1
+            outbox = outbox_items[0]
+            assert outbox.delivery == MessagePlatformOutboxDelivery.PRIMARY
+            assert outbox.status == MessagePlatformOutboxStatus.PENDING
+            assert outbox.id is not None
+            outbox_id = outbox.id
+
+        manager = MessagePlatformPollingManager((WeixinOpenClawPlatformHandler(),))
+        assert await manager.process_outbox_batch() == 1
+        assert sent_texts == list(expected_parts)
+        assert len(request_payloads) == len(expected_parts)
+
+        async with factory() as verification_db:
+            outbox = await verification_db.get(MessagePlatformOutbox, outbox_id)
+            assert outbox is not None
+            assert outbox.status == MessagePlatformOutboxStatus.SENT
+            assert outbox.attempt_count == 1
+
+        assert await manager.process_outbox_batch() == 0
+        assert sent_texts == list(expected_parts)
+        assert len(request_payloads) == len(expected_parts)

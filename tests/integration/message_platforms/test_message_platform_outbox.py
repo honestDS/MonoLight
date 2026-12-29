@@ -42,6 +42,7 @@ from app.models.session_reply_work_item import SessionReplySourceType, SessionRe
 from app.models.system_setting import SystemRuntimeSettings
 from app.providers.database import AsyncSessionLocal
 from app.providers.database.client import CancellationSafeAsyncSession
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 from app.transformers.openai import OpenAIChatCompletionsTransformer
 
 
@@ -60,7 +61,15 @@ class DeliveringHandler(MessagePlatformHandler):
     async def run(self, platform_id: int) -> None:
         return None
 
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
         self.sent_events.append(event)
         return self.send_result
 

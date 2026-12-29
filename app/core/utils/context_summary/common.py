@@ -16,6 +16,7 @@ from app.core.i18n import t
 from app.core.prompts import CONTEXT_SUMMARY_COMPRESS_PROMPT, CONTEXT_SUMMARY_PROMPT
 from app.core.utils import context_messages
 from app.core.utils.assistant_files import model_visible_message_content
+from app.core.utils.message_references import load_message_references, message_references_for_model
 from app.core.utils.tokenizer import estimate_tokens
 from app.models.message import (
     InternalConversationSummary,
@@ -94,6 +95,7 @@ class ContextSummaryState:
             ),
             current_session_todo=stored.current_session_todo,
             current_terminal_watch=stored.current_terminal_watch,
+            message_references=load_message_references(stored.message_references),
         )
         if self.covered_user_request is not None:
             message.environment_prompt = self.covered_user_request.environment_prompt
@@ -116,6 +118,8 @@ def serialize_message(message: InternalMessage) -> str:
         },
         exclude_none=True,
     )
+    if message.message_references:
+        payload["message_references"] = message_references_for_model(message.message_references)
     if message.conversation_summary is not None:
         payload["user_message"] = payload.pop("content", None)
         payload["conversation_summary"] = message.conversation_summary.content

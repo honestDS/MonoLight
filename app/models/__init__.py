@@ -43,6 +43,8 @@ from app.models.memory import LongTermMemorySource as LongTermMemorySource
 from app.models.memory import LongTermMemoryStore as LongTermMemoryStore
 from app.models.message import Message as Message
 from app.models.message_platform import MessagePlatform as MessagePlatform
+from app.models.message_platform_message import MessagePlatformMessage as MessagePlatformMessage
+from app.models.message_platform_message import MessagePlatformMessageDirection as MessagePlatformMessageDirection
 from app.models.message_platform_outbox import MessagePlatformOutbox as MessagePlatformOutbox
 from app.models.profile import Profile as Profile
 from app.models.prompt import PromptLibrary as PromptLibrary

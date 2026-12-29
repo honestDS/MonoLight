@@ -9,7 +9,7 @@ from sqlmodel import select
 
 from app.core.message_platforms import manager as manager_module
 from app.core.message_platforms import notifier as notifier_module
-from app.core.message_platforms.base import MessagePlatformHandler
+from app.core.message_platforms.base import MessagePlatformHandler, MessagePlatformSendReceiptHandler
 from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.models.message_platform import MessagePlatform, MessagePlatformType
 from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxStatus
@@ -38,6 +38,8 @@ class RecordingExternalHandler(MessagePlatformHandler):
         session_id: str,
         source: str,
         event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
     ) -> bool:
         assert uid == "outbox-user"
         assert session_id == "outbox-session"

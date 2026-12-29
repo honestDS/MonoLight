@@ -1313,6 +1313,7 @@ async def test_confirmed_external_resume_preserves_task_scope_and_frozen_context
         content="同意",
         content_format=None,
         attachments=None,
+        message_references=None,
         environment_prompt=None,
         guidance_prompt=None,
         created_at=datetime(2026, 7, 20, 0, 0, 0),

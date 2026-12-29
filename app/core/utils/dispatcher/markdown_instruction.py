@@ -13,6 +13,7 @@ from app.core.crud.session.message import message_crud
 from app.core.crud.session.session import session_crud
 from app.core.utils import context_messages
 from app.core.utils.assistant_files import model_visible_message_content
+from app.core.utils.message_references import message_references_for_model
 from app.core.utils.system import get_full_system_context
 from app.models.message import InternalMessage, MessageRole, TextPart
 
@@ -145,6 +146,8 @@ def materialize_user_environment_prompts(messages: list[InternalMessage]) -> lis
             real_non_text_parts = []
 
         payload: dict[str, Any] = {"user_message": user_message}
+        if message.message_references:
+            payload["message_references"] = message_references_for_model(message.message_references)
         if message.conversation_summary is not None:
             payload["conversation_summary"] = message.conversation_summary.content
         if message.current_session_todo is not None:
@@ -173,6 +176,7 @@ def materialize_user_environment_prompts(messages: list[InternalMessage]) -> lis
             message.content = [TextPart(text=materialized_content), *real_non_text_parts]
         else:
             message.content = materialized_content
+        message.message_references = None
         message.conversation_summary = None
         message.current_session_todo = None
         message.current_terminal_watch = None
@@ -240,6 +244,7 @@ def inherit_user_request_context(replacement: InternalMessage, covered_messages:
         replacement.environment_prompt = last_user.environment_prompt
         replacement.guidance_prompt = last_user.guidance_prompt
         replacement.execution_guidance = last_user.execution_guidance
+        replacement.message_references = deepcopy(last_user.message_references)
         if latest_platform_constraints is not None:
             apply_platform_constraints_to_message(replacement, latest_platform_constraints)
     if latest_current_session_todo is not None:

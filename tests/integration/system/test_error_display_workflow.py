@@ -50,6 +50,7 @@ from app.models.subagent import Subagent, SubagentWork
 from app.models.system_log import SystemLog
 from app.models.user import User
 from app.providers.database import get_db
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 SESSION_ID = "error-display-session"
 RAW_ERROR = "provider-private-error"
@@ -499,7 +500,7 @@ async def test_error_display_settings_cover_http_websocket_storage_and_weixin(
         manager = MessagePlatformPollingManager((handler,))
         sent_text: list[str] = []
 
-        async def capture_reply_text(_user_id: str, text: str, *, context_token: str = "") -> bool:
+        async def capture_reply_text(_user_id: str, text: str, *, context_token: str = "", on_send_receipt: MessagePlatformSendReceiptHandler | None = None) -> bool:
             sent_text.append(text)
             return True
 

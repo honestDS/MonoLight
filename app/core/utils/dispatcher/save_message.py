@@ -16,6 +16,7 @@ from app.core.audit.integrity import canonical_json_dumps
 from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY
 from app.core.crud.session.reply_work_item import ensure_session_reply_work_claim, session_reply_work_item_crud
 from app.core.session.message_store import create_chat_message
+from app.core.utils.message_references import load_message_references, serialize_message_references
 from app.core.utils.time import to_timestamp
 from app.models.message import (
     InternalMessage,
@@ -89,6 +90,7 @@ async def save_message(
     environment_prompt_to_save = None
     reasoning_content_to_save = None
     provider_metadata_to_save = None
+    message_references_to_save = None
     if hasattr(content, "attachments"):
         attachments_to_save = content.attachments
     if hasattr(content, "environment_prompt"):
@@ -97,6 +99,8 @@ async def save_message(
         reasoning_content_to_save = content.reasoning_content
     if hasattr(content, "provider_metadata"):
         provider_metadata_to_save = content.provider_metadata
+    if isinstance(content, InternalMessage):
+        message_references_to_save = serialize_message_references(content.message_references)
     if work_id is None:
         work_id = await _get_work_owned_message_id(db)
 
@@ -121,6 +125,7 @@ async def save_message(
         ),
         "reasoning_content": reasoning_content_to_save,
         "provider_metadata": provider_metadata_to_save,
+        "message_references": message_references_to_save,
         "environment_prompt": environment_prompt_to_save,
         "attachments": attachments_to_save,
         "profile_id": profile_id,
@@ -138,6 +143,7 @@ async def save_message(
         "id": db_obj.id,
         "type": db_obj.type,
         "content": decode_message_content(db_obj.content, db_obj.content_format),
+        "message_references": load_message_references(db_obj.message_references),
         "reasoning_content": db_obj.reasoning_content,
         "provider_metadata": db_obj.provider_metadata,
         "environment_prompt": db_obj.environment_prompt,

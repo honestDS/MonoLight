@@ -158,9 +158,25 @@ class InternalConversationSummary(BaseModel):
     covered_user_message_id: int | None = PyField(default=None, gt=0)
 
 
+class InternalQuotedMessage(BaseModel):
+    """保存单条平台无关的引用消息，兼容未知角色、缺失正文和空字符串。"""
+
+    role: MessageRole | None = None
+    content: str | None = None
+    title: str | None = None
+
+
+class InternalMessageReference(BaseModel):
+    """按源用户原文分组保存引用消息，便于合并时保持对应关系。"""
+
+    user_message: str | None = None
+    quoted_messages: list[InternalQuotedMessage] = PyField(default_factory=list)
+
+
 class StoredConversationSummary(BaseModel):
     conversation_summary: str
     user_message: str | None = None
+    message_references: list[InternalMessageReference] | None = None
     covered_user_message_id: int | None = PyField(default=None, gt=0)
     current_session_todo: dict[str, Any] | None = None
     current_terminal_watch: dict[str, Any] | None = None
@@ -171,6 +187,7 @@ class InternalMessage(BaseModel):
     role: MessageRole
     type: MessageType | None = None
     content: str | list[VoiceTextPart | TextPart | ImagePart | AudioPart | FilePart | MessagePart] | None = None
+    message_references: list[InternalMessageReference] | None = None
     conversation_summary: InternalConversationSummary | None = None
     current_session_todo: dict[str, Any] | None = None
     current_terminal_watch: dict[str, Any] | None = None
@@ -254,6 +271,7 @@ class MessageBase(SQLModel):
     )
     content: str | None = Field(default=None)
     attachments: list[str] | None = Field(default=None, sa_column=Column(JSON))
+    message_references: list[dict[str, Any]] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     is_processed: bool = Field(default=False)
 
 

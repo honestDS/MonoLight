@@ -41,10 +41,12 @@ from app.core.exceptions import ForbiddenException, ParameterException
 from app.core.i18n import get_current_locale, t
 from app.core.session.message_store import persist_chat_message
 from app.core.utils.dispatcher.frozen_context import serialize_frozen_context_messages
+from app.core.utils.message_references import load_message_references, serialize_message_references
 from app.core.utils.time import to_timestamp
 from app.models.audit import AuditRecordStatus
 from app.models.message import (
     InternalMessage,
+    InternalMessageReference,
     Message,
     MessageContentFormat,
     MessageRole,
@@ -112,18 +114,20 @@ class SessionReplySubmission:
         idempotent_http_request: bool = False,
         actor_uid: str | None = None,
         actor_username: str | None = None,
+        message_references: list[InternalMessageReference] | None = None,
     ) -> tuple[InternalMessage, SessionReplyWorkItem, str, list[dict[str, Any]]]:
         """按当前确认状态处理用户输入，保存或复用消息并返回工作、提交状态和确认更新事件。"""
         actor_uid = uid if actor_uid is None else actor_uid
         profile_id = profile.id if profile and profile.id else -1
         content_format = MessageContentFormat.PARTS if isinstance(message, list) else MessageContentFormat.TEXT
         serialized_message = _serialize_message_content(message)
+        serialized_references = serialize_message_references(message_references)
         request_digest = hashlib.sha256(json.dumps([uid, session_id, request_id], separators=(",", ":")).encode("utf-8")).hexdigest()
         idempotent_dedupe_key = f"http:{request_digest[:58]}"
 
         def validate_idempotent_message(message_row: Message) -> None:
             """核对重复请求对应消息的用户、会话、正文格式及附件一致。"""
-            if message_row.uid != uid or message_row.session_id != session_id or message_row.content_format != content_format or message_row.content != serialized_message or (message_row.attachments or []) != (attachments or []):
+            if message_row.uid != uid or message_row.session_id != session_id or message_row.content_format != content_format or message_row.content != serialized_message or (message_row.attachments or []) != (attachments or []) or (message_row.message_references or []) != (serialized_references or []):
                 raise ParameterException(ERR_CHAT_REQUEST_ID_CONFLICT)
 
         async def existing_idempotent_submission(
@@ -146,6 +150,7 @@ class SessionReplySubmission:
                     id=message_row.id,
                     content=decode_message_content(message_row.content, message_row.content_format),
                     attachments=message_row.attachments,
+                    message_references=load_message_references(message_row.message_references),
                     type=message_row.type,
                     guidance_prompt=message_row.guidance_prompt,
                     created_at=to_timestamp(message_row.created_at),
@@ -175,6 +180,7 @@ class SessionReplySubmission:
                     content_format=content_format,
                     content=serialized_message,
                     attachments=attachments,
+                    message_references=serialized_references,
                     profile_id=profile_id,
                     is_processed=False,
                     dedupe_key=idempotent_dedupe_key,
@@ -225,6 +231,7 @@ class SessionReplySubmission:
                 additional_system_prompt=cleaned_additional_system_prompt or None,
                 actor_uid=actor_uid,
                 actor_username=actor_username,
+                message_references=message_references,
                 **({"persisted_message_row": idempotent_message_row} if idempotent_message_row is not None else {}),
             )
             submission_status = await self._resolve_submission_status(
@@ -242,7 +249,7 @@ class SessionReplySubmission:
         decision = parse_confirmation_decision(
             message,
             attachments=attachments,
-            has_quote=has_quote,
+            has_quote=has_quote or bool(message_references),
             requires_high_risk_override=requires_high_risk_override,
         )
         if decision in {ConfirmationDecision.APPROVE, ConfirmationDecision.IGNORE}:
@@ -267,6 +274,7 @@ class SessionReplySubmission:
                     content_format=content_format,
                     content=decision_raw_message,
                     attachments=None,
+                    message_references=serialized_references,
                     profile_id=profile_id,
                     is_processed=False,
                 )
@@ -317,6 +325,7 @@ class SessionReplySubmission:
                 additional_system_prompt=cleaned_additional_system_prompt or None,
                 actor_uid=actor_uid,
                 actor_username=actor_username,
+                message_references=message_references,
             )
             submission_status = await self._resolve_submission_status(
                 db,
@@ -343,6 +352,7 @@ class SessionReplySubmission:
                     content_format=content_format,
                     content=_serialize_message_content(message),
                     attachments=attachments,
+                    message_references=serialized_references,
                     profile_id=profile_id,
                     is_processed=False,
                 )
@@ -384,6 +394,7 @@ class SessionReplySubmission:
                     additional_system_prompt=cleaned_additional_system_prompt or None,
                     actor_uid=actor_uid,
                     actor_username=actor_username,
+                    message_references=message_references,
                 )
                 await db.commit()
             except Exception:
@@ -417,6 +428,7 @@ class SessionReplySubmission:
                 content_format=content_format,
                 content=decision_raw_message,
                 attachments=None,
+                message_references=serialized_references,
                 profile_id=profile_id,
                 is_processed=True,
             )
@@ -458,6 +470,7 @@ class SessionReplySubmission:
                                 id=message_row.id,
                                 content=decode_message_content(message_row.content, message_row.content_format),
                                 attachments=message_row.attachments,
+                                message_references=load_message_references(message_row.message_references),
                                 type=message_row.type,
                                 guidance_prompt=message_row.guidance_prompt,
                                 created_at=to_timestamp(message_row.created_at),
@@ -495,6 +508,7 @@ class SessionReplySubmission:
                 additional_system_prompt=cleaned_additional_system_prompt or None,
                 actor_uid=actor_uid,
                 actor_username=actor_username,
+                message_references=message_references,
                 **({"persisted_message_row": message_row} if message_row is not None else {}),
             )
             submission_status = await self._resolve_submission_status(
@@ -645,6 +659,7 @@ class SessionReplySubmission:
             InternalMessage.from_user_input(
                 id=message_row.id,
                 content=decode_message_content(message_row.content, message_row.content_format),
+                message_references=load_message_references(message_row.message_references),
                 type=message_row.type,
                 guidance_prompt=message_row.guidance_prompt,
                 created_at=to_timestamp(message_row.created_at),

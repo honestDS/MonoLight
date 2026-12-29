@@ -16,6 +16,7 @@ from app.core.exceptions import BaseBusinessException
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.models.message_platform import MessagePlatform, MessagePlatformType
+from app.schemas.message_platform import MessagePlatformSendReceiptHandler
 
 logger = get_logger(__name__)
 
@@ -87,6 +88,14 @@ class MessagePlatformHandler(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def send_session_event(self, uid: str, session_id: str, source: str, event: dict[str, Any]) -> bool:
-        """声明按会话与来源投递平台事件并返回发送结果的接口。"""
+    async def send_session_event(
+        self,
+        uid: str,
+        session_id: str,
+        source: str,
+        event: dict[str, Any],
+        *,
+        on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+    ) -> bool:
+        """声明按会话与来源投递事件；具体平台可按实际发送交付回执，也可不提供回执或回执标识。"""
         raise NotImplementedError

@@ -9,6 +9,7 @@ from app.core.audit.visibility import obscure_audit_tool_result
 from app.core.constants import TOOL_CANCELLATION_SOURCE_MESSAGE_ID_KEY
 from app.core.prompts import EXTERNAL_RESULT_REPLY_GUIDANCE_PROMPT, SCHEDULED_TASK_TRIGGER_EXECUTION_GUIDANCE_PROMPT
 from app.core.utils.assistant_files import model_visible_message_content
+from app.core.utils.message_references import load_message_references
 from app.core.utils.time import to_timestamp
 from app.models.message import (
     InternalMessage,
@@ -210,6 +211,7 @@ def _parse_background_task_result_message(msg: Message, content: str) -> list[In
             environment_prompt=msg.environment_prompt,
             guidance_prompt=msg.guidance_prompt,
             attachments=msg.attachments,
+            message_references=load_message_references(msg.message_references),
         )
     ]
 
@@ -313,6 +315,7 @@ def parse_db_messages_to_internal(raw_messages: list[Message]) -> list[InternalM
                 "guidance_prompt": msg.guidance_prompt,
                 "execution_guidance": execution_guidance,
                 "attachments": msg.attachments,
+                "message_references": load_message_references(msg.message_references),
                 "tool_calls": tool_calls,
                 "tool_call_id": tool_call_id,
                 "tool_execution_status": tool_execution_status,

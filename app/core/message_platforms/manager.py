@@ -24,6 +24,7 @@ from app.core.error_display import present_error_payload
 from app.core.i18n import t
 from app.core.log import get_logger
 from app.core.message_platforms.base import MessagePlatformHandler, UnsupportedMessagePlatformEvent
+from app.core.message_platforms.message_flow import save_message_platform_send_receipt
 from app.core.message_platforms.notifier import get_session_activity_delivery_lock
 from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.core.notifications.inbox import NotificationInbox
@@ -34,6 +35,7 @@ from app.models.message_platform import MessagePlatformType
 from app.models.message_platform_outbox import MessagePlatformOutbox, MessagePlatformOutboxDelivery, MessagePlatformOutboxStatus
 from app.models.session import ChatSession
 from app.providers.database import AsyncSessionLocal
+from app.schemas.message_platform import MessagePlatformSendReceipt
 
 logger = get_logger(__name__)
 
@@ -633,8 +635,32 @@ class MessagePlatformPollingManager:
             async with AsyncSessionLocal() as db:
                 settings = await system_setting_crud.get_error_display_settings(db)
             display_event = present_error_payload(event, settings)
+
+        async def _save_send_receipt(receipt: MessagePlatformSendReceipt) -> None:
+            """在独立事务中保存平台发送回执及出站消息快照，关联当前展示事件并记录保存问题。"""
+            try:
+                async with AsyncSessionLocal() as db:
+                    await save_message_platform_send_receipt(
+                        db,
+                        uid=uid,
+                        session_id=session_id,
+                        source=source,
+                        receipt=receipt,
+                        internal_message_id=display_event.get("message_id"),
+                    )
+                    await db.commit()
+            except Exception:
+                logger.bind(uid=uid, session_id=session_id, source=source).exception("Failed to save message platform send receipt")
+                return
+
         try:
-            return await handler.send_session_event(uid, session_id, source, display_event)
+            return await handler.send_session_event(
+                uid,
+                session_id,
+                source,
+                display_event,
+                on_send_receipt=_save_send_receipt,
+            )
         except UnsupportedMessagePlatformEvent as exc:
             logger.bind(uid=uid, session_id=session_id, source=source, event_type=exc.event_type).debug("Unsupported message platform event ignored")
             return True

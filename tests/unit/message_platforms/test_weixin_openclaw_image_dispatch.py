@@ -97,7 +97,13 @@ def test_save_inbound_media_rejects_owner_directory_symlink_escape(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_text_item_keeps_referenced_image_attachment():
+async def test_text_item_does_not_download_referenced_image_or_add_attachment(monkeypatch):
+    adapter = InboundMediaAdapter()
+
+    async def fail_resolve_inbound_image(_item):
+        pytest.fail("referenced image must not be downloaded")
+
+    monkeypatch.setattr(adapter, "resolve_inbound_image", fail_resolve_inbound_image)
     item_list = [
         {
             "type": 1,
@@ -115,22 +121,21 @@ async def test_text_item_keeps_referenced_image_attachment():
         }
     ]
 
-    text, attachments = await extract_text_and_attachments(InboundMediaAdapter(), item_list)
+    text, attachments = await extract_text_and_attachments(adapter, item_list)
 
-    expected_attachment = str(Path("temp/temp_owner/inbound.jpg"))
     assert text == "测试一下你的识图能力"
-    assert attachments == [expected_attachment]
+    assert attachments == []
 
 
 @pytest.mark.asyncio
-async def test_converted_referenced_image_reaches_chat_dispatch(monkeypatch):
+async def test_converted_referenced_image_reaches_chat_dispatch_as_reference(monkeypatch):
     adapter = object.__new__(WeixinOpenClawAdapter)
     adapter.context_tokens = {}
     captured = {}
     title_calls = []
 
-    async def resolve_inbound_image(item):
-        return Path("temp/temp_owner/inbound.jpg")
+    async def resolve_inbound_image(_item):
+        pytest.fail("referenced image must not be downloaded")
 
     async def chat(**kwargs):
         captured.update(kwargs)
@@ -153,6 +158,8 @@ async def test_converted_referenced_image_reaches_chat_dispatch(monkeypatch):
                     "type": 1,
                     "text_item": {"text": "测试一下你的识图能力"},
                     "ref_msg": {
+                        "svr_id": "quoted-image-message-id",
+                        "title": "引用图片",
                         "message_item": {
                             "type": 2,
                             "image_item": {
@@ -160,16 +167,20 @@ async def test_converted_referenced_image_reaches_chat_dispatch(monkeypatch):
                                     "encrypt_query_param": "encrypted-image",
                                 }
                             },
-                        }
+                        },
                     },
                 }
             ],
         }
     )
 
-    expected_attachment = str(Path("temp/temp_owner/inbound.jpg"))
     assert converted is not None
-    assert converted.attachments == [expected_attachment]
+    assert converted.attachments == []
+    assert len(converted.platform_messages) == 1
+    reference = converted.platform_messages[0].references[0]
+    assert reference.external_message_id == "quoted-image-message-id"
+    assert reference.content is None
+    assert reference.title == "引用图片"
 
     handled = await adapter.handle_message(
         SimpleNamespace(),
@@ -179,7 +190,11 @@ async def test_converted_referenced_image_reaches_chat_dispatch(monkeypatch):
 
     assert handled is True
     assert captured["message"] == "测试一下你的识图能力"
-    assert captured["attachments"] == [expected_attachment]
+    assert captured["attachments"] is None
+    assert captured["has_quote"] is True
+    assert captured["platform_messages"] == converted.platform_messages
+    assert captured["platform_messages"][0].references[0].content is None
+    assert captured["platform_messages"][0].references[0].title == "引用图片"
     assert title_calls[0]["first_message"] == captured["message"]
 
 
@@ -193,7 +208,7 @@ async def test_failed_chat_does_not_generate_title(monkeypatch):
     async def chat(**kwargs):
         return WeixinOpenClawChatResult(text="消息入队失败")
 
-    async def reply_text(user_id, text, *, context_token=""):
+    async def reply_text(user_id, text, *, context_token="", on_send_receipt=None):
         reply_calls.append((user_id, text, context_token))
         return True
 
@@ -207,12 +222,11 @@ async def test_failed_chat_does_not_generate_title(monkeypatch):
 
     handled = await adapter.handle_message(
         SimpleNamespace(),
-        SimpleNamespace(
+        WeixinOpenClawMessage(
             user_id="weixin-user",
             text="请帮我分析这个问题",
             session_id="weixin-openclaw:weixin-user",
             context_token="context-token",
-            attachments=[],
         ),
         uid="owner",
     )
@@ -313,7 +327,7 @@ async def test_chat_passes_concise_system_prompt_to_preflight_and_queue(monkeypa
         validate_initial_message_before_save,
     )
     monkeypatch.setattr(
-        "app.adapters.weixin_openclaw.adapter.session_reply_queue_manager.submit_user_message",
+        "app.adapters.weixin_openclaw.adapter.submit_message_platform_input",
         submit_user_message,
     )
 
@@ -358,7 +372,7 @@ async def test_chat_passes_explicit_stream_request_to_queue(monkeypatch):
         validate_initial_message_before_save,
     )
     monkeypatch.setattr(
-        "app.adapters.weixin_openclaw.adapter.session_reply_queue_manager.submit_user_message",
+        "app.adapters.weixin_openclaw.adapter.submit_message_platform_input",
         submit_user_message,
     )
 
@@ -661,7 +675,7 @@ async def test_send_session_event_sends_text_without_stopping_typing(monkeypatch
     reply_calls = []
     typing_calls = []
 
-    async def _reply_text(user_id, text, *, context_token=""):
+    async def _reply_text(user_id, text, *, context_token="", on_send_receipt=None):
         reply_calls.append((user_id, text, context_token))
         return True
 
@@ -747,7 +761,7 @@ async def test_send_session_event_sends_normal_short_text(monkeypatch):
     adapter.context_tokens = {}
     reply_calls = []
 
-    async def reply_text(user_id, text, *, context_token=""):
+    async def reply_text(user_id, text, *, context_token="", on_send_receipt=None):
         reply_calls.append((user_id, text, context_token))
         return True
 
@@ -911,7 +925,7 @@ async def test_reply_text_parts_waits_for_each_reply_item_before_continuing(monk
     release_first = asyncio.Event()
     call_events = []
 
-    async def reply_items(_user_id, item_list, *, context_token=""):
+    async def reply_items(_user_id, item_list, *, context_token="", on_send_receipt=None):
         text = item_list[0]["text_item"]["text"]
         call_events.append(("start", text))
         if text == "first part":
@@ -1113,7 +1127,7 @@ async def test_voice_item_reaches_llm_json_with_voice_marker(
 
 
 @pytest.mark.asyncio
-async def test_referenced_voice_text_keeps_voice_source_and_reference_boundary():
+async def test_referenced_voice_text_stays_out_of_current_user_message():
     adapter = object.__new__(WeixinOpenClawAdapter)
     adapter.context_tokens = {}
     raw_message = {
@@ -1124,10 +1138,12 @@ async def test_referenced_voice_text_keeps_voice_source_and_reference_boundary()
                 "type": 1,
                 "text_item": {"text": "复述引用"},
                 "ref_msg": {
+                    "svr_id": "quoted-voice-message-id",
+                    "title": "之前语音",
                     "message_item": {
                         "type": 3,
                         "voice_item": {"text": "之前语音"},
-                    }
+                    },
                 },
             }
         ],
@@ -1138,11 +1154,13 @@ async def test_referenced_voice_text_keeps_voice_source_and_reference_boundary()
     assert converted is not None
     assert converted.attachments == []
     payload = json.loads(materialize_user_environment_prompts([InternalMessage(role=MessageRole.USER, content=converted.text, attachments=converted.attachments)])[0].content)
-    assert payload["user_message"] == [
-        {"type": "text", "text": "复述引用"},
-        {"type": "text", "text": "[引用:之前语音]", "input_source": "voice"},
-    ]
+    assert payload["user_message"] == "复述引用"
     assert "attachment_paths" not in payload
+    assert len(converted.platform_messages) == 1
+    reference = converted.platform_messages[0].references[0]
+    assert reference.external_message_id == "quoted-voice-message-id"
+    assert reference.content is None
+    assert reference.title == "之前语音"
     assert converted.raw["item_list"][0]["ref_msg"]["message_item"]["voice_item"]["text"] == "之前语音"
 
 

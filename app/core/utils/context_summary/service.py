@@ -69,6 +69,7 @@ from app.core.utils.dispatcher.terminal_watch_snapshot import (
     load_current_terminal_watch_snapshot,
     measure_terminal_watch_snapshot_tokens,
 )
+from app.core.utils.message_references import load_message_references
 from app.core.utils.tokenizer import estimate_tokens
 from app.models.message import InternalMessage, MessageRole, MessageType, StoredConversationSummary
 from app.models.profile import Profile, ProfileConfig
@@ -169,6 +170,7 @@ async def _load_covered_user_request(
         role=MessageRole.USER,
         environment_prompt=message.environment_prompt,
         guidance_prompt=message.guidance_prompt,
+        message_references=load_message_references(message.message_references),
     )
 
 
@@ -205,9 +207,11 @@ async def get_context_summary_state(
     if session is None or session.uid != uid:
         return ContextSummaryState(content=None, message_id=None)
     covered_user_request = None
+    stored_message_references = None
     summary_message_id = session.context_summary_message_id
     if session.context_summary and summary_message_id is not None:
         stored_summary = StoredConversationSummary.model_validate_json(session.context_summary)
+        stored_message_references = load_message_references(stored_summary.message_references)
         covered_user_message_id = stored_summary.covered_user_message_id
         if covered_user_message_id is not None and covered_user_message_id <= summary_message_id:
             covered_user_request = await _load_covered_user_request(
@@ -216,6 +220,8 @@ async def get_context_summary_state(
                 uid=uid,
                 message_id=covered_user_message_id,
             )
+    if covered_user_request is not None:
+        covered_user_request.message_references = stored_message_references
     return ContextSummaryState(
         content=session.context_summary,
         message_id=session.context_summary_message_id,
@@ -439,6 +445,9 @@ async def _ensure_context_summary(
             uid=uid,
             message_id=covered_user_message_id,
         )
+    covered_message_references = load_message_references(stored_summary.message_references)
+    if covered_user_request is not None:
+        covered_message_references = load_message_references(covered_user_request.message_references)
     todo_snapshot = None
     watch_snapshot = None
     if isinstance(db, AsyncSession) and isinstance(profile.id, int) and not isinstance(profile.id, bool) and profile.id > 0:
@@ -656,6 +665,7 @@ async def _ensure_context_summary(
         return StoredConversationSummary(
             conversation_summary=candidate,
             user_message=covered_user_message_content,
+            message_references=covered_message_references,
             covered_user_message_id=covered_user_message_id,
             current_session_todo=todo_snapshot,
             current_terminal_watch=watch_snapshot,

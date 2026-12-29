@@ -33,6 +33,7 @@ from app.core.utils.dispatcher.frozen_context import capture_frozen_context_mess
 from app.core.utils.dispatcher.helpers import dump_background_proactive_history, dump_output_history
 from app.core.utils.llm_request_params import build_session_cache_key
 from app.core.utils.message_parser import parse_db_messages_to_internal
+from app.core.utils.message_references import load_message_references
 from app.core.utils.time import to_timestamp
 from app.models.message import InternalMessage, InternalToolCall, MessageRole, MessageType, decode_message_content
 from app.models.provider_usage import ProviderUsageType
@@ -92,6 +93,7 @@ async def _execute_foreground(db, work: SessionReplyWorkItem, worker_id: str) ->
         content=content,
         attachments=attachments or None,
         guidance_prompt=execution_state.get("guidance_prompt"),
+        message_references=load_message_references(execution_state.get("message_references")),
         type=MessageType.TEXT,
         created_at=to_timestamp(message.created_at),
     )
@@ -154,6 +156,7 @@ async def _execute_external_resume(db, work: SessionReplyWorkItem, worker_id: st
         attachments=message.attachments,
         environment_prompt=message.environment_prompt,
         guidance_prompt=message.guidance_prompt,
+        message_references=load_message_references(message.message_references),
         type=message.type,
         created_at=to_timestamp(message.created_at),
     )
