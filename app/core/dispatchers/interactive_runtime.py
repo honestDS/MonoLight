@@ -4,9 +4,7 @@
 
 import asyncio
 import hashlib
-import json
 import os
-import time
 import uuid
 from collections.abc import Awaitable, Callable, MutableSet
 from datetime import datetime
@@ -29,14 +27,11 @@ from app.core.constants import (
     LOG_DISPATCHER_LLM_LOOP_TERMINATED_SKIP_REPLY,
     LOG_DISPATCHER_MAIN_AGENT_MESSAGE,
     SESSION_REPLY_INPUT_WAKEUP_INFO_KEY,
-    SESSION_REPLY_WORK_CLAIM_INFO_KEY,
     TOOL_WORKFLOW_SUBAGENT,
 )
 from app.core.crud.account.user import user_crud
 from app.core.crud.message_platform.platform import message_platform_crud
 from app.core.crud.profile.profile import profile_crud
-from app.core.crud.session.message import message_crud
-from app.core.crud.session.reply_work_item import session_reply_work_item_crud
 from app.core.crud.session.session import session_crud
 from app.core.dispatchers.interactive_generation import (
     InteractiveGenerationResult,
@@ -60,8 +55,6 @@ from app.core.utils.assistant_files import materialize_generated_images, merge_a
 from app.core.utils.context_summary.common import ContextSummaryWorkValidityChecker
 from app.core.utils.dispatcher.append_new_user_messages import append_new_user_messages
 from app.core.utils.dispatcher.helpers import (
-    dump_output_history,
-    extract_files_to_user,
     get_multimodal_from_entry,
     resolve_chat_params,
 )
@@ -73,12 +66,10 @@ from app.core.utils.dispatcher.save_initial_message import save_initial_message
 from app.core.utils.dispatcher.user_input_batch import UserInputBatch
 from app.core.utils.dispatcher.validate_profile_and_cfg import validate_profile_and_cfg
 from app.core.utils.message_assembler import MessageAssembler
-from app.core.utils.message_parser import parse_db_messages_to_internal
 from app.core.utils.message_references import format_message_for_log
 from app.core.utils.reply_activity import ReplyActivityCallback, ReplyPhase, create_reply_phase_notifier
 from app.core.utils.time import get_local_time
 from app.models.message import InternalMessage, MessageRole, MessageType
-from app.schemas.response import LLMChoice, LLMChoiceMessage, LLMResponse
 
 from .interactive_helpers import (
     _AdditionalUserMessagesContext,
@@ -86,6 +77,13 @@ from .interactive_helpers import (
     _save_execution_checkpoint,
     memory_recall_needs_precheck,
     update_memory_recall_boundary,
+)
+from .interactive_results import (
+    _append_external_results,
+    _build_interactive_response,
+    _build_skip_reply_response,
+    _get_received_task_ids,
+    _restore_pending_resume_messages,
 )
 from .interactive_tools import handle_interactive_tool_round
 
@@ -142,57 +140,6 @@ async def _save_generated_response(
             dedupe_key=dedupe_key,
             created_at=created_at,
         )
-
-
-async def _restore_pending_resume_messages(
-    db: AsyncSession,
-    messages: list[InternalMessage],
-    pending_message_ids: list[Any],
-    uid: str,
-    session_id: str,
-    profile_id: int,
-    execution_scope: str | None,
-    frozen_context_messages: list[InternalMessage] | None,
-    upper_message_id: int | None,
-) -> int | None:
-    # 依用户会话配置补入后台与子代理恢复通知，按执行范围更新总结边界
-    existing_message_ids = {item.id for item in messages if isinstance(item.id, int) and not isinstance(item.id, bool) and item.id > 0}
-    pending_rows = []
-    for pending_message_id in pending_message_ids:
-        if not isinstance(pending_message_id, int) or isinstance(pending_message_id, bool) or pending_message_id <= 0:
-            continue
-        if pending_message_id in existing_message_ids:
-            continue
-        pending_row = await message_crud.get(db, pending_message_id)
-        if pending_row is None:
-            continue
-        if pending_row.uid != uid or pending_row.session_id != session_id or pending_row.profile_id != profile_id:
-            continue
-        if pending_row.type not in {MessageType.BACKGROUND_TASK_RESULT, MessageType.SUBAGENT_RESULT}:
-            continue
-        pending_rows.append(pending_row)
-        existing_message_ids.add(pending_message_id)
-
-    if pending_rows:
-        messages.extend(parse_db_messages_to_internal(pending_rows))
-
-    if execution_scope != END_SESSION_SCOPE_FOREGROUND or frozen_context_messages is not None:
-        return upper_message_id
-
-    latest_user_message_id = None
-    for item in messages:
-        if item.role != MessageRole.USER:
-            continue
-        if not isinstance(item.id, int) or isinstance(item.id, bool) or item.id <= 0:
-            continue
-        if latest_user_message_id is None or item.id > latest_user_message_id:
-            latest_user_message_id = item.id
-
-    if latest_user_message_id is None:
-        return upper_message_id
-    if isinstance(upper_message_id, int) and not isinstance(upper_message_id, bool) and upper_message_id > latest_user_message_id:
-        return upper_message_id
-    return latest_user_message_id
 
 
 async def dispatch_interactive(
@@ -530,111 +477,8 @@ async def dispatch_interactive(
                 finally:
                     state.stream_event_callback = original_stream_event_callback
 
-        async def append_external_results() -> bool:
-            # 接收主会话外部任务结果通知，更新恢复标记并提取文件
-            if state.execution_scope != END_SESSION_SCOPE_FOREGROUND:
-                return False
-
-            from app.core.background_tasks.result_delivery import receive_pending_external_results
-
-            markers = await receive_pending_external_results(
-                db,
-                uid=uid,
-                session_id=session_id,
-                profile_id=profile.id,
-            )
-            if not markers:
-                return False
-
-            existing_message_ids = {item.id for item in state.messages if isinstance(item.id, int) and not isinstance(item.id, bool) and item.id > 0}
-            pending_message_ids = list(state.checkpoint_state.pending_resume_message_ids)
-            seen_pending_ids = set(pending_message_ids)
-            file_result_messages: list[InternalMessage] = []
-            received = False
-            for marker in markers:
-                marker_id = marker.id
-                if not isinstance(marker_id, int) or isinstance(marker_id, bool) or marker_id <= 0:
-                    continue
-                received = True
-                if marker_id not in seen_pending_ids:
-                    seen_pending_ids.add(marker_id)
-                    pending_message_ids.append(marker_id)
-                if marker_id not in existing_message_ids:
-                    state.messages.append(marker)
-                    existing_message_ids.add(marker_id)
-
-                if not isinstance(marker.content, str):
-                    continue
-                try:
-                    payload = json.loads(marker.content)
-                except (TypeError, json.JSONDecodeError):
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-
-                if payload.get("type") == "external_work_resume":
-                    task_entries = payload.get("tasks")
-                elif payload.get("type") == "background_tool_result":
-                    task_entries = [payload]
-                    if isinstance(payload.get("tasks"), list):
-                        task_entries.extend(payload["tasks"])
-                elif isinstance(payload.get("tasks"), list):
-                    task_entries = payload["tasks"]
-                else:
-                    task_entries = [payload]
-                if not isinstance(task_entries, list):
-                    continue
-                for task_entry in task_entries:
-                    task_payload = task_entry.get("task") if isinstance(task_entry, dict) and "task" in task_entry else task_entry
-                    if isinstance(task_payload, dict) and "content" in task_payload:
-                        task_payload = task_payload["content"]
-                    task_payloads = task_payload if isinstance(task_payload, list) else [task_payload]
-                    for item in task_payloads:
-                        if isinstance(item, (dict, list)):
-                            item = json.dumps(item, ensure_ascii=False)
-                        if isinstance(item, str):
-                            file_result_messages.append(InternalMessage(role=MessageRole.TOOL, content=item))
-
-            state.checkpoint_state.pending_resume_message_ids = pending_message_ids
-            if file_result_messages:
-                state.files_to_user[:] = merge_assistant_files(
-                    state.files_to_user,
-                    extract_files_to_user(file_result_messages),
-                )
-            return received
-
-        async def get_received_task_ids() -> list[int]:
-            # 在当前工作身份范围读取去重后的已接收任务 ID
-            claim = getattr(db, "info", {}).get(SESSION_REPLY_WORK_CLAIM_INFO_KEY)
-            if not isinstance(claim, tuple) or len(claim) != 2 or not isinstance(claim[0], int) or isinstance(claim[0], bool) or claim[0] <= 0 or not isinstance(claim[1], str) or not claim[1].strip():
-                return []
-            work = await session_reply_work_item_crud.get(db, claim[0])
-            if work is None or work.uid != uid or work.session_id != session_id or work.profile_id != profile.id or work.locked_by != claim[1]:
-                return []
-            await db.refresh(work)
-            execution_state = work.execution_state if isinstance(work.execution_state, dict) else {}
-            task_ids = execution_state.get("received_external_task_ids")
-            if not isinstance(task_ids, list):
-                return []
-            return list(dict.fromkeys(task_id for task_id in task_ids if isinstance(task_id, int) and not isinstance(task_id, bool) and task_id > 0))
-
-        def build_skip_reply_response() -> dict[str, Any]:
-            # 按静默回复标记组装历史与请求用量回执
-            response: dict[str, Any] = {
-                "skip_reply": True,
-                "choices": [],
-                "history": dump_output_history(
-                    state.turn_messages,
-                    show_tool_calls=show_tool_calls,
-                ),
-                "files": None,
-            }
-            if state.latest_llm_request_metadata is not None:
-                response["llm_request_metadata"] = state.latest_llm_request_metadata
-            return response
-
         if state.checkpoint_state.reply_skipped:
-            return build_skip_reply_response()
+            return _build_skip_reply_response(state, show_tool_calls)
 
         session = await session_crud.get_by_session_id(db, session_id)
         if session is not None:
@@ -862,7 +706,7 @@ async def dispatch_interactive(
                                 state.checkpoint_state.upper_message_id = new_user_batch.summary_boundary_message_id
                                 if state.memory_enabled:
                                     update_memory_recall_boundary(state.checkpoint_state, new_user_batch.latest_message_id)
-                        external_results_received = await append_external_results()
+                        external_results_received = await _append_external_results(state)
                         if new_user_batch is not None or external_results_received:
                             await _save_execution_checkpoint(state.checkpoint_state, state.messages, state.current_turn)
                         if state.memory_precheck_enabled and memory_recall_needs_precheck(state.checkpoint_state):
@@ -955,7 +799,7 @@ async def dispatch_interactive(
                                 state.checkpoint_state.upper_message_id = new_user_batch.summary_boundary_message_id
                                 if state.memory_enabled:
                                     update_memory_recall_boundary(state.checkpoint_state, new_user_batch.latest_message_id)
-                            external_results_received = await append_external_results()
+                            external_results_received = await _append_external_results(state)
                             if new_user_batch is not None or external_results_received:
                                 state.current_turn = 0
                                 state.checkpoint_state.execution_phase = GOAL_EXECUTION_PHASE_RUNNING
@@ -970,7 +814,7 @@ async def dispatch_interactive(
                             profile_id=profile.id,
                             message=ai_msg,
                             skip_reply=effective_skip,
-                            received_task_ids=await get_received_task_ids(),
+                            received_task_ids=await _get_received_task_ids(state),
                             dedupe_scope=final_message_dedupe_key or f"{session_id}:{initial_msg.id}:{state.current_turn}",
                             execution_scope=state.execution_scope,
                         )
@@ -993,7 +837,7 @@ async def dispatch_interactive(
                                 execution_scope=state.execution_scope,
                                 skip_reply=True,
                             ).info(t(LOG_DISPATCHER_LLM_LOOP_TERMINATED_SKIP_REPLY, username=username, turn=state.current_turn))
-                            return build_skip_reply_response()
+                            return _build_skip_reply_response(state, show_tool_calls)
                         state.dispatch_logger.bind(
                             uid=uid,
                             session_id=session_id,
@@ -1135,31 +979,7 @@ async def dispatch_interactive(
             if state.memory_enabled:
                 update_memory_recall_boundary(state.checkpoint_state, new_user_batch.latest_message_id)
 
-        response = LLMResponse(
-            choices=[
-                LLMChoice(
-                    message=LLMChoiceMessage(
-                        role=MessageRole.ASSISTANT,
-                        content=state.final_ai_content,
-                        reasoning_content=state.final_reasoning_content,
-                        refusal=state.final_refusal,
-                        provider_metadata=state.final_message_provider_metadata,
-                    ),
-                    finish_reason=state.final_finish_reason or "stop",
-                    finish_details=state.final_finish_details,
-                    provider_metadata=state.final_provider_metadata,
-                    created_at=time.time(),
-                )
-            ],
-            history=dump_output_history(
-                state.turn_messages,
-                show_tool_calls=show_tool_calls,
-            ),
-            files=state.files_to_user or None,
-        ).model_dump()
-        if state.latest_llm_request_metadata is not None:
-            response["llm_request_metadata"] = state.latest_llm_request_metadata
-        return response
+        return _build_interactive_response(state, show_tool_calls)
 
     except BaseBusinessException:
         raise
