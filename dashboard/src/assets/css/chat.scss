@@ -1748,7 +1748,8 @@
     }
 
     .message-sent-documents {
-      width: min(260px, 100%);
+      width: 260px;
+      max-width: 100%;
 
       .message-attachment-item {
         max-width: 100%;
@@ -1761,6 +1762,23 @@
     min-width: 0;
     max-width: 100%;
     margin: 0;
+
+    &.is-attachment-only {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: fit-content;
+
+      > .collapsible-message-text {
+        flex: 0 0 auto;
+      }
+
+      > .message-reference-attachments {
+        flex: 0 1 auto;
+        min-width: 0;
+        margin: 0;
+      }
+    }
 
     & + blockquote.message-reference {
       margin-top: 4px;

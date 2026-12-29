@@ -830,7 +830,7 @@ async def test_send_session_event_sends_file_for_whitespace_only_content(monkeyp
         reply_text_parts_calls.append((args, kwargs))
         return True
 
-    async def reply_file_item(user_id, received_file_item, *, context_token=""):
+    async def reply_file_item(user_id, received_file_item, *, context_token="", on_send_receipt=None):
         reply_file_item_calls.append((user_id, received_file_item, context_token))
         return True
 

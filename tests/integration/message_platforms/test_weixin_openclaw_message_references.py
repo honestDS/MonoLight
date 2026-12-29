@@ -16,7 +16,7 @@ from app.adapters.weixin_openclaw.message import (
     convert_inbound_message,
     merge_message_pair,
 )
-from app.adapters.weixin_openclaw.response import convert_text_send_receipt
+from app.adapters.weixin_openclaw.response import convert_send_receipt
 from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY
 from app.core.crud.message_platform.message import message_platform_message_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
@@ -25,7 +25,7 @@ from app.core.message_platforms.message_reference import resolve_message_referen
 from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.core.session_reply_queue import executor_replies
 from app.core.utils.message_references import load_message_references
-from app.models.message import Message, MessageRole, MessageType
+from app.models.message import InternalMessage, Message, MessageRole, MessageType
 from app.models.message_platform import MessagePlatform, MessagePlatformType
 from app.models.message_platform_message import MessagePlatformMessage as StoredPlatformMessage
 from app.models.message_platform_message import MessagePlatformMessageDirection
@@ -237,10 +237,10 @@ async def test_converted_inbound_and_send_receipt_snapshots_resolve_id_only_refe
         )
         assert inbound is not None
 
-        receipt = convert_text_send_receipt(
+        receipt = convert_send_receipt(
             {"ret": 0, "message_id": "weixin-assistant-message"},
             user_id=_PEER_A,
-            text=sent_fragment,
+            message=InternalMessage(role=MessageRole.ASSISTANT, content=sent_fragment),
             account_id="weixin-bot-account",
         )
         assert receipt.success is True

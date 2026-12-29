@@ -604,7 +604,6 @@ async def test_weixin_voice_and_attachments_survive_queue_and_multimodal_assembl
     assert isinstance(extracted_content, list)
     assert [part.model_dump(mode="json") for part in extracted_content] == [
         {"type": "text", "text": "语音正文", "input_source": "voice"},
-        {"type": "text", "text": f"[文件:{file_path.name}]"},
     ]
     assert attachment_paths == [str(image_path), str(file_path)]
 
@@ -639,7 +638,6 @@ async def test_weixin_voice_and_attachments_survive_queue_and_multimodal_assembl
     assert isinstance(frozen_content, list)
     assert [part.model_dump(mode="json") for part in frozen_content] == [
         {"type": "text", "text": "语音正文", "input_source": "voice"},
-        {"type": "text", "text": f"[文件:{file_path.name}]"},
     ]
 
     assembled = InternalMessage.from_user_input(
@@ -655,7 +653,7 @@ async def test_weixin_voice_and_attachments_survive_queue_and_multimodal_assembl
     disabled_dump = disabled.model_dump(mode="json")
     assert disabled.attachments == attachment_paths
     assert sum(isinstance(part, VoiceTextPart) and part.text == "语音正文" and part.input_source == "voice" for part in disabled.content) == 1
-    assert sum(isinstance(part, TextPart) and part.text == f"[文件:{file_path.name}]" for part in disabled.content) == 1
+    assert sum(isinstance(part, TextPart) and part.text == f"[文件:{file_path.name}]" for part in disabled.content) == 0
     assert not any(isinstance(part, ImagePart) for part in disabled.content)
     assert sum(isinstance(part, FilePart) for part in disabled.content) == 1
     assert any(isinstance(part, TextPart) and f"[未开启图像理解无法解析图片: {image_path}]" in part.text for part in disabled.content)
@@ -680,7 +678,7 @@ async def test_weixin_voice_and_attachments_survive_queue_and_multimodal_assembl
     enabled_dump = enabled.model_dump(mode="json")
     assert enabled.attachments == attachment_paths
     assert sum(isinstance(part, VoiceTextPart) and part.text == "语音正文" and part.input_source == "voice" for part in enabled.content) == 1
-    assert sum(isinstance(part, TextPart) and part.text == f"[文件:{file_path.name}]" for part in enabled.content) == 1
+    assert sum(isinstance(part, TextPart) and part.text == f"[文件:{file_path.name}]" for part in enabled.content) == 0
     assert sum(isinstance(part, ImagePart) for part in enabled.content) == 1
     assert sum(isinstance(part, FilePart) for part in enabled.content) == 1
     assert (
@@ -717,7 +715,7 @@ async def test_weixin_voice_and_attachments_survive_queue_and_multimodal_assembl
             "text": "语音正文",
             "input_source": "voice",
         }
-        assert provider_payload["user_message"][1] == {"type": "text", "text": f"[文件:{file_path.name}]"}
+        assert all(part.get("text") != f"[文件:{file_path.name}]" for part in provider_payload["user_message"] if part.get("type") == "text")
         assert provider_payload["attachment_paths"] == attachment_paths
         assert sum(part.get("type") == image_provider_type for part in provider_content) == 1
 

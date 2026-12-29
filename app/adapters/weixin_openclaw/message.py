@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Literal
 
 from app.adapters.weixin_openclaw.constants import (
@@ -222,13 +221,6 @@ def merge_message_pair(left: WeixinOpenClawMessage, right: WeixinOpenClawMessage
     )
 
 
-def build_attachment_fallback_text(attachments: list[str]) -> str:
-    # 将附件路径列表转换为带文件名的备用正文
-    if not attachments:
-        return ""
-    return "\n".join(f"[文件:{Path(item).name}]" for item in attachments)
-
-
 async def _extract_current_message_item(
     adapter: Any,
     item: dict[str, Any],
@@ -248,11 +240,8 @@ async def _extract_current_message_item(
         media_path = await adapter.resolve_inbound_image(item)
     if item_type == FILE_ITEM_TYPE:
         media_path = await adapter.resolve_inbound_file(item)
-    file_part: TextPart | None = None
-    if item_type == FILE_ITEM_TYPE and media_path:
-        file_part = TextPart(text=f"[文件:{media_path.name}]")
     if item_type in (IMAGE_ITEM_TYPE, FILE_ITEM_TYPE) and media_path:
-        return file_part, str(media_path), True
+        return None, str(media_path), True
     if item_type in (IMAGE_ITEM_TYPE, FILE_ITEM_TYPE):
         return None, None, True
 

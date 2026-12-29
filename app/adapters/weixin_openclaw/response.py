@@ -1,7 +1,7 @@
 """
 从模型回复与会话事件中提取微信可发送的文本和文件。
 识别公共审计确认的可读文本，复用助手文件解析与合并规则。
-转换单次实际发送文本与服务端消息 ID 为通用发送回执。
+转换单次实际发送消息响应与服务端消息 ID 为通用发送回执。
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import json
 from typing import Any
 
 from app.core.utils.assistant_files import merge_assistant_files, parse_assistant_files_content
-from app.models.message import InternalMessage, MessageRole
+from app.models.message import InternalMessage
 from app.schemas.message_platform import MessagePlatformMessage, MessagePlatformSendReceipt
 
 
@@ -63,8 +63,8 @@ def extract_event_reply(event: dict[str, Any]) -> tuple[str, list[dict[str, Any]
     return text, files
 
 
-def convert_text_send_receipt(response: dict[str, Any], *, user_id: str, text: str, account_id: str = "") -> MessagePlatformSendReceipt:
-    """将单次微信文本发送响应转换为通用发送回执。"""
+def convert_send_receipt(response: dict[str, Any], *, user_id: str, message: InternalMessage, account_id: str = "") -> MessagePlatformSendReceipt:
+    """将单次微信发送消息响应转换为通用发送回执。"""
     if any(response.get(key) not in (None, "", 0, "0") for key in ("ret", "errcode")):
         return MessagePlatformSendReceipt(success=False, messages=[])
 
@@ -80,7 +80,7 @@ def convert_text_send_receipt(response: dict[str, Any], *, user_id: str, text: s
         success=True,
         messages=[
             MessagePlatformMessage(
-                message=InternalMessage(role=MessageRole.ASSISTANT, content=text),
+                message=message.model_copy(deep=True),
                 external_message_id=message_id,
                 external_conversation_id=user_id,
                 external_sender_id=account_id or None,

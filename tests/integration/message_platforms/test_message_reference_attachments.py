@@ -2,23 +2,34 @@
 
 import base64
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
+from sqlmodel import select
 
+import app.adapters.weixin_openclaw.media as media_module
+import app.api.v1.files as files_module
+import app.core.message_platforms.notifier as message_platform_notifier
+import app.core.message_platforms.outbound_text as outbound_text_module
+import app.core.tools.send_file_to_user as send_file_to_user_module
 import app.core.utils.file_access as file_access_module
+from app.adapters.weixin_openclaw.client import WeixinOpenClawClient
 from app.adapters.weixin_openclaw.constants import FILE_ITEM_TYPE, IMAGE_ITEM_TYPE, TEXT_ITEM_TYPE
 from app.adapters.weixin_openclaw.message import convert_inbound_message
 from app.core.constants import SESSION_REPLY_WORK_CLAIM_INFO_KEY
 from app.core.crud.message_platform.message import message_platform_message_crud
 from app.core.crud.session.reply_work_item import session_reply_work_item_crud
+from app.core.message_platforms.manager import MessagePlatformPollingManager
 from app.core.message_platforms.message_flow import submit_message_platform_input
+from app.core.message_platforms.message_reference import resolve_message_references
+from app.core.message_platforms.weixin_openclaw import WeixinOpenClawPlatformHandler
 from app.core.session_reply_queue import executor_replies
 from app.core.utils.message_references import load_message_references
 from app.models.channel import ModelChannel
-from app.models.message import FilePart, InternalMessage, Message, MessageRole, MessageType, TextPart
+from app.models.message import FilePart, InternalMessage, Message, MessageResponse, MessageRole, MessageType, TextPart
 from app.models.message_platform import MessagePlatform, MessagePlatformStatus, MessagePlatformType
 from app.models.message_platform_message import MessagePlatformMessageDirection
 from app.models.profile import Profile
@@ -902,3 +913,534 @@ async def test_weixin_id_reference_same_id_isolated_by_conversation_platform_and
         data_url = image_parts[0]["image_url"]["url"]
         _header, encoded = data_url.split(",", 1)
         assert base64.b64decode(encoded, validate=True) == current_bytes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("media_kind", "fail_second"),
+    [
+        pytest.param("image", False, id="image-both-sent"),
+        pytest.param("image", True, id="image-second-send-failed"),
+        pytest.param("file", False, id="file-both-sent"),
+        pytest.param("file", True, id="file-second-send-failed"),
+    ],
+)
+@pytest.mark.parametrize(
+    "source_scope",
+    [
+        pytest.param("user-temp", id="user-temp"),
+        pytest.param("allowed-directory", id="allowed-directory"),
+    ],
+)
+async def test_weixin_outbound_media_snapshots_are_referenceable_after_send(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    media_kind: str,
+    fail_second: bool,
+    source_scope: str,
+) -> None:
+    """验证真实微信出站媒体快照可按服务端编号被再次引用。"""
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        profile = await _seed_weixin_context(factory, monkeypatch)
+        user_temp_dir = _prepare_user_temp_dir(tmp_path, monkeypatch)
+        payloads = _patch_model_http(monkeypatch)
+        monkeypatch.setattr(outbound_text_module, "AsyncSessionLocal", factory)
+        monkeypatch.setattr(send_file_to_user_module, "FILE_TOKEN_DIR", tmp_path / "file_download_tokens")
+        monkeypatch.setattr(media_module, "TEMP_DIR", user_temp_dir.parent)
+        monkeypatch.setattr(files_module, "TEMP_DIR", user_temp_dir.parent)
+
+        source_dir = user_temp_dir
+        if source_scope == "allowed-directory":
+            source_dir = tmp_path / "allowed-files"
+            source_dir.mkdir()
+
+        expected_item_type = IMAGE_ITEM_TYPE
+        expected_attachment_type = "image"
+        mime_type = "image/png"
+        expected_item_key = "image_item"
+        first_path = source_dir / "assistant-media-1.bin"
+        second_path = source_dir / "assistant-media-2.bin"
+        if media_kind == "file":
+            expected_item_type = FILE_ITEM_TYPE
+            expected_attachment_type = "file"
+            mime_type = "text/plain"
+            expected_item_key = "file_item"
+            first_path = source_dir / "assistant-media-1.txt"
+            second_path = source_dir / "assistant-media-2.txt"
+
+        media_payloads: list[bytes | str] = []
+        if media_kind == "image":
+            media_payloads.append(_write_png(first_path, (20, 80, 140)))
+            media_payloads.append(_write_png(second_path, (180, 40, 60)))
+        if media_kind == "file":
+            first_body = "第一份实际媒体文件正文"
+            second_body = "第二份实际媒体文件正文"
+            first_path.write_text(first_body, encoding="utf-8")
+            second_path.write_text(second_body, encoding="utf-8")
+            media_payloads.append(first_body)
+            media_payloads.append(second_body)
+
+        media_paths = [first_path, second_path]
+        media_items: list[dict[str, Any]] = []
+        for path in media_paths:
+            token = send_file_to_user_module._encode_token(
+                {
+                    "uid": UID,
+                    "path": str(path.resolve()),
+                    "id": uuid.uuid4().hex,
+                }
+            )
+            media_items.append(
+                {
+                    "id": token,
+                    "name": path.name,
+                    "mime_type": mime_type,
+                    "size": path.stat().st_size,
+                }
+            )
+
+        assistant_content = "助手发送的两份媒体说明"
+        account_id = "synthetic-weixin-bot"
+        async with factory() as db:
+            platform = await db.get(MessagePlatform, PLATFORM_ID)
+            assert platform is not None
+            platform.config = dict(platform.config or {})
+            platform.config["token"] = "test-token"
+            platform.account_id = account_id
+            platform.state = {"context_tokens": {PLATFORM_PEER_ID: "test-context"}}
+
+            assistant_message = Message(
+                session_id=SESSION_ID,
+                uid=UID,
+                role=MessageRole.ASSISTANT,
+                type=MessageType.TEXT,
+                content=assistant_content,
+                profile_id=PROFILE_ID,
+                is_processed=True,
+            )
+            db.add(assistant_message)
+            await db.flush()
+            assert assistant_message.id is not None
+            assistant_message_id = assistant_message.id
+            await db.commit()
+
+        send_payloads: list[dict[str, Any]] = []
+        upload_urls: list[str] = []
+        successful_message_ids: list[str | int] = []
+        successful_media_message_ids: list[str | int] = []
+        upload_url_request_count = 0
+        upload_count = 0
+        send_attempt_count = 0
+        media_attempt_count = 0
+
+        async def fake_request_json(
+            _self: WeixinOpenClawClient,
+            method: str,
+            endpoint: str,
+            *,
+            payload: dict[str, Any] | None = None,
+            **_kwargs: Any,
+        ) -> dict[str, Any]:
+            """隔离微信 JSON 请求边界并保留真实发送消息载荷。"""
+            nonlocal media_attempt_count, send_attempt_count, upload_url_request_count
+            assert method == "POST"
+            if endpoint == "ilink/bot/getuploadurl":
+                upload_url_request_count += 1
+                return {"upload_full_url": f"https://cdn.invalid/upload/{upload_url_request_count}"}
+            if endpoint != "ilink/bot/sendmessage":
+                raise AssertionError(f"unexpected Weixin endpoint: {endpoint}")
+            assert payload is not None
+            send_payloads.append(payload)
+            message_payload = payload.get("msg")
+            assert isinstance(message_payload, dict)
+            item_list = message_payload.get("item_list")
+            assert isinstance(item_list, list)
+            assert len(item_list) == 1
+            item = item_list[0]
+            assert isinstance(item, dict)
+            item_type = item.get("type")
+            is_media = item_type in {IMAGE_ITEM_TYPE, FILE_ITEM_TYPE}
+            if is_media:
+                media_attempt_count += 1
+            should_fail = fail_second and is_media and media_attempt_count == 2
+            if should_fail:
+                raise OSError("synthetic second media send failure")
+            send_attempt_count += 1
+            message_id_number = 10_000_000_000_000_000 + send_attempt_count
+            message_id: str | int = message_id_number
+            if send_attempt_count % 2 == 0:
+                message_id = str(message_id_number)
+            if is_media:
+                successful_media_message_ids.append(message_id)
+            successful_message_ids.append(message_id)
+            return {"ret": 0, "message_id": message_id}
+
+        async def fake_upload_cdn_bytes(_self: WeixinOpenClawClient, upload_url: str, encrypted: bytes) -> str:
+            """隔离 CDN 上传边界并返回每次上传对应的合成下载参数。"""
+            nonlocal upload_count
+            assert upload_url.startswith("https://cdn.invalid/")
+            assert encrypted
+            upload_count += 1
+            upload_urls.append(upload_url)
+            return f"synthetic-download-param-{upload_count}"
+
+        monkeypatch.setattr(WeixinOpenClawClient, "request_json", fake_request_json)
+        monkeypatch.setattr(WeixinOpenClawClient, "upload_cdn_bytes", fake_upload_cdn_bytes)
+
+        await message_platform_notifier.send_session_event(
+            UID,
+            SESSION_ID,
+            {
+                "type": "proactive_reply",
+                "content": assistant_content,
+                "files": media_items,
+                "message_id": assistant_message_id,
+            },
+        )
+        manager = MessagePlatformPollingManager((WeixinOpenClawPlatformHandler(),))
+        assert await manager.process_outbox_batch() == 1
+        await manager.stop()
+
+        assert len(send_payloads) == 3
+        assert upload_url_request_count == 2
+        assert upload_count == 2
+        assert len(upload_urls) == 2
+        assert send_payloads[0]["msg"]["item_list"] == [{"type": TEXT_ITEM_TYPE, "text_item": {"text": assistant_content}}]
+        client_ids: list[str] = []
+        for payload in send_payloads:
+            message_payload = payload["msg"]
+            client_id = message_payload["client_id"]
+            assert isinstance(client_id, str)
+            client_ids.append(client_id)
+        assert len(client_ids) == 3
+        assert len(set(client_ids)) == 3
+        for index, payload in enumerate(send_payloads[1:], start=1):
+            item = payload["msg"]["item_list"][0]
+            assert item["type"] == expected_item_type
+            assert set(item) == {"type", expected_item_key}
+            assert item[expected_item_key]["media"]["encrypt_query_param"] == f"synthetic-download-param-{index}"
+
+        expected_snapshot_count = 2
+        if not fail_second:
+            expected_snapshot_count = 3
+        saved_paths: list[Path] = []
+
+        async with factory() as db:
+            snapshots = await message_platform_message_crud.list_by_internal_message(
+                db,
+                uid=UID,
+                platform_id=PLATFORM_ID,
+                internal_message_id=assistant_message_id,
+            )
+            assert len(snapshots) == expected_snapshot_count
+            assert len(successful_message_ids) == len(snapshots)
+            for index, snapshot in enumerate(snapshots):
+                assert snapshot.direction == MessagePlatformMessageDirection.OUTBOUND
+                assert snapshot.uid == UID
+                assert snapshot.platform_id == PLATFORM_ID
+                assert snapshot.session_id == SESSION_ID
+                assert snapshot.external_conversation_id == PLATFORM_PEER_ID
+                assert snapshot.external_sender_id == account_id
+                assert snapshot.internal_message_id == assistant_message_id
+                assert snapshot.external_message_id == str(successful_message_ids[index])
+                assert snapshot.references == []
+                assert snapshot.message["role"] == MessageRole.ASSISTANT.value
+                if index == 0:
+                    assert snapshot.message["content"] == assistant_content
+                    assert snapshot.message.get("attachments") is None
+                    assert snapshot.message.get("attachment_types", {}) == {}
+                    continue
+                source_index = index - 1
+                source_path = media_paths[source_index]
+                source_payload = media_payloads[source_index]
+                assert snapshot.message["content"] is None
+                snapshot_attachments = snapshot.message.get("attachments")
+                assert isinstance(snapshot_attachments, list)
+                assert len(snapshot_attachments) == 1
+                saved_path = Path(snapshot_attachments[0])
+                saved_paths.append(saved_path)
+                assert saved_path.resolve().is_relative_to(user_temp_dir.resolve())
+                assert saved_path.name == source_path.name
+                if source_scope == "user-temp":
+                    assert saved_path == source_path.resolve()
+                if source_scope == "allowed-directory":
+                    assert saved_path != source_path.resolve()
+                expected_bytes = source_payload
+                if isinstance(expected_bytes, str):
+                    expected_bytes = expected_bytes.encode("utf-8")
+                assert saved_path.read_bytes() == expected_bytes
+                assert snapshot.message.get("attachment_types", {}) == {str(saved_path): expected_attachment_type}
+
+            assistant_rows = list(
+                (
+                    await db.execute(
+                        select(Message).where(
+                            Message.uid == UID,
+                            Message.session_id == SESSION_ID,
+                            Message.role == MessageRole.ASSISTANT,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(assistant_rows) == 1
+            assert assistant_rows[0].id == assistant_message_id
+            assert assistant_rows[0].content == assistant_content
+            assert assistant_rows[0].is_processed is True
+
+        assert len(successful_media_message_ids) == len(saved_paths)
+        reference_path = saved_paths[-1]
+        reference_source_path = first_path
+        reference_media_payload = media_payloads[0]
+        if not fail_second:
+            reference_source_path = second_path
+            reference_media_payload = media_payloads[1]
+        if source_scope == "allowed-directory":
+            reference_source_path.write_bytes(b"changed source after send")
+        reference_bytes = reference_media_payload
+        if isinstance(reference_bytes, str):
+            reference_bytes = reference_bytes.encode("utf-8")
+        assert reference_path.read_bytes() == reference_bytes
+
+        async with factory() as db:
+            current_user_result = await db.execute(select(User).where(User.uid == UID))
+            current_user = current_user_result.scalar_one()
+            for index, saved_path in enumerate(saved_paths):
+                downloaded_payload = media_payloads[index]
+                expected_download_bytes = downloaded_payload
+                if isinstance(expected_download_bytes, str):
+                    expected_download_bytes = expected_download_bytes.encode("utf-8")
+                download_response = await files_module.download_file(
+                    path=str(saved_path),
+                    current_user=current_user,
+                    db=db,
+                    session_id=SESSION_ID,
+                )
+                response_path = Path(download_response.path)
+                assert response_path.resolve() == saved_path.resolve()
+                assert response_path.read_bytes() == expected_download_bytes
+
+        quote_external_message_id = str(successful_media_message_ids[-1])
+        current_event_suffix = "sent"
+        if fail_second:
+            current_event_suffix = "second-failed"
+        current_external_message_id = f"weixin-outbound-media-{media_kind}-{current_event_suffix}"
+        current_text = f"再次引用{media_kind}媒体"
+        converted = await convert_inbound_message(
+            None,
+            _build_inbound_payload(
+                current_message_id=current_external_message_id,
+                current_text=current_text,
+                reference_id=quote_external_message_id,
+            ),
+        )
+        assert converted is not None
+        assert converted.attachments == []
+        assert len(converted.platform_messages) == 1
+        platform_message = converted.platform_messages[0]
+        assert platform_message.message.attachments is None
+        assert len(platform_message.references) == 1
+        assert platform_message.references[0].external_message_id == quote_external_message_id
+        assert platform_message.references[0].content is None
+
+        current_message, stored_platform_message, resolved_references, _response = await _submit_and_execute(
+            factory,
+            profile=profile,
+            platform_message=platform_message,
+            current_external_message_id=current_external_message_id,
+        )
+        assert current_message.content == current_text
+        assert not current_message.attachments
+        assert resolved_references is not None
+        assert len(resolved_references) == 1
+        assert len(resolved_references[0].quoted_messages) == 1
+        resolved_quote = resolved_references[0].quoted_messages[0]
+
+        persisted_references = load_message_references(current_message.message_references)
+        assert persisted_references is not None
+        assert len(persisted_references) == 1
+        assert len(persisted_references[0].quoted_messages) == 1
+        persisted_quote = persisted_references[0].quoted_messages[0]
+        for quote in (persisted_quote, resolved_quote):
+            assert quote.role == MessageRole.ASSISTANT
+            assert quote.content is None
+            assert len(quote.attachments) == 1
+            assert quote.attachments[0].type == expected_attachment_type
+            assert quote.attachments[0].path == str(reference_path)
+
+        stored_reference = MessagePlatformMessageReference.model_validate(stored_platform_message.references[0])
+        assert stored_reference.content is None
+        assert len(stored_reference.attachments) == 1
+        assert stored_reference.attachments[0].type == expected_attachment_type
+        assert stored_reference.attachments[0].path == str(reference_path)
+
+        assert len(payloads) == 1
+        model_messages = payloads[0]["messages"]
+        user_messages: list[dict[str, Any]] = []
+        for message in model_messages:
+            if message.get("role") != MessageRole.USER.value:
+                continue
+            user_messages.append(message)
+        current_index, current_model_message, current_payload = _find_current_model_message(user_messages, current_text)
+        assert current_index == len(user_messages) - 1
+        assert current_payload["user_message"] == current_text
+        assert len(current_payload["message_references"]) == 1
+        projected_quote = current_payload["message_references"][0]["quoted_messages"][0]
+        assert projected_quote["role"] == MessageRole.ASSISTANT.value
+        assert projected_quote["content"] is None
+        assert projected_quote["content_available"] is True
+        assert projected_quote["attachments"] == [
+            {
+                "type": expected_attachment_type,
+                "path": str(reference_path),
+                "content_available": True,
+                "status": "attached",
+                "attachment_index": 0,
+            }
+        ]
+        projected_quote_text = json.dumps(projected_quote, ensure_ascii=False)
+        assert assistant_content not in projected_quote_text
+        other_path = second_path
+        if len(saved_paths) == 2:
+            other_path = saved_paths[0]
+        assert str(other_path) not in projected_quote_text
+
+        current_content = current_model_message["content"]
+        assert isinstance(current_content, list)
+        image_part = None
+        image_part_count = 0
+        for part in current_content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") != "image_url":
+                continue
+            image_part = part
+            image_part_count += 1
+
+        if media_kind == "image":
+            assert len(current_content) == 2
+            assert image_part_count == 1
+            assert image_part is not None
+            data_url = image_part["image_url"]["url"]
+            _header, encoded = data_url.split(",", 1)
+            assert isinstance(reference_media_payload, bytes)
+            assert base64.b64decode(encoded, validate=True) == reference_media_payload
+        if media_kind == "file":
+            assert len(current_content) == 2
+            assert image_part_count == 0
+            assert isinstance(reference_media_payload, str)
+            assert current_content == [
+                current_content[0],
+                {"type": "text", "text": f"[Attached File: {reference_path}]"},
+            ]
+            for part in current_content:
+                assert isinstance(part, dict)
+                assert part["type"] == "text"
+            assert reference_media_payload not in json.dumps(current_payload, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        pytest.param("", id="empty-text"),
+        pytest.param("请保留这份文件", id="plain-text"),
+        pytest.param("[文件:用户手写.txt]", id="handwritten-file-marker"),
+    ],
+)
+async def test_weixin_inbound_file_keeps_user_text_and_reference_attachment(
+    database_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    user_text: str,
+) -> None:
+    """验证入站文件在正文为空或包含用户文字时均可保存并还原为引用附件。"""
+    async with database_factory(foreign_keys=True, wal=True) as factory:
+        profile = await _seed_weixin_context(factory, monkeypatch)
+        user_temp_dir = _prepare_user_temp_dir(tmp_path, monkeypatch)
+
+        file_path = user_temp_dir / "inbound-reference.txt"
+        file_path.write_text("入站引用文件的合成正文", encoding="utf-8")
+        adapter = _MediaBoundaryAdapter(image_path=file_path, file_path=file_path)
+        current_external_message_id = "weixin-inbound-reference-current"
+        item_list: list[dict[str, Any]] = []
+        if user_text:
+            item_list.append({"type": TEXT_ITEM_TYPE, "text_item": {"text": user_text}})
+        item_list.append({"type": FILE_ITEM_TYPE, "file_item": {"file_name": "用户手写.txt"}})
+
+        converted = await convert_inbound_message(
+            adapter,
+            {
+                "from_user_id": PLATFORM_PEER_ID,
+                "message_id": current_external_message_id,
+                "item_list": item_list,
+            },
+        )
+        assert converted is not None
+        assert converted.text == user_text
+        assert converted.attachments == [str(file_path)]
+        assert len(converted.platform_messages) == 1
+        platform_message = converted.platform_messages[0]
+        assert platform_message.message.content == user_text
+        assert platform_message.message.attachments == [str(file_path)]
+        assert platform_message.message.attachment_types == {str(file_path): "file"}
+
+        async with factory() as db:
+            result = await submit_message_platform_input(
+                db,
+                uid=UID,
+                session_id=SESSION_ID,
+                profile=profile,
+                message=converted.text,
+                attachments=converted.attachments,
+                source=SESSION_SOURCE,
+                platform_id=PLATFORM_ID,
+                platform_messages=converted.platform_messages,
+                stream_requested=False,
+            )
+            assert result is not None
+            initial_message, work, submission_status, _confirmation_events = result
+            assert submission_status == "accepted"
+            assert initial_message.id is not None
+            assert work.id is not None
+
+            row = await db.get(Message, initial_message.id)
+            assert row is not None
+            assert row.content == user_text
+            assert row.attachments == [str(file_path)]
+
+            response_data = MessageResponse.model_validate(row).model_dump(mode="json")
+            assert response_data["content"] == user_text
+            assert response_data["attachments"] == [str(file_path)]
+
+            snapshot = await message_platform_message_crud.get_by_external_id(
+                db,
+                uid=UID,
+                platform_id=PLATFORM_ID,
+                external_conversation_id=PLATFORM_PEER_ID,
+                external_message_id=current_external_message_id,
+            )
+            assert snapshot is not None
+            assert snapshot.message["content"] == user_text
+            assert snapshot.message["attachments"] == [str(file_path)]
+            assert snapshot.message["attachment_types"] == {str(file_path): "file"}
+            assert snapshot.session_id == SESSION_ID
+            assert snapshot.internal_message_id == initial_message.id
+
+            reference = MessagePlatformMessageReference(external_message_id=current_external_message_id)
+            resolved_references = await resolve_message_references(
+                db,
+                uid=UID,
+                platform_id=PLATFORM_ID,
+                external_conversation_id=PLATFORM_PEER_ID,
+                references=[reference],
+            )
+            assert len(resolved_references) == 1
+            resolved_reference = resolved_references[0]
+            assert resolved_reference.role == MessageRole.USER
+            assert resolved_reference.content == user_text
+            assert len(resolved_reference.attachments) == 1
+            assert resolved_reference.attachments[0].type == "file"
+            assert resolved_reference.attachments[0].path == str(file_path)

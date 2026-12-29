@@ -32,7 +32,7 @@ from app.adapters.weixin_openclaw.message import (
     update_sync_buf,
 )
 from app.adapters.weixin_openclaw.outbound import build_weixin_openclaw_concise_output_system_prompt
-from app.adapters.weixin_openclaw.response import convert_text_send_receipt, extract_event_reply
+from app.adapters.weixin_openclaw.response import convert_send_receipt, extract_event_reply
 from app.adapters.weixin_openclaw.schemas import WeixinOpenClawChatResult, WeixinOpenClawMessage
 from app.core.confirmation import message_has_quote
 from app.core.constants import (
@@ -306,7 +306,7 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         if has_visible_text and text_parts is None:
             any_sent = await self.reply_text(user_id, text, on_send_receipt=on_send_receipt)
         for file_item in files:
-            any_sent = await self.reply_file_item(user_id, file_item) or any_sent
+            any_sent = await self.reply_file_item(user_id, file_item, on_send_receipt=on_send_receipt) or any_sent
 
         if any_sent:
             logger.bind(uid=uid, session_id=session_id, event_type=event_type, file_count=len(files)).info(t("LOG_WEIXIN_OPENCLAW_SESSION_EVENT_SENT"))
@@ -512,8 +512,9 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         *,
         context_token: str = "",
         on_send_receipt: MessagePlatformSendReceiptHandler | None = None,
+        sent_message: InternalMessage | None = None,
     ) -> bool:
-        # 使用用户上下文封装并发送一组微信消息项。
+        # 使用用户上下文发送消息项，并为消息快照生成通用发送回执。
         token = context_token or self.context_tokens.get(user_id, "")
         if not token:
             logger.bind(user_id=user_id).warning(t("LOG_WEIXIN_OPENCLAW_CONTEXT_TOKEN_MISSING"))
@@ -541,12 +542,14 @@ class WeixinOpenClawAdapter(WeixinOpenClawMediaMixin, BaseChatAdapter):
         if any(response.get(key) not in (None, "", 0, "0") for key in ("ret", "errcode")):
             return False
         text = _extract_outbound_text(item_list)
-        if on_send_receipt is not None and text is not None:
+        if sent_message is None and text is not None:
+            sent_message = InternalMessage(role=MessageRole.ASSISTANT, content=text)
+        if on_send_receipt is not None and sent_message is not None:
             await on_send_receipt(
-                convert_text_send_receipt(
+                convert_send_receipt(
                     response,
                     user_id=user_id,
-                    text=text,
+                    message=sent_message,
                     account_id=self.config.account_id,
                 )
             )

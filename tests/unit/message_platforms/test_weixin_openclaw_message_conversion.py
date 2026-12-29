@@ -361,7 +361,7 @@ async def test_convert_inbound_message_rejects_unusable_messages(message):
                     "media": {"encrypt_query_param": "file-token", "aes_key": "key"},
                 },
             },
-            "[文件:inbound-file.txt]",
+            "",
             ["inbound-file.txt"],
             ["file"],
         ),

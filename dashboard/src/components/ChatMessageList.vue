@@ -253,6 +253,7 @@
                 v-for="(quote, quoteIndex) in reference.quoted_messages"
                 :key="quoteIndex"
                 class="message-reference"
+                :class="{ 'is-attachment-only': !quote.title && !quote.content && quote.attachments?.length }"
               >
                 <CollapsibleMessageText
                   :expanded="expandedReferenceMessages.has(getDisplayKey(msg))"
