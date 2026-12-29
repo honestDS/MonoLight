@@ -1,5 +1,5 @@
 """
-定义消息平台通用的收发消息、文本引用和发送回执数据结构。
+定义消息平台通用的收发消息、文字与带类型附件引用和发送回执数据结构。
 消息正文与附件复用 InternalMessage，外部标识与引用独立承载。
 """
 
@@ -7,11 +7,11 @@ from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, Field
 
-from app.models.message import InternalMessage, MessageRole
+from app.models.message import InternalMessage, MessageReferenceAttachment, MessageRole
 
 
 class MessagePlatformMessageReference(BaseModel):
-    """承载外部消息引用，其中 content 保存原文，title 保存独立摘要，role=None 表示作者角色待还原。"""
+    """承载外部消息的文字与带类型附件引用，其中 content 保存原文，title 保存独立摘要，attachments 保存附件，role=None 表示作者角色待还原。"""
 
     external_message_id: str | None = None
     external_conversation_id: str | None = None
@@ -19,6 +19,7 @@ class MessagePlatformMessageReference(BaseModel):
     role: MessageRole | None = None
     content: str | None = None
     title: str | None = None
+    attachments: list[MessageReferenceAttachment] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class MessagePlatformMessage(BaseModel):

@@ -127,8 +127,8 @@ async def _save_snapshot(
 
 
 @pytest.mark.asyncio
-async def test_non_lookup_references_do_not_require_database() -> None:
-    """验证无外部标识或已有正文的引用不依赖数据库连接并保留原值。"""
+async def test_unmatched_reference_ids_preserve_bundled_content_and_empty_string(database_factory) -> None:
+    """验证未命中引用 ID 时仍保留随包原文与空字符串。"""
     references = [
         MessagePlatformMessageReference(content="正文", title="无外部标识"),
         MessagePlatformMessageReference(
@@ -147,24 +147,25 @@ async def test_non_lookup_references_do_not_require_database() -> None:
         MessagePlatformMessageReference(),
     ]
 
-    async with AsyncSession() as db:
-        assert (
-            await resolve_message_references(
+    async with database_factory(tables=_DATABASE_TABLES, foreign_keys=True) as factory:
+        async with factory() as db:
+            assert (
+                await resolve_message_references(
+                    db,
+                    uid="unbound-owner",
+                    platform_id=1,
+                    external_conversation_id="unbound-conversation",
+                    references=[],
+                )
+                == []
+            )
+            resolved = await resolve_message_references(
                 db,
                 uid="unbound-owner",
                 platform_id=1,
                 external_conversation_id="unbound-conversation",
-                references=[],
+                references=references,
             )
-            == []
-        )
-        resolved = await resolve_message_references(
-            db,
-            uid="unbound-owner",
-            platform_id=1,
-            external_conversation_id="unbound-conversation",
-            references=references,
-        )
 
     assert resolved == references
     assert resolved[1].role is None

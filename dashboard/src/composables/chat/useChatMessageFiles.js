@@ -37,9 +37,17 @@ export function useChatMessageFiles({ props, t, getMessageFiles }) {
   const getAttachmentSourceUrl = path => path ? fileApi.getDownloadUrl(path, props.currentSessionId) : ''
   const getSentFileUrl = file => fileApi.resolveDownloadUrl(file?.download_url)
   const getFileObjectUrl = sourceUrl => fileObjectUrls.value.get(sourceUrl) || ''
+  const getReferenceAttachments = message => (message.message_references || [])
+    .flatMap(reference => reference.quoted_messages || [])
+    .flatMap(quote => quote.attachments || [])
   const getAttachmentImageUrls = message => (message.attachments || [])
     .filter(isImageFile)
     .map(getAttachmentSourceUrl)
+    .map(getFileObjectUrl)
+    .filter(Boolean)
+  const getReferenceImageUrls = quote => (quote?.attachments || [])
+    .filter(attachment => attachment.type === 'image')
+    .map(attachment => getAttachmentSourceUrl(attachment.path))
     .map(getFileObjectUrl)
     .filter(Boolean)
   const getSentFileImageUrls = message => getMessageFiles(message)
@@ -53,6 +61,7 @@ export function useChatMessageFiles({ props, t, getMessageFiles }) {
       const attachments = message.attachments || []
       attachments.forEach(path => urls.add(getAttachmentSourceUrl(path)))
       getMessageFiles(message).forEach(file => urls.add(getSentFileUrl(file)))
+      getReferenceAttachments(message).forEach(attachment => urls.add(getAttachmentSourceUrl(attachment.path)))
     })
     return [...urls].filter(url => url && url !== '#')
   })
@@ -62,6 +71,9 @@ export function useChatMessageFiles({ props, t, getMessageFiles }) {
       const attachments = message.attachments || []
       attachments.filter(isImageFile).forEach(path => urls.add(getAttachmentSourceUrl(path)))
       getMessageFiles(message).filter(isPreviewImage).forEach(file => urls.add(getSentFileUrl(file)))
+      getReferenceAttachments(message)
+        .filter(attachment => attachment.type === 'image')
+        .forEach(attachment => urls.add(getAttachmentSourceUrl(attachment.path)))
     })
     return [...urls].filter(url => url && url !== '#')
   })
@@ -156,6 +168,7 @@ export function useChatMessageFiles({ props, t, getMessageFiles }) {
     getSentFileUrl,
     getFileObjectUrl,
     getAttachmentImageUrls,
+    getReferenceImageUrls,
     getSentFileImageUrls,
     handleFileDownload
   }

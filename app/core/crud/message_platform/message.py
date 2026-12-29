@@ -64,6 +64,13 @@ class CRUDMessagePlatformMessage:
             external_conversation_id=message.external_conversation_id,
             external_message_id=message.external_message_id,
         )
+        message_snapshot = message.message.model_dump(
+            mode="json",
+            include={"role", "type", "content", "attachments", "attachment_types", "created_at"},
+        )
+        serialized_references = []
+        for reference in message.references:
+            serialized_references.append(reference.model_dump(mode="json"))
         stored_message = StoredMessagePlatformMessage(
             uid=uid,
             platform_id=platform_id,
@@ -72,11 +79,8 @@ class CRUDMessagePlatformMessage:
             external_conversation_id=message.external_conversation_id,
             external_sender_id=message.external_sender_id,
             external_key=external_key,
-            message=message.message.model_dump(
-                mode="json",
-                include={"role", "type", "content", "attachments", "created_at"},
-            ),
-            references=[reference.model_dump(mode="json") for reference in message.references],
+            message=message_snapshot,
+            references=serialized_references,
         )
 
         await ensure_sqlite_outer_transaction(db)

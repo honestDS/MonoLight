@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.adapters.weixin_openclaw.constants import (
     FILE_ITEM_TYPE,
@@ -269,9 +269,34 @@ async def _extract_current_message_item(
     return None, None, False
 
 
+def _get_attachment_type(item_type: int) -> Literal["image", "file"] | None:
+    """按微信消息项类型取得通用附件类型。"""
+    if item_type == IMAGE_ITEM_TYPE:
+        return "image"
+    if item_type == FILE_ITEM_TYPE:
+        return "file"
+    return None
+
+
+def _collect_attachment_type(
+    attachment_types: dict[str, Literal["image", "file"]] | None,
+    media_path: str,
+    item_type: int,
+) -> None:
+    """记录已保存媒体路径的协议附件类型。"""
+    if attachment_types is None:
+        return
+    attachment_type = _get_attachment_type(item_type)
+    if attachment_type is None:
+        return
+    attachment_types[media_path] = attachment_type
+
+
 async def extract_text_and_attachments(
     adapter: Any,
     item_list: list[dict[str, Any]] | None,
+    *,
+    attachment_types: dict[str, Literal["image", "file"]] | None = None,
 ) -> tuple[str | list[TextPart], list[str]]:
     # 逐项解析当前消息正文、语音转写和媒体附件
     if not item_list:
@@ -286,6 +311,7 @@ async def extract_text_and_attachments(
             texts.append(part)
         if media_path:
             attachments.append(media_path)
+            _collect_attachment_type(attachment_types, media_path, item_type)
         if not supported:
             logger.bind(item_type=item_type, item_keys=list(item.keys())).warning(t("LOG_WEIXIN_OPENCLAW_UNSUPPORTED_ITEM_IGNORED"))
 
@@ -305,7 +331,8 @@ async def convert_inbound_message(adapter: Any, message: dict[str, Any]) -> Weix
     item_list = message.get("item_list")
     if not isinstance(item_list, list):
         item_list = None
-    text, attachments = await extract_text_and_attachments(adapter, item_list)
+    attachment_types: dict[str, Literal["image", "file"]] = {}
+    text, attachments = await extract_text_and_attachments(adapter, item_list, attachment_types=attachment_types)
     references = extract_message_references(message)
     if not text and not attachments and not references:
         return None
@@ -314,6 +341,7 @@ async def convert_inbound_message(adapter: Any, message: dict[str, Any]) -> Weix
         message=InternalMessage.from_user_input(
             content=text,
             attachments=attachments or None,
+            attachment_types=attachment_types,
             created_at=created_at,
         ).model_copy(deep=True),
         external_message_id=extract_message_id(message),

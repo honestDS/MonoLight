@@ -147,7 +147,11 @@ def materialize_user_environment_prompts(messages: list[InternalMessage]) -> lis
 
         payload: dict[str, Any] = {"user_message": user_message}
         if message.message_references:
-            payload["message_references"] = message_references_for_model(message.message_references)
+            payload["message_references"] = message_references_for_model(
+                message.message_references,
+                attachment_inputs=message.reference_attachment_inputs,
+                media_parts=real_non_text_parts,
+            )
         if message.conversation_summary is not None:
             payload["conversation_summary"] = message.conversation_summary.content
         if message.current_session_todo is not None:
@@ -177,6 +181,7 @@ def materialize_user_environment_prompts(messages: list[InternalMessage]) -> lis
         else:
             message.content = materialized_content
         message.message_references = None
+        message.reference_attachment_inputs = None
         message.conversation_summary = None
         message.current_session_todo = None
         message.current_terminal_watch = None

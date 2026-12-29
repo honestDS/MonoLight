@@ -237,40 +237,48 @@
             class="message-references"
             :aria-label="$t('chat.message_references')"
           >
-            <CollapsibleMessageText
-              :expanded="expandedReferenceMessages.has(getDisplayKey(msg))"
-              @update:expanded="setReferenceMessageExpanded(msg, $event)"
+            <div
+              v-for="(reference, referenceIndex) in msg.message_references"
+              :key="referenceIndex"
+              class="message-reference-group"
             >
               <div
-                v-for="(reference, referenceIndex) in msg.message_references"
-                :key="referenceIndex"
-                class="message-reference-group"
+                v-if="reference.user_message && (msg.message_references.length > 1 || reference.user_message !== getMessageText(msg))"
+                class="message-reference-source"
               >
-                <div
-                  v-if="reference.user_message && (msg.message_references.length > 1 || reference.user_message !== getMessageText(msg))"
-                  class="message-reference-source"
-                >
-                  <span class="message-reference-source-label">{{ $t('chat.reference_source_message') }}</span>
-                  {{ reference.user_message }}
-                </div>
-                <blockquote
-                  v-for="(quote, quoteIndex) in reference.quoted_messages"
-                  :key="quoteIndex"
-                  class="message-reference"
+                <span class="message-reference-source-label">{{ $t('chat.reference_source_message') }}</span>
+                {{ reference.user_message }}
+              </div>
+              <blockquote
+                v-for="(quote, quoteIndex) in reference.quoted_messages"
+                :key="quoteIndex"
+                class="message-reference"
+              >
+                <CollapsibleMessageText
+                  :expanded="expandedReferenceMessages.has(getDisplayKey(msg))"
+                  @update:expanded="setReferenceMessageExpanded(msg, $event)"
                 >
                   <div v-if="quote.title" class="message-reference-title">{{ quote.title }}</div>
                   <div class="message-reference-line">
                     <span v-if="getReferenceRoleLabel(quote.role)" class="message-reference-role">{{ getReferenceRoleLabel(quote.role) }}: </span>
-                    <span v-if="quote.content === null" class="message-reference-placeholder">
+                    <span v-if="quote.content === null && !quote.attachments?.length" class="message-reference-placeholder">
                       {{ $t('chat.reference_content_unavailable') }}
                     </span>
-                    <span v-if="quote.content !== null" class="message-reference-text">
+                    <span v-if="quote.content !== null && (quote.content !== '' || !quote.attachments?.length)" class="message-reference-text">
                       {{ quote.content === '' ? $t('chat.reference_content_empty') : quote.content }}
                     </span>
                   </div>
-                </blockquote>
-              </div>
-            </CollapsibleMessageText>
+                </CollapsibleMessageText>
+                <ChatMessageAttachments
+                  v-if="quote.attachments?.length"
+                  class="message-reference-attachments"
+                  :files="quote.attachments.map(toReferenceAttachment)"
+                  :preview-urls="getReferenceImageUrls(quote)"
+                  @image-load="handleImageLoad"
+                  @download="handleFileDownload"
+                />
+              </blockquote>
+            </div>
           </div>
 
           <ChatMessageAttachments
@@ -394,6 +402,7 @@ const {
   getSentFileUrl,
   getFileObjectUrl,
   getAttachmentImageUrls,
+  getReferenceImageUrls,
   getSentFileImageUrls,
   handleFileDownload
 } = useChatMessageFiles({ props, t, getMessageFiles })
@@ -407,6 +416,10 @@ const toUserAttachment = (path, index) => {
     objectUrl: getFileObjectUrl(sourceUrl)
   }
 }
+const toReferenceAttachment = (attachment, index) => ({
+  ...toUserAttachment(attachment.path, index),
+  isImage: attachment.type === 'image'
+})
 const toSentAttachment = (file) => {
   const sourceUrl = getSentFileUrl(file)
   return {

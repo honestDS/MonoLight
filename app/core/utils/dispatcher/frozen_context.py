@@ -58,6 +58,15 @@ def load_frozen_context_messages(messages: Any) -> list[InternalMessage] | None:
     return [InternalMessage.model_validate(item) for item in serialize_frozen_context_messages(messages)]
 
 
+def _has_reference_attachments(message: InternalMessage) -> bool:
+    """检查消息引用中的附件存在性。"""
+    for reference in message.message_references or []:
+        for quote in reference.quoted_messages:
+            if quote.attachments:
+                return True
+    return False
+
+
 def _select_frozen_compaction_segment(
     messages: list[InternalMessage],
     *,
@@ -71,9 +80,17 @@ def _select_frozen_compaction_segment(
     protected_user_index = None
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
-        if message.role == MessageRole.USER:
-            if isinstance(message.content, list) or message.attachments:
-                protected_user_index = index
+        if message.role != MessageRole.USER:
+            continue
+        has_reference_attachments = _has_reference_attachments(message)
+        if isinstance(message.content, list) or message.attachments or has_reference_attachments:
+            protected_user_index = index
+        break
+
+    # 当前请求已准备的引用附件随源消息保留。
+    for index, message in enumerate(messages):
+        if message.role == MessageRole.USER and message.reference_attachment_inputs:
+            protected_user_index = index
             break
 
     index = 0

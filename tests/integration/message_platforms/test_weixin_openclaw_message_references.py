@@ -307,7 +307,7 @@ async def test_converted_inbound_and_send_receipt_snapshots_resolve_id_only_refe
 
 
 @pytest.mark.asyncio
-async def test_converted_inline_reference_content_skips_lookup_and_preserves_empty_text() -> None:
+async def test_converted_inline_reference_content_preserves_text_and_empty_text(database_factory) -> None:
     """验证微信随包原文优先于查询，空正文、未知角色和独立标题均保持原值。"""
     converted = await convert_inbound_message(
         None,
@@ -330,14 +330,15 @@ async def test_converted_inline_reference_content_skips_lookup_and_preserves_emp
     assert converted is not None
     references = converted.platform_messages[0].references
 
-    async with AsyncSession() as db:
-        resolved = await resolve_message_references(
-            db,
-            uid="unbound-owner",
-            platform_id=999,
-            external_conversation_id=_PEER_A,
-            references=references,
-        )
+    async with database_factory(tables=_DATABASE_TABLES, foreign_keys=True) as factory:
+        async with factory() as db:
+            resolved = await resolve_message_references(
+                db,
+                uid="unbound-owner",
+                platform_id=999,
+                external_conversation_id=_PEER_A,
+                references=references,
+            )
 
     assert [
         (

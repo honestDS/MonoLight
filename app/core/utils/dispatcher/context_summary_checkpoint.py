@@ -29,6 +29,17 @@ def _is_after_fixed_upper(
     return message.id > fixed_upper_message_id
 
 
+def _has_user_media(message: InternalMessage) -> bool:
+    """判断用户消息是否包含媒体内容或带附件的引用消息。"""
+    if message.attachments or isinstance(message.content, list):
+        return True
+    for reference in message.message_references or []:
+        for quote in reference.quoted_messages:
+            if quote.attachments:
+                return True
+    return False
+
+
 def _find_completed_tool_result_boundary(
     messages: list[InternalMessage],
     *,
@@ -45,9 +56,9 @@ def _find_completed_tool_result_boundary(
             continue
         if message.role == MessageRole.SYSTEM or is_context_summary_message(message):
             continue
+        if message.role == MessageRole.USER and _has_user_media(message):
+            break
         if message.role == MessageRole.USER:
-            if message.attachments or isinstance(message.content, list):
-                break
             continue
         if message.role == MessageRole.ASSISTANT and message.tool_calls:
             tool_call_ids = {tool_call.id for tool_call in message.tool_calls if tool_call.id}

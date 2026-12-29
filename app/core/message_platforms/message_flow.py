@@ -182,13 +182,22 @@ async def _build_internal_message_references(
                 references=resolved_references,
             )
 
+        for original_reference, resolved_reference in zip(platform_message.references, resolved_references):
+            copied_attachments = []
+            for attachment in resolved_reference.attachments:
+                copied_attachments.append(attachment.model_copy(deep=True))
+            original_reference.attachments = copied_attachments
         quoted_messages: list[InternalQuotedMessage] = []
         for reference in resolved_references:
+            quoted_attachments = []
+            for attachment in reference.attachments:
+                quoted_attachments.append(attachment.model_copy(deep=True))
             quoted_messages.append(
                 InternalQuotedMessage(
                     role=reference.role,
                     content=reference.content,
                     title=reference.title,
+                    attachments=quoted_attachments,
                 )
             )
         message_references.append(
@@ -285,6 +294,14 @@ async def submit_message_platform_input(
         platform_id=platform_id,
         platform_messages=accepted_platform_messages,
     )
+    for stored_message, platform_message in zip(stored_messages, accepted_platform_messages):
+        references = []
+        for reference in platform_message.references:
+            references.append(reference.model_dump(mode="json"))
+        if stored_message.references == references:
+            continue
+        stored_message.references = references
+        db.add(stored_message)
     initial_message, work, submission_status, confirmation_update_events = await session_reply_queue_manager.submit_user_message(
         db,
         uid=uid,

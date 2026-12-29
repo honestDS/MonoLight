@@ -1730,6 +1730,33 @@
     min-width: 0;
   }
 
+  .message-reference-attachments {
+    width: max-content;
+    max-width: 100%;
+    margin: 4px 0 0;
+    gap: 4px;
+
+    .message-attachments {
+      max-width: 100%;
+      gap: 4px;
+    }
+
+    .message-sent-images .message-attachment-item {
+      width: 64px;
+      height: 64px;
+      flex: 0 0 64px;
+    }
+
+    .message-sent-documents {
+      width: min(260px, 100%);
+
+      .message-attachment-item {
+        max-width: 100%;
+        flex: 0 1 260px;
+      }
+    }
+  }
+
   blockquote.message-reference {
     min-width: 0;
     max-width: 100%;
