@@ -533,11 +533,24 @@ class CRUDMessage(CRUDBase[Message, MessageCreate, MessageCreate]):
         before_message_id: int | None = None,
         limit: int = 500,
     ) -> list[Message]:
-        # 负责在用户全部主会话中倒序分页读取有正文的用户与助手文本。
+        # 负责在用户全部主会话中倒序分页读取带正文、附件或引用的用户与助手消息。
         if not 1 <= limit <= 500:
             raise ValueError(t(ERR_VALUE_MUST_BE_BETWEEN, field="limit", minimum=1, maximum=500))
 
-        stmt = select(Message).where(Message.uid == uid).where(Message.work_id.is_(None)).where(Message.type == MessageType.TEXT).where(Message.role.in_((MessageRole.USER, MessageRole.ASSISTANT))).where(Message.content.is_not(None)).where(func.trim(Message.content) != "")
+        stmt = (
+            select(Message)
+            .where(Message.uid == uid)
+            .where(Message.work_id.is_(None))
+            .where(Message.type == MessageType.TEXT)
+            .where(Message.role.in_((MessageRole.USER, MessageRole.ASSISTANT)))
+            .where(
+                or_(
+                    func.trim(Message.content) != "",
+                    Message.attachments[0].as_string().is_not(None),
+                    Message.message_references[0].as_string().is_not(None),
+                )
+            )
+        )
         if before_message_id is not None:
             stmt = stmt.where(Message.id < before_message_id)
 

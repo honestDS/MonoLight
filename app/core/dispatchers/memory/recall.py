@@ -97,7 +97,7 @@ async def run_memory_recall_precheck(
             _log_failure(context, "orphan_tool_dedupe_record")
             return build_result(context, "failed", "orphan_tool_dedupe_record")
 
-        # 无有效用户文字属于正常完成，避免重复预检。
+        # 按本轮用户正文、附件和引用判断预检查范围。
         if get_precheck_user_input(context.messages) is None:
             return build_result(context, "completed")
 

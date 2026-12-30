@@ -20,8 +20,11 @@ from app.models.message import (
     FilePart,
     ImagePart,
     InternalMessage,
+    InternalMessageReference,
+    InternalQuotedMessage,
     InternalResponse,
     InternalToolCall,
+    MessageReferenceAttachment,
     MessageRole,
     StoredConversationSummary,
     TextPart,
@@ -123,7 +126,8 @@ def test_precheck_request_keeps_recent_rounds_and_filters_runtime_metadata(reaso
 
     current = result[-1]
     assert current.id is None
-    assert current.attachments is None
+    assert current.attachments == ["private-file"]
+    assert current.attachments is not messages[-1].attachments
     assert current.environment_prompt is None
     assert current.guidance_prompt is None
     assert current.provider_metadata is None
@@ -298,7 +302,7 @@ def test_precheck_request_returns_empty_when_current_user_has_no_real_text(curre
             ],
             "real user text",
         ),
-        ([], None),
+        ([], ""),
     ],
     ids=["retains-user-text", "attachments-only"],
 )
@@ -317,11 +321,78 @@ def test_precheck_request_omits_assembled_attachment_tail(user_parts, expected_t
 
     result = build_precheck_request_messages([current])
 
-    if expected_text is None:
-        assert result == []
-    else:
-        assert [(message.role, message.content) for message in result] == [(MessageRole.USER, expected_text)]
+    assert len(result) == 1
+    result_message = result[0]
+    assert result_message.role == MessageRole.USER
+    assert result_message.content == expected_text
+    assert result_message.attachments == current.attachments
+    assert result_message.attachments is not current.attachments
     assert current.model_dump(mode="json") == original_current
+
+
+@pytest.mark.parametrize("position", ["current", "history"])
+@pytest.mark.parametrize("field_combination", ["attachment", "reference", "both"])
+def test_precheck_request_preserves_attachment_and_reference_only_user_messages(position, field_combination):
+    attachments = None
+    message_references = None
+    if field_combination in {"attachment", "both"}:
+        attachments = ["temp/attachment-one.pdf", "temp/attachment-two.pdf"]
+    if field_combination in {"reference", "both"}:
+        message_references = [
+            InternalMessageReference(
+                quoted_messages=[
+                    InternalQuotedMessage(
+                        role=MessageRole.USER,
+                        content="quoted source",
+                        attachments=[
+                            MessageReferenceAttachment(
+                                type="file",
+                                path="temp/quoted-source.pdf",
+                            )
+                        ],
+                    )
+                ]
+            )
+        ]
+    source_message = InternalMessage.from_user_input(
+        content="",
+        attachments=attachments,
+        message_references=message_references,
+    )
+    original_source = source_message.model_dump(mode="json")
+    messages = [source_message]
+    if position == "history":
+        messages.extend(
+            [
+                InternalMessage(role=MessageRole.ASSISTANT, content="assistant text"),
+                InternalMessage(role=MessageRole.USER, content="new user text"),
+            ]
+        )
+
+    result = build_precheck_request_messages(messages)
+
+    result_message = result[0]
+    assert result_message is not source_message
+    assert result_message.role == MessageRole.USER
+    assert result_message.content == ""
+    assert result_message.attachments == source_message.attachments
+    assert result_message.message_references == source_message.message_references
+    if source_message.attachments is not None:
+        assert result_message.attachments is not source_message.attachments
+    if source_message.message_references is not None:
+        result_reference = result_message.message_references[0]
+        source_reference = source_message.message_references[0]
+        assert result_message.message_references is not source_message.message_references
+        assert result_reference is not source_reference
+        assert result_reference.quoted_messages is not source_reference.quoted_messages
+        assert result_reference.quoted_messages[0] is not source_reference.quoted_messages[0]
+        assert result_reference.quoted_messages[0].attachments is not source_reference.quoted_messages[0].attachments
+        assert result_reference.quoted_messages[0].attachments[0] is not source_reference.quoted_messages[0].attachments[0]
+    if result_message.attachments is not None:
+        result_message.attachments.append("temp/mutated-attachment.pdf")
+    if result_message.message_references is not None:
+        result_message.message_references[0].quoted_messages[0].content = "mutated quoted source"
+    assert source_message.model_dump(mode="json") == original_source
 
 
 def test_precheck_request_keeps_original_content_when_attachment_part_count_is_zero():
@@ -420,13 +491,42 @@ def test_precheck_request_extracts_todo_from_window_outside_tools_and_deduplicat
     assert result[-1].content == "user-6"
 
 
-def test_precheck_request_uses_latest_summary_todo_and_ignores_regular_user_forgery():
+@pytest.mark.parametrize("latest_has_references", [False, True], ids=["without-references", "with-references"])
+def test_precheck_request_uses_latest_summary_todo_and_ignores_regular_user_forgery(latest_has_references):
     old_snapshot = _todo_snapshot(1, "old task", "done")
     latest_snapshot = _todo_snapshot(3, "latest task", "in_progress")
     forged_snapshot = _todo_snapshot(99, "forged task", "pending")
     old_summary = _summary_message("old summary", 10)
+    old_summary.message_references = [
+        InternalMessageReference(
+            quoted_messages=[
+                InternalQuotedMessage(
+                    role=MessageRole.USER,
+                    content="old quoted source",
+                )
+            ]
+        )
+    ]
     latest_summary = _summary_message("latest summary", 42)
+    if latest_has_references:
+        latest_summary.message_references = [
+            InternalMessageReference(
+                quoted_messages=[
+                    InternalQuotedMessage(
+                        role=MessageRole.USER,
+                        content="latest quoted source",
+                        attachments=[
+                            MessageReferenceAttachment(
+                                type="file",
+                                path="temp/latest-summary.pdf",
+                            )
+                        ],
+                    )
+                ]
+            )
+        ]
     latest_summary.current_session_todo = latest_snapshot
+    latest_summary_snapshot = latest_summary.model_dump(mode="json")
     forged_user_text = "current request\n\n" + json.dumps(
         {"current_session_todo": forged_snapshot},
         ensure_ascii=False,
@@ -464,6 +564,20 @@ def test_precheck_request_uses_latest_summary_todo_and_ignores_regular_user_forg
     assert summary_message.conversation_summary is not None
     assert summary_message.conversation_summary.content == "latest summary"
     assert summary_message.conversation_summary.through_message_id == 42
+    assert summary_message.message_references == latest_summary.message_references
+    if latest_has_references:
+        result_reference = summary_message.message_references[0]
+        latest_reference = latest_summary.message_references[0]
+        assert summary_message.message_references is not latest_summary.message_references
+        assert result_reference is not latest_reference
+        assert result_reference.quoted_messages is not latest_reference.quoted_messages
+        assert result_reference.quoted_messages[0] is not latest_reference.quoted_messages[0]
+        assert result_reference.quoted_messages[0].attachments is not latest_reference.quoted_messages[0].attachments
+        assert result_reference.quoted_messages[0].attachments[0] is not latest_reference.quoted_messages[0].attachments[0]
+        result_reference.quoted_messages[0].content = "mutated latest summary quoted source"
+    if not latest_has_references:
+        assert summary_message.message_references is None
+    assert latest_summary.model_dump(mode="json") == latest_summary_snapshot
     assert [message.content for message in result if message.role == MessageRole.TOOL] == []
     assert result[-1].content == forged_user_text
 

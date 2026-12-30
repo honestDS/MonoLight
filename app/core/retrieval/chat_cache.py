@@ -18,7 +18,7 @@ from app.models.profile import ProfileConfig
 
 
 def build_chat_history_chunks(raw_messages: list[Message]) -> list[RetrievalChunk]:
-    """筛选主会话用户与助手正文，提取可检索内容并按消息标识倒序生成片段。"""
+    """筛选主会话用户与助手的正文、引用及附件路径，提取可检索内容并按消息标识倒序生成片段。"""
     recallable_messages = []
     raw_messages_by_id = {}
     for message in raw_messages:
@@ -32,7 +32,9 @@ def build_chat_history_chunks(raw_messages: list[Message]) -> list[RetrievalChun
         if internal_message.id is None:
             continue
         try:
-            content = message_token_text(internal_message).strip()
+            content_parts = [message_token_text(internal_message)]
+            content_parts.extend(internal_message.attachments or [])
+            content = "\n".join(content_parts).strip()
         except Exception:
             continue
         if not content:
