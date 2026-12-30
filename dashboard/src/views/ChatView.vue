@@ -140,6 +140,7 @@
         :reply-running="isReplyRunning"
         :hide-empty-tip="!currentSessionId"
         @audit-decision="handleAuditDecision"
+        @quote-message="handleQuoteMessage"
       />
 
       <div class="input-area" @transitionend.self="handleWelcomeExitTransitionEnd">
@@ -216,6 +217,11 @@
 
           <div class="input-controls">
             <div ref="chatInputBoxRef" class="chat-input-box">
+              <ChatComposerReference
+                v-if="quotedMessage && !isCurrentSessionReadOnly"
+                :quote="quotedMessage"
+                @cancel="clearQuotedMessage"
+              />
               <!-- 自定义附件展示区域（取代 el-upload 原生列表） -->
               <div class="upload-container" v-show="uploadFileList.length > 0">
                 <div class="custom-upload-list">
@@ -396,6 +402,7 @@
                   :autosize="{ minRows: 1, maxRows: 6 }"
                   class="chat-input"
                   :resize="'none'"
+                  ref="chatInputRef"
                 />
 
                 <div class="action-btn-container">
@@ -465,6 +472,7 @@ import { ChatLineSquare, Delete, InfoFilled, Plus, Refresh, Folder, ArrowDown, U
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import ChatMessageList from '../components/ChatMessageList.vue'
+import ChatComposerReference from '../components/ChatComposerReference.vue'
 import ChatRequestMetadata from '../components/ChatRequestMetadata.vue'
 import SessionTodoPanel from '../components/SessionTodoPanel.vue'
 import HelpTooltip from '../components/HelpTooltip.vue'
@@ -552,8 +560,10 @@ const {
   currentSessionGoalMode,
   currentSessionMaxTurns,
   currentTodoPlan,
+  quotedMessage,
   loadSessions,
   handleDeleteSession,
+  clearQuotedMessage,
   stopReply
 } = chat
 
@@ -608,11 +618,13 @@ const newSessionSettingsPending = computed(() => !currentSessionId.value && (pro
 
 const {
   uploadTriggerRef,
+  chatInputRef,
   openUploadPicker,
   guidanceSubmitting,
   showStopReply,
   actionButtonLabel,
   handleAuditDecision,
+  handleQuoteMessage,
   uploadFileList,
   handleUpload,
   handleRemoveCustomFile,

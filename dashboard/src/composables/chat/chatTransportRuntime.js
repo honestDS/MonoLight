@@ -61,13 +61,17 @@ export const sendHttpNonStream = async ({
   showToolCalls,
   showReasoning,
   goalMode,
-  maxTurns
+  maxTurns,
+  messageReferences
 }) => {
   const payload = {
     message,
     session_id: sessionId || null,
     attachments: attachments || null,
     request_id: requestId
+  }
+  if (Array.isArray(messageReferences) && messageReferences.length > 0) {
+    payload.message_references = messageReferences
   }
   if (profileOverrideId !== null && profileOverrideId !== undefined) {
     payload.profile_override_id = profileOverrideId
@@ -571,7 +575,7 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
     ...options
   })
 
-  const wsSend = async ({ message, sessionId, attachments, requestId, profileOverrideId, enableMarkdown, showToolCalls, showReasoning, goalMode, maxTurns, historyMessageId = 0, callbacks = {} }) => {
+  const wsSend = async ({ message, sessionId, attachments, requestId, profileOverrideId, enableMarkdown, showToolCalls, showReasoning, goalMode, maxTurns, messageReferences, historyMessageId = 0, callbacks = {} }) => {
     if (transportMode.value !== 'ws') return false
     const operationGeneration = transportGeneration
     const token = getToken()
@@ -621,6 +625,9 @@ export function createChatTransport({ wsManager, api, getToken, reportError, tra
       history_message_id: historyMessageId,
       attachments: attachments || null,
       request_id: requestId
+    }
+    if (Array.isArray(messageReferences) && messageReferences.length > 0) {
+      wsData.message_references = messageReferences
     }
     if (profileOverrideId !== null && profileOverrideId !== undefined) {
       wsData.profile_override_id = profileOverrideId

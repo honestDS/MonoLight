@@ -23,7 +23,7 @@ from app.core.session_reply_queue.manager import (
     is_submission_queued,
     session_reply_queue_manager,
 )
-from app.models.message import MessageRole
+from app.models.message import InternalMessageReference, MessageRole
 from app.schemas.response import (
     FinishReason,
     LLMChoice,
@@ -49,6 +49,7 @@ class WebSocketChatAdapter(BaseChatAdapter):
         request_id: str | None = None,
         actor_uid: str | None = None,
         actor_username: str | None = None,
+        message_references: list[InternalMessageReference] | None = None,
     ) -> AsyncGenerator[dict[str, Any]]:
         # 校验消息并提交回复工作，依次交付输入回执、确认事件和回复流，转换错误响应。
         if not session_id:
@@ -63,6 +64,7 @@ class WebSocketChatAdapter(BaseChatAdapter):
                 profile=profile,
                 message=message,
                 attachments=attachments,
+                message_references=message_references,
                 source="ws",
                 request_id=request_id,
                 actor_uid=actor_uid,

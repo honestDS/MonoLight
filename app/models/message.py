@@ -364,6 +364,7 @@ class MessageResponse(MessageBase):
 class ChatCompletionRequest(BaseModel):
     message: str | list[VoiceTextPart | TextPart | ImagePart | AudioPart | FilePart | MessagePart]
     attachments: list[str] | None = None
+    message_references: list[InternalMessageReference] | None = None
     session_id: str | None = None
     request_id: str | None = None
     stream: bool | None = False

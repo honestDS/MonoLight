@@ -24,6 +24,7 @@ import { useChatSessionEvents } from './useChatSessionEvents.js'
 import { useChatHttpSend } from './useChatHttpSend.js'
 import { useChatWebSocketSend } from './useChatWebSocketSend.js'
 import { useChatStreamResume } from './useChatStreamResume.js'
+import { useChatMessageReferences } from './useChatMessageReferences.js'
 import {
   formatTimestamp,
   getMessageTimestamp,
@@ -116,6 +117,11 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
   const isCurrentSessionReadOnly = computed(() => {
     const source = currentSession.value?.source
     return Boolean(source && !['http', 'ws'].includes(source))
+  })
+  const messageReferences = useChatMessageReferences({
+    currentUid,
+    currentSessionId: sessionManager.currentSessionId,
+    isCurrentSessionReadOnly
   })
   const chatDrafts = useChatDrafts({
     inputMsg: chatState.inputMsg,
@@ -355,6 +361,7 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     sessionManager,
     transport,
     attachments,
+    takeMessageReferences: messageReferences.takeMessageReferences,
     enableMarkdownDefault,
     newSessionProfileOverrideId,
     currentSessionShowToolCalls,
@@ -424,7 +431,9 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
   const enqueueMessage = (text, queuedAttachments = []) => {
     if (isStopping.value) return
     if (sendOptions.rejectReadOnlySession()) return
+    if (!text.trim() && queuedAttachments.length === 0) return
 
+    const references = messageReferences.takeMessageReferences(text)
     const userMsgId = Date.now() + Math.random()
     const attachmentsToSent = queuedAttachments.map(a => a.path)
     chatState.addMessage({
@@ -432,14 +441,15 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
       role: 'user',
       content: text,
       attachments: attachmentsToSent,
+      message_references: references,
       created_at: Date.now() / 1000
     })
     nextTick(() => chatState.scrollToBottom())
 
     if (transport.transportMode.value === 'ws') {
-      wsSend(text, attachmentsToSent, userMsgId)
+      wsSend(text, attachmentsToSent, userMsgId, references)
     } else {
-      httpSend(text, attachmentsToSent, userMsgId)
+      httpSend(text, attachmentsToSent, userMsgId, references)
     }
   }
 
@@ -535,6 +545,9 @@ export function useChatSession({ currentUid = ref(null) } = {}) {
     llmRequestMetadata,
     replyActivity: displayReplyActivity,
     initialHistoryLoaded,
+    quotedMessage: messageReferences.quotedMessage,
+    quoteMessage: messageReferences.quoteMessage,
+    clearQuotedMessage: messageReferences.clearQuotedMessage,
 
     // 状态 - 附件与默认设置
     attachments,

@@ -45,6 +45,7 @@ import * as chatTransportRuntime from '../src/composables/chat/chatTransportRunt
 import { useChatState } from '../src/composables/chat/useChatState.js'
 import { useChatComposer } from '../src/composables/chat/useChatComposer.js'
 import { CHAT_DRAFT_STORAGE_PREFIX, useChatDrafts } from '../src/composables/chat/useChatDrafts.js'
+import { useChatMessageReferences } from '../src/composables/chat/useChatMessageReferences.js'
 import { createSessionTaskController } from '../src/composables/chat/sessionTasks.js'
 import { defaultSessionSettings, PAGE_SIZE, SESSION_MAX_TURNS_UPPER_BOUND } from '../src/constants/index.js'
 import { loadUseConfirmDialog } from './confirmDialogHarness.js'
@@ -687,6 +688,7 @@ export const createHarness = async (t, options = {}) => {
       ...optionsForDrafts,
       storage
     }),
+    useChatMessageReferences,
     useSessionManager,
     useChatTransport,
     resolveAssistantDisplayContent: messageProcessor.resolveAssistantDisplayContent,

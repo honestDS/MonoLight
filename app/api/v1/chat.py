@@ -17,7 +17,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
+from pydantic import BaseModel, Field, StrictBool, StrictInt, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.chat_web import _response_has_background_tasks, web_chat_adapter
@@ -114,7 +114,7 @@ from app.core.utils.model_request_headers import get_model_custom_headers
 from app.core.utils.session import ensure_web_session_writable, generate_session_title, get_session_for_user
 from app.models.background_task import BackgroundTaskResponse
 from app.models.channel import resolve_model_protocol
-from app.models.message import ChatCompletionRequest, MessageRole
+from app.models.message import ChatCompletionRequest, InternalMessageReference, MessageRole
 from app.models.profile import ProfileConfig, SessionDefaultsConfig
 from app.models.session import ChatSession
 from app.providers.database import AsyncSessionLocal, get_db
@@ -139,6 +139,27 @@ def _event_matches_session(event: object, session_id: str | None, *, require_ses
     if event_session_id is None:
         return not require_session_id
     return event_session_id == session_id
+
+
+def _has_web_chat_input(message: object, attachments: object) -> bool:
+    """判断 Web 对话是否包含本次正文或附件输入。"""
+    if attachments:
+        return True
+    if isinstance(message, str):
+        return bool(message.strip())
+    if not isinstance(message, list):
+        return False
+    for part in message:
+        part_type = getattr(part, "type", None)
+        text = getattr(part, "text", None)
+        if isinstance(part, dict):
+            part_type = part.get("type")
+            text = part.get("text")
+        if part_type == "text" and isinstance(text, str) and text.strip():
+            return True
+        if part_type in {"image_url", "audio", "file"}:
+            return True
+    return False
 
 
 async def _create_new_web_session_with_profile_override(
@@ -352,6 +373,9 @@ async def chat_completions(
     if request.stream:
         return StandardResponse.error(code=400, message=ERR_CHAT_STREAM_NOT_SUPPORTED)
 
+    if not _has_web_chat_input(request.message, request.attachments):
+        raise ParameterException(ERR_CHAT_MESSAGE_OR_ATTACHMENTS_REQUIRED)
+
     # 如果 session_id 为空，直接生成并返回，由前端发起二次请求
     if not request.session_id:
         new_session_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"monolight:http:{uid}:{request.request_id}")) if request.request_id else str(uuid.uuid4())
@@ -400,6 +424,7 @@ async def chat_completions(
         uid=owner_uid,
         session_id=request.session_id,
         attachments=request.attachments,
+        message_references=request.message_references,
         request_id=request.request_id,
         actor_uid=uid,
         actor_username=getattr(current_user, "username", None),
@@ -756,12 +781,25 @@ async def chat_websocket(
             session_id = data.get("session_id")
             attachments = data.get("attachments")
             request_id = data.get("request_id")
+            try:
+                message_references = TypeAdapter(list[InternalMessageReference] | None).validate_python(data.get("message_references"))
+            except ValidationError as exc:
+                await send_chat_json(
+                    websocket,
+                    {
+                        "type": "error",
+                        "message": str(exc),
+                        "session_id": session_id or state.current_session_id,
+                        "request_id": request_id,
+                    },
+                )
+                continue
             profile_override_id = data.get("profile_override_id")
             history_message_id = data.get("history_message_id")
             if type(history_message_id) is not int or history_message_id < 0:
                 history_message_id = 0
 
-            if not message and not attachments:
+            if not _has_web_chat_input(message, attachments):
                 await send_chat_json(
                     websocket,
                     {
@@ -914,6 +952,7 @@ async def chat_websocket(
                         profile=profile,
                         message=message,
                         attachments=attachments,
+                        message_references=message_references,
                         source="ws",
                         request_id=request_id,
                     )

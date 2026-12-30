@@ -23,7 +23,7 @@ from app.core.session_reply_queue.manager import (
     session_reply_queue_manager,
 )
 from app.core.utils.session import ensure_web_session_writable
-from app.models.message import MessageRole
+from app.models.message import InternalMessageReference, MessageRole
 from app.schemas.response import (
     FinishReason,
     LLMChoice,
@@ -97,6 +97,7 @@ class WebChatAdapter(BaseChatAdapter):
         request_id: str | None = None,
         actor_uid: str | None = None,
         actor_username: str | None = None,
+        message_references: list[InternalMessageReference] | None = None,
     ) -> dict[str, Any]:
         # 校验会话和初始消息后提交回复工作，并返回入队回执与确认事件。
         if not session_id:
@@ -115,6 +116,7 @@ class WebChatAdapter(BaseChatAdapter):
             profile=profile,
             message=message,
             attachments=attachments,
+            message_references=message_references,
             source="http",
             stream_requested=False,
             context_summary_events_requested=False,
@@ -141,6 +143,7 @@ class WebChatAdapter(BaseChatAdapter):
         request_id: str | None = None,
         actor_uid: str | None = None,
         actor_username: str | None = None,
+        message_references: list[InternalMessageReference] | None = None,
     ):
         # 提交消息并等待完整回复，补充待办和确认状态，并转换业务及运行错误响应。
         if not session_id:
@@ -161,6 +164,7 @@ class WebChatAdapter(BaseChatAdapter):
                 profile=profile,
                 message=message,
                 attachments=attachments,
+                message_references=message_references,
                 source="http",
                 request_id=request_id,
                 actor_uid=actor_uid,

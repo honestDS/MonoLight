@@ -18,6 +18,9 @@
         <div class="message-list-item" :key="getDisplayKey(msg)" :data-message-key="getDisplayKey(msg)">
           <div
             :class="['message-item', getMessageClass(msg.role), { queued: msg.status === 'queued', guidance: msg.type === 'guidance' }]"
+            :tabindex="getMessageQuote(msg) ? 0 : undefined"
+            @contextmenu="handleMessageContextMenu($event, msg)"
+            @keydown="handleMessageMenuKeydown($event, msg)"
           >
         <template v-if="msg.type === 'guidance'">
           <div class="message-header">
@@ -290,10 +293,21 @@
             @download="handleFileDownload"
           />
         </template>
+        <ChatMessageActions
+          :quote="getMessageQuote(msg)"
+          :read-only="currentSessionReadOnly"
+          @quote-message="emit('quote-message', $event)"
+        />
           </div>
         </div>
       </template>
     </VList>
+    <ChatMessageContextMenu
+      ref="messageContextMenu"
+      :current-session-id="currentSessionId"
+      :current-session-read-only="currentSessionReadOnly"
+      @quote-message="emit('quote-message', $event)"
+    />
     <div v-if="!currentSessionId && messages.length === 0 && !hideEmptyTip" class="empty-chat">
       <p>{{ $t('chat.empty_chat_tip') }}</p>
     </div>
@@ -335,6 +349,8 @@ import VirtualizedCode from './VirtualizedCode.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import CollapsibleMessageText from './CollapsibleMessageText.vue'
 import ChatMessageAttachments from './ChatMessageAttachments.vue'
+import ChatMessageContextMenu from './ChatMessageContextMenu.vue'
+import ChatMessageActions from './ChatMessageActions.vue'
 import {
   formatTimestamp,
   getMessageTimestamp,
@@ -345,6 +361,7 @@ import { getMessageListScrollState, getReasoningCollapseName, isFollowableLlmOut
 import { useChatMessagePresentation } from '../composables/chat/useChatMessagePresentation.js'
 import { useChatAuditConfirmation } from '../composables/chat/useChatAuditConfirmation.js'
 import { useChatMessageFiles } from '../composables/chat/useChatMessageFiles.js'
+import { buildQuotedMessage, isMessageContextTarget } from '../utils/chatMessageReferences.js'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
@@ -361,7 +378,7 @@ const props = defineProps({
   replyActivity: { type: Object, default: null },
   hideEmptyTip: { type: Boolean, default: false }
 })
-const emit = defineEmits(['update:activeCollapse', 'audit-decision'])
+const emit = defineEmits(['update:activeCollapse', 'audit-decision', 'quote-message'])
 const { t } = useI18n()
 const {
   renderMarkdown,
@@ -431,6 +448,30 @@ const toSentAttachment = (file) => {
     objectUrl: getFileObjectUrl(sourceUrl),
     sizeLabel: formatFileSize(file.size)
   }
+}
+const getMessageQuote = (message) => {
+  let text = message.content
+  let files = []
+  if (message.role === 'assistant') {
+    text = getMessageText(message)
+    files = getMessageFiles(message)
+  }
+  return buildQuotedMessage(message, text, files)
+}
+const messageContextMenu = ref(null)
+const openMessageMenu = (event, message) => {
+  const quote = getMessageQuote(message)
+  if (!quote) return
+  messageContextMenu.value?.open(event, quote)
+}
+const handleMessageContextMenu = (event, message) => {
+  if (!isMessageContextTarget(event)) return
+  openMessageMenu(event, message)
+}
+const handleMessageMenuKeydown = (event, message) => {
+  if (event.target !== event.currentTarget) return
+  if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+  openMessageMenu(event, message)
 }
 const virtualList = ref(null)
 const maintainScrollPosition = ref(false)
