@@ -1,7 +1,7 @@
 """
 记忆召回请求调度模块。
 
-负责前置记忆召回的文字、摘要、待办与近期对话组装，选择辅助渠道，
+负责前置记忆召回的文字、附件路径、引用、摘要、待办与近期对话组装，选择辅助渠道，
 准备模型请求并记录独立用量，承接辅助响应的正文片段与输出元数据。
 主对话生成由交互流程承接。
 """
@@ -47,7 +47,7 @@ from app.core.utils.request_token_baseline import (
     merge_session_cache_token_totals,
 )
 from app.models.channel import resolve_model_protocol
-from app.models.message import InternalConversationSummary, InternalMessage, MessageRole, TextPart
+from app.models.message import InternalConversationSummary, InternalMessage, InternalMessageReference, MessageRole, TextPart
 from app.providers.llm.client import LLMClient
 
 from .types import MemoryRecallContext
@@ -71,13 +71,13 @@ def _precheck_message_text(message: InternalMessage) -> str:
 
 
 def get_precheck_user_input(messages: list[InternalMessage]) -> tuple[int, str] | None:
-    # 返回最近实际用户文字及其消息索引。
+    # 识别最近实际用户消息，返回其原始文字及消息索引，并将附件或引用消息纳入召回边界。
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.role != MessageRole.USER or is_context_summary_message(message):
             continue
         text = _precheck_message_text(message)
-        if not text.strip():
+        if not text.strip() and not message.attachments and not message.message_references:
             return None
         return index, text
     return None
@@ -96,12 +96,14 @@ def build_precheck_request_messages(
 
     latest_summary: InternalConversationSummary | None = None
     latest_summary_user_text: str | None = None
+    latest_summary_references: list[InternalMessageReference] | None = None
     latest_todo: dict[str, object] | None = None
     for message in messages[: current_index + 1]:
         if is_context_summary_message(message):
             summary = message.conversation_summary.model_copy(deep=True)
             latest_summary = summary
             latest_summary_user_text = None
+            latest_summary_references = deepcopy(message.message_references)
             if message.content is not None:
                 latest_summary_user_text = _precheck_message_text(message)
             message_todo = parse_session_todo_snapshot(message.current_session_todo)
@@ -116,9 +118,12 @@ def build_precheck_request_messages(
     if selected_todo is None:
         selected_todo = latest_todo
 
+    current_source_message = messages[current_index]
     current_message = InternalMessage(
         role=MessageRole.USER,
         content=current_user_text,
+        attachments=deepcopy(current_source_message.attachments),
+        message_references=deepcopy(current_source_message.message_references),
     )
     summary_message = None
     if latest_summary is not None:
@@ -126,6 +131,7 @@ def build_precheck_request_messages(
             role=MessageRole.USER,
             content=latest_summary_user_text,
             conversation_summary=latest_summary,
+            message_references=latest_summary_references,
         )
     todo_message = (
         InternalMessage(
@@ -140,12 +146,14 @@ def build_precheck_request_messages(
         else None
     )
 
-    def build_history_message(message: InternalMessage) -> InternalMessage | None:
-        # 复制用于预检查的对话文本及助手元数据。
+    def _build_history_message(message: InternalMessage) -> InternalMessage | None:
+        # 复制用于预检查的对话内容、用户附件引用及助手元数据。
         text = _precheck_message_text(message)
         if message.role == MessageRole.ASSISTANT and isinstance(message.content, str):
             text = parse_assistant_files_content(text)
-        if not text.strip():
+        if message.role == MessageRole.ASSISTANT and not text.strip():
+            return None
+        if message.role == MessageRole.USER and not text.strip() and not message.attachments and not message.message_references:
             return None
         if message.role == MessageRole.ASSISTANT:
             return InternalMessage(
@@ -154,7 +162,12 @@ def build_precheck_request_messages(
                 reasoning_content=message.reasoning_content,
                 provider_metadata=deepcopy(message.provider_metadata),
             )
-        return InternalMessage(role=message.role, content=text)
+        return InternalMessage(
+            role=message.role,
+            content=text,
+            attachments=deepcopy(message.attachments),
+            message_references=deepcopy(message.message_references),
+        )
 
     history_limit = max(0, MEMORY_RECALL_PRECHECK_MAX_USER_TURNS - 1)
     user_indices = [index for index in range(current_index) if messages[index].role == MessageRole.USER and not is_context_summary_message(messages[index])]
@@ -166,7 +179,7 @@ def build_precheck_request_messages(
         for message in messages[start_index:end_index]:
             if message.role not in {MessageRole.USER, MessageRole.ASSISTANT} or is_context_summary_message(message):
                 continue
-            history_message = build_history_message(message)
+            history_message = _build_history_message(message)
             if history_message is not None:
                 history_round.append(history_message)
         history_rounds.append(history_round)
@@ -243,10 +256,10 @@ async def prepare_request_messages(
         ]
     request_messages = []
     for message in precheck_messages:
-        if message.conversation_summary is not None:
+        if is_main_context and (message.conversation_summary is not None or message.attachments or message.message_references):
             request_messages.append(materialize_user_environment_prompts([message])[0])
-        else:
-            request_messages.append(message.model_copy(deep=True))
+            continue
+        request_messages.append(message.model_copy(deep=True))
     model_entry = context.auxiliary_model_entry
     auxiliary_params = context.auxiliary_params
     protocol = resolve_model_protocol(model_entry)

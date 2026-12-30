@@ -205,9 +205,9 @@ async def test_chat_history_recall_strips_assistant_files_without_mutating_persi
     business_message.attachments = ["/tmp/business-source.txt"]
     messages = (assistant_message, user_message, business_message)
     expected_contents = {
-        1: "assistant needle body",
-        2: user_json_content,
-        3: business_json_content,
+        1: "assistant needle body\n/tmp/assistant-source.txt",
+        2: user_json_content + "\n/tmp/user-source.txt",
+        3: business_json_content + "\n/tmp/business-source.txt",
     }
     original_db_values = {message.id: (message.content, message.attachments) for message in messages}
 
@@ -549,3 +549,171 @@ async def test_chat_history_recall_cache_savepoint_does_not_commit_outer_transac
             committed_tokens = (await independent_db.scalars(select(ChatHistorySearchToken).where(ChatHistorySearchToken.uid == "user-1"))).all()
             assert {token.message_id for token in committed_tokens} == history_message_ids
             assert all(token.tokens for token in committed_tokens)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", [MessageRole.USER, MessageRole.ASSISTANT])
+@pytest.mark.parametrize("content", [None, "", "   ", "caption"])
+async def test_chat_history_recall_matches_attachment_filename_with_original_scope(
+    db_session: AsyncSession,
+    role: MessageRole,
+    content: str | None,
+):
+    attachments = ["temp/owner/inspectionneedle-2026.pdf", "temp/owner/daily-notes.txt"]
+    created_at = datetime(2026, 12, 30, 12, 0, 0)
+    target = _message(1, role=role, session_id="session-1", content=content, created_at=created_at)
+    target.attachments = list(attachments)
+
+    empty_message = _message(2, content=None)
+    empty_message.attachments = []
+    empty_message.message_references = []
+
+    other_user_message = _message(3, uid="user-2", content="inspectionneedle other user")
+    other_user_message.attachments = list(attachments)
+
+    work_message = _message(4, content="inspectionneedle independent work")
+    work_message.work_id = 88
+    work_message.attachments = list(attachments)
+
+    background_message = _message(5, message_type=MessageType.BACKGROUND_TASK_RESULT, content="inspectionneedle background")
+    background_message.attachments = list(attachments)
+
+    boundary_message = _message(6, content="inspectionneedle boundary")
+    boundary_message.attachments = list(attachments)
+
+    await _commit(db_session, target, empty_message, other_user_message, work_message, background_message, boundary_message)
+
+    result = await chat_history_module.chat_history_recall_service.recall(
+        db_session,
+        "user-1",
+        "inspectionneedle",
+        top_k=10,
+        candidate_k=1,
+        before_message_id=6,
+    )
+
+    assert [item.message_id for item in result.items] == [1]
+    item = result.items[0]
+    expected_content = "\n".join([(content or "").strip(), *attachments]).strip()
+    assert item.content == expected_content
+    assert item.role == role.value
+    assert item.session_id == "session-1"
+    assert item.created_at == created_at
+
+    await db_session.refresh(target)
+    assert target.content == content
+    assert target.attachments == attachments
+
+    cached_token = await db_session.scalar(
+        select(ChatHistorySearchToken).where(
+            ChatHistorySearchToken.uid == "user-1",
+            ChatHistorySearchToken.message_id == target.id,
+        )
+    )
+    assert cached_token is not None
+    assert cached_token.content_hash == sha256(item.content.encode("utf-8")).hexdigest()
+    assert cached_token.tokens
+
+
+@pytest.mark.asyncio
+async def test_chat_history_recall_matches_message_reference_text_with_original_scope(db_session: AsyncSession):
+    message_references = [{"user_message": "", "quoted_messages": [{"role": "user", "content": "referenceneedle context"}]}]
+    target = _message(1, uid="user-1", content=None)
+    target.message_references = message_references
+
+    other_user_message = _message(2, uid="user-2", content=None)
+    other_user_message.message_references = [{"user_message": "", "quoted_messages": [{"role": "user", "content": "referenceneedle context"}]}]
+
+    empty_message = _message(3, uid="user-1", content=None)
+    empty_message.attachments = []
+    empty_message.message_references = []
+
+    await _commit(db_session, target, other_user_message, empty_message)
+
+    result = await chat_history_module.chat_history_recall_service.recall(
+        db_session,
+        "user-1",
+        "referenceneedle",
+        top_k=5,
+        candidate_k=1,
+        before_message_id=4,
+    )
+
+    assert [item.message_id for item in result.items] == [1]
+    recalled_content = json.loads(result.items[0].content)
+    assert recalled_content["user_message"] == ""
+    recalled_reference = recalled_content["message_references"][0]
+    assert recalled_reference["user_message"] == ""
+    quoted_message = recalled_reference["quoted_messages"][0]
+    assert quoted_message["content"] == "referenceneedle context"
+    assert quoted_message["role"] == "user"
+    assert quoted_message["content_available"] is True
+
+    await db_session.refresh(target)
+    assert target.content is None
+    assert target.message_references == message_references
+    assert target.attachments is None
+
+
+@pytest.mark.asyncio
+async def test_chat_history_recall_refreshes_cache_when_attachment_path_changes(db_session: AsyncSession):
+    retired_path = "temp/owner/retiredneedle-2026.pdf"
+    replacement_path = "temp/owner/replacementneedle-2026.pdf"
+    target = _message(1, content="caption")
+    target.attachments = [retired_path]
+    await _commit(db_session, target)
+
+    retired_result = await chat_history_module.chat_history_recall_service.recall(
+        db_session,
+        "user-1",
+        "retiredneedle",
+        top_k=10,
+    )
+
+    assert [item.message_id for item in retired_result.items] == [target.id]
+    assert retired_result.items[0].content == f"caption\n{retired_path}"
+    cached_token = await db_session.scalar(
+        select(ChatHistorySearchToken).where(
+            ChatHistorySearchToken.uid == "user-1",
+            ChatHistorySearchToken.message_id == target.id,
+        )
+    )
+    assert cached_token is not None
+    retired_content_hash = cached_token.content_hash
+    assert isinstance(retired_content_hash, str)
+
+    target.attachments = [replacement_path]
+    await _commit(db_session, target)
+
+    replacement_result = await chat_history_module.chat_history_recall_service.recall(
+        db_session,
+        "user-1",
+        "replacementneedle",
+        top_k=10,
+    )
+
+    assert [item.message_id for item in replacement_result.items] == [target.id]
+    replacement_content = replacement_result.items[0].content
+    assert replacement_content == f"caption\n{replacement_path}"
+    assert retired_path not in replacement_content
+    updated_token = await db_session.scalar(
+        select(ChatHistorySearchToken).where(
+            ChatHistorySearchToken.uid == "user-1",
+            ChatHistorySearchToken.message_id == target.id,
+        )
+    )
+    assert updated_token is not None
+    assert updated_token.content_hash != retired_content_hash
+    assert updated_token.content_hash == sha256(replacement_content.encode("utf-8")).hexdigest()
+
+    retired_result_after_update = await chat_history_module.chat_history_recall_service.recall(
+        db_session,
+        "user-1",
+        "retiredneedle",
+        top_k=10,
+    )
+
+    assert retired_result_after_update.items == ()
+    await db_session.refresh(target)
+    assert target.content == "caption"
+    assert target.attachments == [replacement_path]

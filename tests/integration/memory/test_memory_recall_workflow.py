@@ -56,10 +56,13 @@ from app.models.message import (
     ImagePart,
     InternalConversationSummary,
     InternalMessage,
+    InternalMessageReference,
+    InternalQuotedMessage,
     InternalResponse,
     InternalToolCall,
     Message,
     MessageContentFormat,
+    MessageReferenceAttachment,
     MessageRole,
     MessageType,
     StoredConversationSummary,
@@ -292,7 +295,19 @@ async def _seed_memory_recall_workflow(session_factory, *, chat_protocol: str = 
         return profile, cfg, current_user.id, record.id, record.vector_item_id
 
 
-@pytest.mark.parametrize("input_kind", ["text", "inline_image", "image_attachment"])
+@pytest.mark.parametrize(
+    "input_kind",
+    [
+        "text",
+        "inline_image",
+        "image_attachment",
+        "file_attachment_only",
+        "image_attachment_only",
+        "image_attachment_disabled_only",
+        "reference_only",
+        "attachment_reference",
+    ],
+)
 @pytest.mark.parametrize(
     "covered_user_content",
     [None, "", "普通铁粉 开票税务类别\n保留原始标点：“引号”"],
@@ -414,20 +429,61 @@ async def test_memory_recall_precheck_persists_executes_and_recovers_idempotentl
     preserved_reasoning_content = "PRESERVED_INTERNAL_REASONING"
     preserved_provider_metadata = {"source": {"marker": "PRESERVED_PROVIDER_METADATA"}}
     summary_content = "Earlier background: The user is working on Python projects."
+    summary_references = [
+        InternalMessageReference(
+            user_message=covered_user_content,
+            quoted_messages=[
+                InternalQuotedMessage(
+                    role=MessageRole.USER,
+                    content="Historical quoted editor guide.",
+                    attachments=[
+                        MessageReferenceAttachment(
+                            type="file",
+                            path="temp/summary-editor-guide.pdf",
+                        )
+                    ],
+                )
+            ],
+        )
+    ]
     summary_content_with_covered_user = StoredConversationSummary(
         conversation_summary=summary_content,
         user_message=covered_user_content,
         covered_user_message_id=40 if covered_user_content is not None else None,
+        message_references=summary_references,
     ).model_dump_json(exclude_none=True)
     todo_snapshot = {
         "revision": 7,
         "todos": [{"content": "STALE_TODO_MUST_NOT_LEAK", "status": "pending"}],
     }
     current_user_content = "Which editor do I prefer?"
-    current_attachment_path = None
-    if input_kind == "image_attachment":
+    if input_kind in {
+        "file_attachment_only",
+        "image_attachment_only",
+        "image_attachment_disabled_only",
+        "reference_only",
+    }:
+        current_user_content = ""
+    current_attachments: list[str] | None = None
+    if input_kind in {"image_attachment", "image_attachment_only", "image_attachment_disabled_only"}:
         current_attachment_path = tmp_path / "current-user-image.png"
         Image.new("RGB", (2, 2), color="red").save(current_attachment_path)
+        current_attachments = [str(current_attachment_path)]
+    if input_kind in {"file_attachment_only", "attachment_reference"}:
+        current_attachments = [str(tmp_path / "VS-Code-editor-guide.pdf")]
+    current_references: list[InternalMessageReference] | None = None
+    if input_kind in {"reference_only", "attachment_reference"}:
+        current_references = [
+            InternalMessageReference(
+                user_message=current_user_content,
+                quoted_messages=[
+                    InternalQuotedMessage(
+                        role=MessageRole.USER,
+                        content="VS Code is my preferred Python editor.",
+                    )
+                ],
+            )
+        ]
 
     def build_context(db: AsyncSession) -> MemoryRecallContext:
         async def capture_event(event_payload: dict[str, Any]) -> None:
@@ -488,29 +544,23 @@ async def test_memory_recall_precheck_persists_executes_and_recovers_idempotentl
                 current_session_todo=todo_snapshot,
             ),
         ]
+        current_user_message = InternalMessage.from_user_input(
+            content=current_user_content,
+            attachments=deepcopy(current_attachments),
+            message_references=deepcopy(current_references),
+        )
         if input_kind == "inline_image":
-            context_messages.append(
-                InternalMessage.from_user_input(
-                    content=[
-                        TextPart(text=current_user_content),
-                        ImagePart(image_url={"url": "data:image/png;base64,CURRENT_IMAGE_MUST_NOT_LEAK"}),
-                    ]
-                )
+            current_user_message.content = [
+                TextPart(text=current_user_content),
+                ImagePart(image_url={"url": "data:image/png;base64,CURRENT_IMAGE_MUST_NOT_LEAK"}),
+            ]
+        if current_attachments:
+            MessageAssembler.assemble(
+                current_user_message,
+                image_understanding=input_kind != "image_attachment_disabled_only",
+                is_history=False,
             )
-        elif input_kind == "image_attachment":
-            current_user_message = InternalMessage.from_user_input(
-                content=[TextPart(text=current_user_content)],
-                attachments=[str(current_attachment_path)],
-            )
-            context_messages.append(
-                MessageAssembler.assemble(
-                    current_user_message,
-                    image_understanding=True,
-                    is_history=False,
-                )
-            )
-        else:
-            context_messages.append(InternalMessage(role=MessageRole.USER, content=current_user_content))
+        context_messages.append(current_user_message)
         return MemoryRecallContext(
             db=db,
             uid="owner",
@@ -580,7 +630,31 @@ async def test_memory_recall_precheck_persists_executes_and_recovers_idempotentl
             continue
         summary_payload = candidate_payload
         break
-    assert summary_payload == {"conversation_summary": summary_content, "user_message": covered_user_content}
+    assert summary_payload == {
+        "conversation_summary": summary_content,
+        "user_message": covered_user_content,
+        "message_references": [
+            {
+                "user_message": covered_user_content,
+                "quoted_messages": [
+                    {
+                        "role": "user",
+                        "content": "Historical quoted editor guide.",
+                        "title": None,
+                        "attachments": [
+                            {
+                                "type": "file",
+                                "path": "temp/summary-editor-guide.pdf",
+                                "content_available": False,
+                                "status": "not_attached",
+                            }
+                        ],
+                        "content_available": True,
+                    }
+                ],
+            }
+        ],
+    }
     todo_messages = [message for message in precheck_messages if message.role == MessageRole.USER and isinstance(message.content, str) and "current_session_todo" in message.content]
     assert len(todo_messages) == 1
     todo_payload = json.loads(todo_messages[0].content)
@@ -595,8 +669,31 @@ async def test_memory_recall_precheck_persists_executes_and_recovers_idempotentl
     }
     assert precheck_messages[-1].role == MessageRole.USER
     assert all(isinstance(message.content, str) for message in precheck_messages)
-    assert all(not message.attachments for message in precheck_messages)
-    assert precheck_messages[-1].content == current_user_content
+    assert all(not message.attachments for message in precheck_messages[:-1])
+    assert precheck_messages[-1].attachments == current_attachments
+    expected_current_payload_dict: dict[str, Any] = {"user_message": current_user_content}
+    if current_attachments:
+        expected_current_payload_dict["attachment_paths"] = list(current_attachments)
+    if current_references:
+        expected_current_payload_dict["message_references"] = [
+            {
+                "user_message": current_user_content,
+                "quoted_messages": [
+                    {
+                        "role": MessageRole.USER.value,
+                        "content": "VS Code is my preferred Python editor.",
+                        "title": None,
+                        "content_available": True,
+                    }
+                ],
+            }
+        ]
+    current_payload: Any = precheck_messages[-1].content
+    expected_current_payload: str | dict[str, Any] = current_user_content
+    if current_attachments or current_references:
+        current_payload = json.loads(current_payload)
+        expected_current_payload = expected_current_payload_dict
+    assert current_payload == expected_current_payload
     precheck_dump = "\n".join(message.model_dump_json(exclude_none=False) for message in precheck_messages)
     for forbidden in (
         "private-file-token-must-not-leak",
@@ -621,9 +718,9 @@ async def test_memory_recall_precheck_persists_executes_and_recovers_idempotentl
         "[系统提示结束]",
     ):
         assert forbidden not in precheck_dump
-    if current_attachment_path is not None:
-        assert str(current_attachment_path) not in precheck_dump
-    if input_kind in {"inline_image", "image_attachment"}:
+    if current_attachments:
+        assert current_payload["attachment_paths"] == current_attachments
+    if input_kind in {"inline_image", "image_attachment", "image_attachment_only"}:
         assert isinstance(source_current_message.content, list)
         assert any(isinstance(part, ImagePart) for part in source_current_message.content)
         provider_current_message = OpenAIChatCompletionsTransformer.to_provider([source_current_message])[0]
@@ -873,9 +970,28 @@ async def test_memory_recall_retries_invalid_response_before_recall_and_persiste
         "context_window_k": 32,
     }
     original_messages = [
-        InternalMessage(role=MessageRole.USER, content="I prefer VS Code as my editor for Python projects."),
+        InternalMessage(
+            role=MessageRole.USER,
+            content="I prefer VS Code as my editor for Python projects.",
+            attachments=["temp/owner/editor-history.txt"],
+        ),
         InternalMessage(role=MessageRole.ASSISTANT, content="Noted your VS Code editor preference."),
-        InternalMessage(role=MessageRole.USER, content="Which editor do I prefer?"),
+        InternalMessage(
+            role=MessageRole.USER,
+            content="",
+            attachments=["temp/owner/VS-Code-editor-guide.pdf"],
+            message_references=[
+                InternalMessageReference(
+                    user_message="",
+                    quoted_messages=[
+                        InternalQuotedMessage(
+                            role=MessageRole.USER,
+                            content="VS Code is my preferred Python editor.",
+                        )
+                    ],
+                )
+            ],
+        ),
     ]
     original_messages_before = [message.model_dump(mode="json") for message in original_messages]
 
@@ -918,9 +1034,31 @@ async def test_memory_recall_retries_invalid_response_before_recall_and_persiste
     assert len(captured_payloads) == 2
     assert all(payload["tool_choice"] == "auto" for payload in captured_payloads)
     assert [payload["stream"] for payload in captured_payloads] == [dispatcher_mode == "stream"] * 2
+    first_messages = captured_payloads[0]["messages"]
+    second_messages = captured_payloads[1]["messages"]
+    assert json.loads(first_messages[-1]["content"]) == {
+        "user_message": "",
+        "message_references": [
+            {
+                "user_message": "",
+                "quoted_messages": [
+                    {
+                        "role": "user",
+                        "content": "VS Code is my preferred Python editor.",
+                        "title": None,
+                        "content_available": True,
+                    }
+                ],
+            }
+        ],
+        "attachment_paths": ["temp/owner/VS-Code-editor-guide.pdf"],
+    }
+    first_user_payloads = [json.loads(message["content"]) for message in first_messages if message["role"] == "user"]
+    assert {
+        "user_message": "I prefer VS Code as my editor for Python projects.",
+        "attachment_paths": ["temp/owner/editor-history.txt"],
+    } in first_user_payloads
     if first_response_kind == "invalid_tool":
-        first_messages = captured_payloads[0]["messages"]
-        second_messages = captured_payloads[1]["messages"]
         assert second_messages[: len(first_messages)] == first_messages
         invalid_suffix = second_messages[len(first_messages) :]
         assert len(invalid_suffix) == 3
@@ -1804,14 +1942,11 @@ async def test_memory_recall_output_budget_falls_back_without_mutating_main_cont
             assert stored_record.last_recalled_at is not None
 
 
-@pytest.mark.parametrize("input_kind", ["inline_image", "image_attachment_enabled", "image_attachment_disabled"])
 @pytest.mark.parametrize("dispatcher_mode", ["non_stream", "stream"])
 @pytest.mark.asyncio
-async def test_memory_recall_precheck_skips_image_only_input(
+async def test_memory_recall_precheck_skips_inline_image_only_input(
     memory_recall_session_factory,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-    input_kind: str,
     dispatcher_mode: str,
 ) -> None:
     profile, cfg, current_user_id, memory_id, _vector_item_id = await _seed_memory_recall_workflow(memory_recall_session_factory)
@@ -1821,30 +1956,14 @@ async def test_memory_recall_precheck_skips_image_only_input(
     current_user_content = " \t\n"
     environment_prompt = "SOURCE_IMAGE_ENVIRONMENT_PROMPT"
     guidance_prompt = "SOURCE_IMAGE_GUIDANCE_PROMPT"
-    image_attachment_path = None
-    if input_kind == "inline_image":
-        source_current_message = InternalMessage.from_user_input(
-            content=[
-                TextPart(text=current_user_content),
-                ImagePart(image_url={"url": "data:image/png;base64,CURRENT_IMAGE_ONLY_MUST_NOT_TRIGGER"}),
-            ],
-            environment_prompt=environment_prompt,
-            guidance_prompt=guidance_prompt,
-        )
-    else:
-        image_attachment_path = tmp_path / "image-only-input.png"
-        Image.new("RGB", (2, 2), color="red").save(image_attachment_path)
-        source_current_message = InternalMessage.from_user_input(
-            content=current_user_content,
-            attachments=[str(image_attachment_path)],
-            environment_prompt=environment_prompt,
-            guidance_prompt=guidance_prompt,
-        )
-        source_current_message = MessageAssembler.assemble(
-            source_current_message,
-            image_understanding=input_kind == "image_attachment_enabled",
-            is_history=False,
-        )
+    source_current_message = InternalMessage.from_user_input(
+        content=[
+            TextPart(text=current_user_content),
+            ImagePart(image_url={"url": "data:image/png;base64,CURRENT_IMAGE_ONLY_MUST_NOT_TRIGGER"}),
+        ],
+        environment_prompt=environment_prompt,
+        guidance_prompt=guidance_prompt,
+    )
 
     with_todo_snapshot = {
         "revision": 8,
@@ -1918,18 +2037,13 @@ async def test_memory_recall_precheck_skips_image_only_input(
     async with memory_recall_session_factory() as db:
         current_user_row = await db.get(Message, current_user_id)
         assert current_user_row is not None
-        if input_kind == "inline_image":
-            assert isinstance(source_current_message.content, list)
-            current_user_row.content = json.dumps(
-                [part.model_dump(mode="json") for part in source_current_message.content],
-                ensure_ascii=False,
-            )
-            current_user_row.content_format = MessageContentFormat.PARTS
-            current_user_row.attachments = None
-        else:
-            current_user_row.content = current_user_content
-            current_user_row.content_format = MessageContentFormat.TEXT
-            current_user_row.attachments = [str(image_attachment_path)]
+        assert isinstance(source_current_message.content, list)
+        current_user_row.content = json.dumps(
+            [part.model_dump(mode="json") for part in source_current_message.content],
+            ensure_ascii=False,
+        )
+        current_user_row.content_format = MessageContentFormat.PARTS
+        current_user_row.attachments = None
         current_user_row.environment_prompt = environment_prompt
         current_user_row.guidance_prompt = guidance_prompt
         await db.commit()
@@ -1949,9 +2063,7 @@ async def test_memory_recall_precheck_skips_image_only_input(
 
         messages_before = [message.model_dump(mode="json") for message in context_messages]
         provider_messages_before = OpenAIChatCompletionsTransformer.to_provider([source_current_message])
-        expected_input_image = input_kind in {"inline_image", "image_attachment_enabled"}
-        if expected_input_image:
-            assert any(part.get("type") == "image_url" for part in provider_messages_before[0]["content"])
+        assert any(part.get("type") == "image_url" for part in provider_messages_before[0]["content"])
 
         context = MemoryRecallContext(
             db=db,
@@ -2000,8 +2112,7 @@ async def test_memory_recall_precheck_skips_image_only_input(
         assert [message.model_dump(mode="json") for message in context.messages] == messages_before
         provider_messages_after = OpenAIChatCompletionsTransformer.to_provider([source_current_message])
         assert provider_messages_after == provider_messages_before
-        if expected_input_image:
-            assert any(part.get("type") == "image_url" for part in provider_messages_after[0]["content"])
+        assert any(part.get("type") == "image_url" for part in provider_messages_after[0]["content"])
 
     async with memory_recall_session_factory() as db:
         database_messages_after = (await db.execute(message_snapshot_query)).mappings().all()
