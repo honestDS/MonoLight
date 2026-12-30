@@ -28,6 +28,7 @@ function _dragEvent(target, dataTransfer = { types: ['Files'], files: [] }, rela
 
 function makeFixture() {
   const sendPayloads = []
+  const sentQuotedMessages = []
   const enqueuePayloads = []
   const guidanceRequests = []
   const uploadRequests = []
@@ -48,6 +49,7 @@ function makeFixture() {
     inputMsg: ref(''),
     currentSessionId: ref('session-a'),
     messages: ref([]),
+    quotedMessage: ref(null),
     messageList: ref({
       async scrollToBottom(behavior) {
         scrollCalls.push(behavior)
@@ -63,12 +65,29 @@ function makeFixture() {
         content: chat.inputMsg.value,
         attachments: chat.attachments.value.map(attachment => ({ ...attachment }))
       })
+      sentQuotedMessages.push(chat.quotedMessage.value)
     },
     enqueueMessage(content, attachmentList) {
       enqueuePayloads.push({
         content,
         attachments: attachmentList.map(attachment => ({ ...attachment }))
       })
+    },
+    quoteMessage(quote) {
+      if (chat.isCurrentSessionReadOnly.value) return false
+      const snapshot = {
+        role: quote?.role,
+        content: quote?.content,
+        title: quote?.title,
+        attachments: Array.isArray(quote?.attachments)
+          ? quote.attachments.map(({ type, path }) => ({ type, path }))
+          : []
+      }
+      chat.quotedMessage.value = snapshot
+      return true
+    },
+    clearQuotedMessage() {
+      chat.quotedMessage.value = null
     }
   }
 
@@ -130,6 +149,7 @@ function makeFixture() {
     fileApi,
     composer,
     sendPayloads,
+    sentQuotedMessages,
     enqueuePayloads,
     guidanceRequests,
     uploadRequests,
@@ -325,6 +345,64 @@ test('stopping or submitting settings blocks send without changing input or atta
   }
 })
 
+test('quotes writable messages and focuses the input after the next tick', async () => {
+  const { chat, composer } = makeFixture()
+  const focusCalls = []
+  const quote = {
+    role: 'assistant',
+    content: 'quoted response',
+    title: 'response.txt',
+    attachments: [{ type: 'file', path: '/response.txt' }]
+  }
+  composer.chatInputRef.value = {
+    focus() {
+      focusCalls.push(true)
+    }
+  }
+
+  const pending = composer.handleQuoteMessage(quote)
+
+  assert.deepEqual(chat.quotedMessage.value, quote)
+  assert.notStrictEqual(chat.quotedMessage.value, quote)
+  assert.deepEqual(chat.quotedMessage.value.attachments, quote.attachments)
+  assert.equal(focusCalls.length, 0)
+
+  await pending
+
+  assert.equal(focusCalls.length, 1)
+})
+
+test('keeps the existing quote and does not focus when quoting a read-only session', async () => {
+  const { chat, composer } = makeFixture()
+  const focusCalls = []
+  const existingQuote = {
+    role: 'user',
+    content: 'existing quote',
+    title: null,
+    attachments: []
+  }
+  const requestedQuote = {
+    role: 'assistant',
+    content: 'new quote',
+    title: null,
+    attachments: []
+  }
+  composer.chatInputRef.value = {
+    focus() {
+      focusCalls.push(true)
+    }
+  }
+
+  assert.equal(chat.quoteMessage(existingQuote), true)
+  const storedQuote = chat.quotedMessage.value
+  chat.isCurrentSessionReadOnly.value = true
+
+  await composer.handleQuoteMessage(requestedQuote)
+
+  assert.strictEqual(chat.quotedMessage.value, storedQuote)
+  assert.equal(focusCalls.length, 0)
+})
+
 test('creates external guidance with trimmed payload, deduplicates db_id, and isolates late responses', async () => {
   const fixture = makeFixture()
   const {
@@ -429,7 +507,7 @@ test('creates external guidance with trimmed payload, deduplicates db_id, and is
 
 test('sends each audit decision word and blocks decisions for read-only, loading, or agent submission', async () => {
   const fixture = makeFixture()
-  const { chat, composer, agentSettingSubmitting, sendPayloads } = fixture
+  const { chat, composer, agentSettingSubmitting, sendPayloads, sentQuotedMessages } = fixture
   const decisions = [
     ['approve', 'chat.audit_approve_word'],
     ['ignore', 'chat.audit_ignore_word'],
@@ -439,11 +517,19 @@ test('sends each audit decision word and blocks decisions for read-only, loading
   for (const [decision, translatedWord] of decisions) {
     chat.inputMsg.value = 'old audit input'
     chat.attachments.value = [{ uid: `${decision}-file`, path: `/${decision}` }]
+    assert.equal(chat.quoteMessage({
+      role: 'assistant',
+      content: `old ${decision} quote`,
+      title: null,
+      attachments: []
+    }), true)
 
     await composer.handleAuditDecision({ decision })
 
     assert.equal(chat.inputMsg.value, translatedWord)
     assert.deepEqual(chat.attachments.value, [])
+    assert.equal(chat.quotedMessage.value, null)
+    assert.equal(sentQuotedMessages[sentQuotedMessages.length - 1], null)
   }
 
   assert.deepEqual(sendPayloads, decisions.map(([, translatedWord]) => ({
@@ -461,11 +547,18 @@ test('sends each audit decision word and blocks decisions for read-only, loading
     chat.isCurrentSessionReadOnly.value = false
     chat.loading.value = false
     agentSettingSubmitting.value = false
+    assert.equal(chat.quoteMessage({
+      role: 'user',
+      content: 'preserve audit quote',
+      title: null,
+      attachments: []
+    }), true)
     setBlocker()
     chat.inputMsg.value = 'preserve audit input'
     chat.attachments.value = [{ uid: 'preserve-file', path: '/preserve' }]
     const inputBefore = chat.inputMsg.value
     const attachmentsBefore = [...chat.attachments.value]
+    const quotedMessageBefore = chat.quotedMessage.value
     const sendCountBefore = sendPayloads.length
 
     await composer.handleAuditDecision({ decision: 'approve' })
@@ -473,6 +566,7 @@ test('sends each audit decision word and blocks decisions for read-only, loading
     assert.equal(sendPayloads.length, sendCountBefore)
     assert.equal(chat.inputMsg.value, inputBefore)
     assert.deepEqual(chat.attachments.value, attachmentsBefore)
+    assert.strictEqual(chat.quotedMessage.value, quotedMessageBefore)
   }
 })
 

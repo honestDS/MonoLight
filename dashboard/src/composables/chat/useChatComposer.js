@@ -42,11 +42,18 @@ export function useChatComposer({
   const t = translate
 
   const uploadTriggerRef = ref(null)
+  const chatInputRef = ref(null)
 
   const openUploadPicker = () => {
     const triggerEl = uploadTriggerRef.value?.$el || uploadTriggerRef.value
     const input = triggerEl?.querySelector?.('input[type="file"]')
     if (input) input.click()
+  }
+
+  const handleQuoteMessage = async quote => {
+    if (!chat.quoteMessage(quote)) return
+    await nextTick()
+    chatInputRef.value?.focus()
   }
 
   const guidanceSubmitting = ref(false)
@@ -143,6 +150,7 @@ export function useChatComposer({
 
   const handleAuditDecision = async ({ decision }) => {
     if (isCurrentSessionReadOnly.value || loading.value || agentSettingSubmitting.value) return
+    chat.clearQuotedMessage()
     inputMsg.value = decision === 'approve'
       ? t('chat.audit_approve_word')
       : decision === 'ignore'
@@ -293,7 +301,9 @@ export function useChatComposer({
 
   return {
     uploadTriggerRef,
+    chatInputRef,
     openUploadPicker,
+    handleQuoteMessage,
     guidanceSubmitting,
     showStopReply,
     actionButtonLabel,

@@ -7,6 +7,7 @@ export function useChatWebSocketSend({
   sessionManager,
   transport,
   attachments,
+  takeMessageReferences,
   enableMarkdownDefault,
   newSessionProfileOverrideId,
   currentSessionShowToolCalls,
@@ -31,7 +32,7 @@ export function useChatWebSocketSend({
   httpSend,
   translate
 }) {
-  const wsSend = async (textParam = null, attachmentsParam = null, existingMsgId = null) => {
+  const wsSend = async (textParam = null, attachmentsParam = null, existingMsgId = null, messageReferencesParam = undefined) => {
     if (isStopping.value) return
     if (rejectReadOnlySession()) return
 
@@ -39,6 +40,8 @@ export function useChatWebSocketSend({
     const attachmentsToSent = attachmentsParam !== null ? attachmentsParam : attachments.value.map(a => a.path)
     
     if (!text.trim() && attachmentsToSent.length === 0) return
+
+    const messageReferences = messageReferencesParam === undefined ? takeMessageReferences(text) : messageReferencesParam
     
     const userMsgId = existingMsgId || Date.now()
     
@@ -52,6 +55,7 @@ export function useChatWebSocketSend({
         role: 'user', 
         content: text, 
         attachments: attachmentsToSent,
+        message_references: messageReferences,
         created_at: Date.now() / 1000,
         request_id: requestId
       })
@@ -141,7 +145,7 @@ export function useChatWebSocketSend({
       }
 
       transportNotifier.show('fallback_retrying')
-      await httpSend(text, attachmentsToSent, userMsgId)
+      await httpSend(text, attachmentsToSent, userMsgId, messageReferences)
     }
 
     return trackSubmission(
@@ -152,6 +156,7 @@ export function useChatWebSocketSend({
             message: text,
             sessionId: requestSessionId,
             attachments: attachmentsToSent,
+            messageReferences,
             requestId,
             profileOverrideId: newProfileOverrideId,
             showToolCalls,

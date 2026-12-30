@@ -7,6 +7,7 @@ export function useChatHttpSend({
   sessionManager,
   transport,
   attachments,
+  takeMessageReferences,
   enableMarkdownDefault,
   newSessionProfileOverrideId,
   currentSessionShowToolCalls,
@@ -33,7 +34,7 @@ export function useChatHttpSend({
   /**
    * HTTP 方式发送消息
    */
-  const httpSend = async (textParam = null, attachmentsParam = null, existingMsgId = null) => {
+  const httpSend = async (textParam = null, attachmentsParam = null, existingMsgId = null, messageReferencesParam = undefined) => {
     if (isStopping.value) return
     if (rejectReadOnlySession()) return
 
@@ -42,6 +43,7 @@ export function useChatHttpSend({
 
     if (!text.trim() && attachmentsToSent.length === 0) return
 
+    const messageReferences = messageReferencesParam === undefined ? takeMessageReferences(text) : messageReferencesParam
     const userMsgId = existingMsgId || Date.now()
 
     // 如果没有现成的消息 ID（非队列来的），则添加用户消息
@@ -52,6 +54,7 @@ export function useChatHttpSend({
         role: 'user',
         content: text,
         attachments: attachmentsToSent,
+        message_references: messageReferences,
         created_at: Date.now() / 1000,
         request_id: requestId
       })
@@ -87,14 +90,15 @@ export function useChatHttpSend({
       currentSessionShowReasoning.value,
       currentSessionGoalMode.value,
       currentSessionMaxTurns.value,
-      enableMarkdown
+      enableMarkdown,
+      messageReferences
     )
   }
 
   /**
    * 实际执行 HTTP 请求（支持自动二次请求）
    */
-  const performHttpSend = async (text, attachmentsToSent = [], userMsgId = null, requestSessionId = null, requestId = null, profileOverrideId = null, showToolCalls = true, showReasoning = true, goalMode = true, maxTurns = 5, enableMarkdown = true) => {
+  const performHttpSend = async (text, attachmentsToSent = [], userMsgId = null, requestSessionId = null, requestId = null, profileOverrideId = null, showToolCalls = true, showReasoning = true, goalMode = true, maxTurns = 5, enableMarkdown = true, messageReferences = null) => {
     if (requestSessionId) {
       ensureIncrementalHistoryCursor(requestSessionId)
       if (
@@ -113,6 +117,7 @@ export function useChatHttpSend({
         () => requestSessionId,
         () => transport.httpSend({
           message: text,
+          messageReferences,
           sessionId: requestSessionId,
           attachments: attachmentsToSent,
           requestId,
@@ -149,7 +154,7 @@ export function useChatHttpSend({
         sessionManager.updateSessionTitle(newId, text)
 
         // 3. 自动发起第二次真实请求
-        return performHttpSend(text, attachmentsToSent, userMsgId, newId, requestId, profileOverrideId, showToolCalls, showReasoning, goalMode, maxTurns, enableMarkdown)
+        return performHttpSend(text, attachmentsToSent, userMsgId, newId, requestId, profileOverrideId, showToolCalls, showReasoning, goalMode, maxTurns, enableMarkdown, messageReferences)
       }
 
       if (requestSessionId !== sessionManager.currentSessionId.value) return
