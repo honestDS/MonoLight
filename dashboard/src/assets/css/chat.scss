@@ -1860,9 +1860,14 @@
 }
 
 .chat-composer-reference {
-  display: flex;
+  --quote-action-size: 28px;
+  --quote-scrollbar-size: 6px;
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--quote-action-size);
   align-items: flex-start;
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 0;
   min-width: 0;
   max-width: 100%;
   margin: 4px 8px 6px;
@@ -1875,26 +1880,58 @@
 }
 
 .chat-composer-reference__body {
-  flex: 1 1 auto;
-  min-width: 0;
+  display: contents;
 }
 
 .chat-composer-reference__label {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: center;
+  min-width: 0;
   color: var(--el-text-color-secondary);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .chat-composer-reference__content {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  min-width: 0;
   max-height: min(96px, 14cqh);
-  margin: 4px 0 0;
+  margin: 4px calc((var(--quote-action-size) - var(--quote-scrollbar-size)) / 2) 0 0;
+  direction: ltr;
   overflow-y: auto;
   color: var(--el-text-color-primary);
   font-size: 13px;
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-slate-300) transparent;
+  scrollbar-gutter: stable;
+
+  &::-webkit-scrollbar {
+    width: var(--quote-scrollbar-size);
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: var(--color-slate-300);
+    border-radius: var(--radius-pill);
+  }
+
+  &::-webkit-scrollbar-thumb:hover {
+    background: var(--color-slate-400);
+  }
+
+  &::-webkit-scrollbar-button {
+    display: none;
+  }
 }
 
 .chat-composer-reference__title {
@@ -1918,9 +1955,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: end;
+  width: var(--quote-action-size);
+  height: var(--quote-action-size);
   padding: 0;
   color: var(--el-text-color-secondary);
   font: inherit;
