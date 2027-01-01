@@ -42,6 +42,7 @@ from app.core.profile.validation import get_validated_profile_for_assignment
 from app.core.security import get_current_user
 from app.core.session.subagent_board import get_session_subagent_detail, list_session_subagents
 from app.core.session_reply_queue.manager import get_work_request_ids
+from app.core.utils.reply_activity import build_reply_activity
 from app.core.utils.session import get_session_for_user
 from app.models.message import MessageResponse, MessageRole
 from app.providers.database import ensure_sqlite_outer_transaction, get_db
@@ -56,35 +57,39 @@ async def get_user_sessions_activity(db: AsyncSession = Depends(get_db), current
     uid = getattr(current_user, "uid", None)
     is_admin = getattr(current_user, "is_superuser", False)
     sessions = await session_crud.get_user_activity(db, uid=uid, is_admin=is_admin)
-    activities_by_session = await session_reply_stream_event_crud.get_reply_activities_for_sessions(
-        db,
-        uid=uid,
-        session_ids=[row.session_id for row in sessions],
-        is_admin=is_admin,
-    )
-    data = [
-        {
-            "session_id": row.session_id,
-            "reply_activity": activities_by_session.get(row.session_id),
-            "latest_message_id": row.latest_message_id,
-            "last_active": row.last_active.strftime("%Y-%m-%d %H:%M:%S") if row.last_active else None,
-            "source": row.source or "http",
-            "is_loading": bool(row.is_loading),
-            "is_reply_running": bool(row.is_reply_running),
-            "is_context_summarizing": bool(row.is_context_summarizing),
-            "title": row.title,
-            "is_owned": row.uid == uid,
-            "last_read_message_id": row.last_read_message_id if row.uid == uid else None,
-            "last_read_at": row.last_read_at.strftime("%Y-%m-%d %H:%M:%S") if row.uid == uid and row.last_read_at else None,
-            "is_running": bool(row.is_running) if row.uid == uid else False,
-            "completed_message_id": row.completed_message_id if row.uid == uid else None,
-            "completed_status": row.completed_status.value if row.uid == uid and row.completed_status else None,
-            "has_unread_result": bool(row.has_unread_result) if row.uid == uid else False,
-            "subagent_board_revision": row.subagent_board_revision,
-            "subagent_board_profile_id": row.subagent_board_profile_id,
-        }
-        for row in sessions
-    ]
+    data = []
+    for row in sessions:
+        reply_activity = None
+        if row.reply_work_id is not None:
+            reply_activity = build_reply_activity(
+                phase=row.reply_phase,
+                work_id=row.reply_work_id,
+                work_sequence_no=row.reply_work_sequence_no,
+                event_sequence_no=row.reply_event_sequence_no,
+                updated_at=row.reply_revision_at,
+            )
+        data.append(
+            {
+                "session_id": row.session_id,
+                "reply_activity": reply_activity,
+                "latest_message_id": row.latest_message_id,
+                "last_active": row.last_active.strftime("%Y-%m-%d %H:%M:%S") if row.last_active else None,
+                "source": row.source or "http",
+                "is_loading": bool(row.is_loading),
+                "is_reply_running": bool(row.is_reply_running),
+                "is_context_summarizing": bool(row.is_context_summarizing),
+                "title": row.title,
+                "is_owned": row.uid == uid,
+                "last_read_message_id": row.last_read_message_id if row.uid == uid else None,
+                "last_read_at": row.last_read_at.strftime("%Y-%m-%d %H:%M:%S") if row.uid == uid and row.last_read_at else None,
+                "is_running": bool(row.is_running) if row.uid == uid else False,
+                "completed_message_id": row.completed_message_id if row.uid == uid else None,
+                "completed_status": row.completed_status.value if row.uid == uid and row.completed_status else None,
+                "has_unread_result": bool(row.has_unread_result) if row.uid == uid else False,
+                "subagent_board_revision": row.subagent_board_revision,
+                "subagent_board_profile_id": row.subagent_board_profile_id,
+            }
+        )
     return StandardResponse.success(data=data, message=MSG_SESSION_LIST_SUCCESS)
 
 

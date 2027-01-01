@@ -56,6 +56,7 @@ from app.models.retrieval import CollectionSearchToken as CollectionSearchToken
 from app.models.retrieval import SparseSearchCollection as SparseSearchCollection
 from app.models.scheduled_task import ScheduledTask as ScheduledTask
 from app.models.session import ChatSession as ChatSession
+from app.models.session_activity import SessionActivitySummary as SessionActivitySummary
 from app.models.session_event import SessionEvent as SessionEvent
 from app.models.session_reply_stream_event import SessionReplyStreamEvent as SessionReplyStreamEvent
 from app.models.session_reply_work_item import SessionReplySequence as SessionReplySequence

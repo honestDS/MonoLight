@@ -12,7 +12,7 @@ from sqlmodel import select
 from app.core.crud.base import CRUDBase
 from app.core.crud.message_platform.platform import message_platform_crud
 from app.core.crud.profile.profile import profile_crud
-from app.core.crud.session.reply_stream_event import context_summary_running_expression
+from app.core.crud.session.activity_summary import read_session_activity
 from app.core.utils.request_token_baseline import (
     MAIN_DIALOGUE_REQUEST_PURPOSE,
     build_session_cache_metrics,
@@ -20,14 +20,14 @@ from app.core.utils.request_token_baseline import (
     merge_session_cache_token_totals,
 )
 from app.core.utils.time import get_local_time
-from app.models.background_task import BackgroundTask, BackgroundTaskReplyStatus, BackgroundTaskStatus
 from app.models.context_summary_stage import ContextSummaryFragment, ContextSummaryStage
 from app.models.message import Message
 from app.models.message_platform import MessagePlatform
 from app.models.profile import Profile, ProfileConfig
 from app.models.session import ChatSession
+from app.models.session_activity import SessionActivitySummary
 from app.models.session_event import SessionEvent
-from app.models.session_reply_work_item import SESSION_REPLY_ACTIVE_STATUSES, SessionReplyWorkItem, SessionReplyWorkStatus, SessionReplyWorkType
+from app.models.session_reply_work_item import SESSION_REPLY_ACTIVE_STATUSES, SessionReplyWorkItem, SessionReplyWorkType
 from app.models.session_todo import SessionTodoPlan
 from app.models.subagent import SessionSubagentBoardRevision
 
@@ -79,53 +79,8 @@ def _subagent_board_profile_id_expression():
 
 class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
     async def get_user_activity(self, db: AsyncSession, *, uid: str, is_admin: bool = False) -> list[Any]:
-        # 聚合用户与管理员会话活动、回复与后台运行状态、结果阅读进度及看板版本。
+        """按权限读取会话活动看板字段，并通过独立已提交快照流程处理活动摘要。"""
         last_active = func.coalesce(ChatSession.last_message_at, ChatSession.created_at).label("last_active")
-        active_reply_work = (
-            select(1)
-            .where(
-                SessionReplyWorkItem.session_id == ChatSession.session_id,
-                SessionReplyWorkItem.uid == ChatSession.uid,
-                SessionReplyWorkItem.status.in_(SESSION_REPLY_ACTIVE_STATUSES),
-            )
-            .correlate(ChatSession)
-        )
-        is_loading = exists(active_reply_work).label("is_loading")
-        is_reply_running = exists(active_reply_work.where(SessionReplyWorkItem.work_type.in_([SessionReplyWorkType.FOREGROUND_REPLY, SessionReplyWorkType.CONFIRMED_TOOL_EXECUTION]))).label("is_reply_running")
-        active_background_task = (
-            select(1)
-            .where(
-                BackgroundTask.session_id == ChatSession.session_id,
-                BackgroundTask.uid == ChatSession.uid,
-                or_(
-                    BackgroundTask.status.in_((BackgroundTaskStatus.PENDING, BackgroundTaskStatus.RUNNING)),
-                    and_(
-                        BackgroundTask.auto_reply.is_(True),
-                        BackgroundTask.reply_status.in_((BackgroundTaskReplyStatus.PENDING, BackgroundTaskReplyStatus.RUNNING)),
-                        BackgroundTask.status != BackgroundTaskStatus.CANCELLED,
-                    ),
-                ),
-            )
-            .correlate(ChatSession)
-        )
-        is_running = or_(exists(active_reply_work), exists(active_background_task)).label("is_running")
-        completed_work = SessionReplyWorkItem.__table__.alias("completed_work")
-        completed_work_id = (
-            select(SessionReplyWorkItem.id)
-            .where(
-                SessionReplyWorkItem.session_id == ChatSession.session_id,
-                SessionReplyWorkItem.uid == ChatSession.uid,
-                SessionReplyWorkItem.status.in_((SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.FAILED)),
-                SessionReplyWorkItem.result_message_id.is_not(None),
-            )
-            .order_by(SessionReplyWorkItem.result_message_id.desc(), SessionReplyWorkItem.id.desc())
-            .limit(1)
-            .correlate(ChatSession)
-            .scalar_subquery()
-        )
-        completed_message_id = completed_work.c.result_message_id.label("completed_message_id")
-        completed_status = completed_work.c.status.label("completed_status")
-        has_unread_result = (completed_work.c.result_message_id > func.coalesce(ChatSession.last_read_message_id, 0)).label("has_unread_result")
         stmt = (
             select(
                 ChatSession.session_id,
@@ -136,20 +91,31 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
                 last_active,
                 ChatSession.last_read_message_id,
                 ChatSession.last_read_at,
-                is_loading,
-                is_reply_running,
-                context_summary_running_expression(),
-                is_running,
-                completed_message_id,
-                completed_status,
-                has_unread_result,
+                SessionActivitySummary.is_loading,
+                SessionActivitySummary.is_reply_running,
+                SessionActivitySummary.is_context_summarizing,
+                SessionActivitySummary.is_running,
+                SessionActivitySummary.completed_message_id,
+                SessionActivitySummary.completed_status,
+                SessionActivitySummary.reply_work_id,
+                SessionActivitySummary.reply_work_sequence_no,
+                SessionActivitySummary.reply_event_sequence_no,
+                SessionActivitySummary.reply_phase,
+                SessionActivitySummary.reply_revision_at,
+                SessionActivitySummary.revision,
+                SessionActivitySummary.calculated_revision,
+                SessionActivitySummary.time_revision,
+                (SessionActivitySummary.completed_message_id > func.coalesce(ChatSession.last_read_message_id, 0)).label("has_unread_result"),
                 func.coalesce(SessionSubagentBoardRevision.revision, 0).label("subagent_board_revision"),
                 _subagent_board_profile_id_expression(),
             )
             .select_from(ChatSession)
             .outerjoin(
-                completed_work,
-                completed_work.c.id == completed_work_id,
+                SessionActivitySummary,
+                and_(
+                    ChatSession.session_id == SessionActivitySummary.session_id,
+                    ChatSession.uid == SessionActivitySummary.uid,
+                ),
             )
             .outerjoin(
                 SessionSubagentBoardRevision,
@@ -159,8 +125,7 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
         )
         if not is_admin:
             stmt = stmt.where(ChatSession.uid == uid)
-        result = await db.execute(stmt)
-        return list(result.all())
+        return await read_session_activity(db, stmt)
 
     async def list_by_profile_reference(
         self,

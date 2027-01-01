@@ -18,6 +18,8 @@ from app.models.message import Message
 from app.models.profile import Profile
 from app.models.retrieval import ChatHistorySearchToken, ChatHistorySearchWindow, CollectionSearchToken, SparseSearchCollection
 from app.models.session import ChatSession
+from app.models.session_activity import SessionActivitySummary
+from app.models.session_reply_stream_event import SessionReplyStreamEvent
 from app.models.session_reply_work_item import (
     SessionReplyCheckpointMessage,
     SessionReplyCheckpointMessageReference,
@@ -64,6 +66,8 @@ def _resolve_tables(tables: Iterable[Table] | None) -> tuple[tuple[str, ...], tu
             SubagentWork.__table__,
             SubagentToolCall.__table__,
             SubagentBoardPost.__table__,
+            SessionActivitySummary.__table__,
+            SessionReplyStreamEvent.__table__,
         ):
             if dependency not in resolved:
                 resolved.append(dependency)

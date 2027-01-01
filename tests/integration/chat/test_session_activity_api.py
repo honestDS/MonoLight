@@ -1023,6 +1023,7 @@ async def test_activity_returns_latest_valid_completed_result_per_session_and_re
 
 @pytest.mark.asyncio
 async def test_activity_uses_batched_lightweight_selects_without_message_or_full_work_read(api_context) -> None:
+    """验证会话活动接口首次按版本计算并缓存摘要，后续稳定轮询以单次轻量查询返回相同完整响应。"""
     db, _auth_state, client = api_context
     session = _make_session(
         "performance-session",
@@ -1050,12 +1051,16 @@ async def test_activity_uses_batched_lightweight_selects_without_message_or_full
     assert sync_engine is not None
     event.listen(sync_engine, "before_cursor_execute", capture_sql)
     try:
-        response = await client.get("/api/v1/chat/sessions/activity")
+        first_response = await client.get("/api/v1/chat/sessions/activity")
+        first_statements = list(statements)
+        statements.clear()
+        second_response = await client.get("/api/v1/chat/sessions/activity")
+        stable_statements = list(statements)
     finally:
         event.remove(sync_engine, "before_cursor_execute", capture_sql)
 
-    assert response.status_code == 200
-    assert response.json()["data"] == [
+    assert first_response.status_code == 200
+    assert first_response.json()["data"] == [
         {
             "session_id": "performance-session",
             "latest_message_id": None,
@@ -1076,24 +1081,24 @@ async def test_activity_uses_batched_lightweight_selects_without_message_or_full
             ),
         }
     ]
-    assert len(statements) == 2
-    work_sql, activity_sql = (statement.lower() for statement in statements)
-    for sql in (work_sql, activity_sql):
-        assert re.search(r"\bfrom\s+message\b", sql) is None
-        assert re.search(r"\bjoin\s+message\b", sql) is None
-        assert "content" not in sql
-        assert "llm_request_metadata" not in sql
-        assert "session_reply_work_checkpoint" not in sql
-        assert "subagent_board_post" not in sql
-
-    assert "execution_state" not in work_sql
-    assert "subagent_work" not in work_sql
-    assert "row_number" not in work_sql
-    assert " over " not in work_sql
+    assert second_response.status_code == 200
+    assert second_response.json() == first_response.json()
+    assert len(first_statements) == 3
+    assert len(stable_statements) == 1
+    activity_sql = stable_statements[0].lower()
     assert (
         re.search(
-            r"(?:\bselect|,)\s+session_reply_work_item\.execution_state(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*(?:,|\bfrom\b)",
+            r"\b(?:from|join)\s+[\"`]?(?:session_reply_work_item|session_reply_stream_event|background_task|subagent_work|message)[\"`]?(?=\s|$)",
             activity_sql,
         )
         is None
     )
+    for large_field in (
+        "content",
+        "llm_request_metadata",
+        "execution_state",
+        "session_reply_work_checkpoint",
+        "subagent_board_post",
+    ):
+        assert large_field not in activity_sql
+    assert "session_activity_summary" in activity_sql
