@@ -43,16 +43,18 @@ import sys
 from pathlib import Path
 
 start.DATA_DIR = Path(sys.argv[1])
+mode = sys.argv[2]
 
 async def _initialize():
-    if sys.argv[2] == "hold":
+    if mode == "hold":
         print(json.dumps("ready"), flush=True)
         await asyncio.to_thread(sys.stdin.readline)
         return
     print(json.dumps("initialize-entered"), flush=True)
 
 start.initialize_system = _initialize
-exec(start.INITIALIZE_SYSTEM_CODE)
+sys.argv = ["start.py", "--initialize-only"]
+start.main()
 """
 
 

@@ -67,12 +67,7 @@ raise RuntimeError("fresh migration module must not be imported")
         ("fresh_migration_001_v1", "migration_001_first.py"),
         ("fresh_migration_002_v1", "migration_002_second.py"),
     ]
-    assert trigger_names == [
-        "trg_knowledge_base_collection_owner_after_insert",
-        "trg_knowledge_base_collection_owner_after_update",
-        "trg_knowledge_base_collection_owner_before_insert",
-        "trg_knowledge_base_collection_owner_before_update",
-    ]
+    assert trigger_names == []
 
 
 @pytest.mark.asyncio

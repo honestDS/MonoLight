@@ -15,6 +15,7 @@ from app.handler import register_handlers
 from app.models.channel import ModelChannel
 from app.models.knowledge_base import (
     KnowledgeBase,
+    KnowledgeBaseCollectionOwner,
     KnowledgeBaseIndexStatus,
     KnowledgeBaseType,
     KnowledgeJob,
@@ -36,6 +37,7 @@ _TABLES = (
     ModelChannel.__table__,
     Profile.__table__,
     KnowledgeBase.__table__,
+    KnowledgeBaseCollectionOwner.__table__,
     KnowledgeJob.__table__,
     ManagedKnowledgeItem.__table__,
     ManagedKnowledgeRevision.__table__,

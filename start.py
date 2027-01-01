@@ -3,6 +3,7 @@
 负责启动检查、应用单实例运行和退出时的子进程清理。
 """
 
+import argparse
 import asyncio
 import http.client
 import ipaddress
@@ -20,6 +21,7 @@ from tempfile import TemporaryDirectory
 from dotenv import load_dotenv
 
 from app.core.constants import (
+    APPLICATION_INITIALIZATION_LOCK_FILENAME,
     APPLICATION_LOCK_FILENAME,
     ERR_APPLICATION_ALREADY_RUNNING,
     ERR_NOTIFICATION_READY_REPORT_REQUIRED,
@@ -43,14 +45,6 @@ WEB_START_TIMEOUT_SECONDS = 60.0
 PROCESS_STOP_TIMEOUT_SECONDS = 3.0
 PROCESS_KILL_TIMEOUT_SECONDS = 2.0
 PROCESS_POLL_INTERVAL_SECONDS = 0.05
-INITIALIZE_SYSTEM_CODE = """\
-import asyncio
-from start import initialize_system, _application_lock
-from app.core.constants import APPLICATION_INITIALIZATION_LOCK_FILENAME
-
-with _application_lock(APPLICATION_INITIALIZATION_LOCK_FILENAME):
-    asyncio.run(initialize_system())
-"""
 
 
 @dataclass(frozen=True)
@@ -132,8 +126,8 @@ def build_web_command(config: StartConfig) -> list[str]:
 
 
 def build_initialize_command() -> list[str]:
-    # 构造带初始化互斥锁的系统初始化子进程命令。
-    return [sys.executable, "-c", INITIALIZE_SYSTEM_CODE]
+    """构造使用初始化专用入口的独立子进程命令。"""
+    return [sys.executable, "-m", "start", "--initialize-only"]
 
 
 def run_system_initialization(child_environment: dict[str, str]) -> None:
@@ -477,7 +471,18 @@ def run() -> int:
 
 
 def main() -> None:
-    # 将应用运行结果转换为命令行退出码。
+    """
+    普通启动经 run 自动创建带 --initialize-only 参数的子进程。
+    子进程调用 initialize_system 完成数据库建表、迁移及默认数据初始化。
+    完成后父进程继续启动各服务。
+    """
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--initialize-only", action="store_true")
+    args = parser.parse_args()
+    if args.initialize_only:
+        with _application_lock(APPLICATION_INITIALIZATION_LOCK_FILENAME):
+            asyncio.run(initialize_system())
+        raise SystemExit(0)
     raise SystemExit(run())
 
 

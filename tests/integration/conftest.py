@@ -23,6 +23,7 @@ from app.models.profile import Profile
 from app.models.prompt import PromptLibrary
 from app.models.retrieval import ChatHistorySearchToken, ChatHistorySearchWindow
 from app.models.session import ChatSession
+from app.models.session_activity import SessionActivitySummary
 from app.models.session_reply_work_item import SessionReplyWorkItem
 from app.models.system_setting import SystemSetting
 from app.models.user import User
@@ -94,6 +95,7 @@ async def db_session() -> AsyncGenerator[AsyncSession]:
                 tables=[
                     Message.__table__,
                     ChatSession.__table__,
+                    SessionActivitySummary.__table__,
                     Profile.__table__,
                     SessionReplyWorkItem.__table__,
                     ChatHistorySearchToken.__table__,

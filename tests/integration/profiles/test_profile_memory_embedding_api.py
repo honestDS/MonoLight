@@ -18,7 +18,7 @@ from app.core.memory import embedding_config as embedding_service
 from app.core.security import get_current_user
 from app.handler import register_handlers
 from app.models.channel import ChannelCreate, ModelChannel
-from app.models.knowledge_base import KnowledgeBase, KnowledgeBaseProfileBinding
+from app.models.knowledge_base import KnowledgeBase, KnowledgeBaseCollectionOwner, KnowledgeBaseProfileBinding
 from app.models.memory import (
     LongTermMemoryEmbeddingRevision,
     LongTermMemoryEmbeddingSelectionToken,
@@ -44,6 +44,7 @@ API_TABLES = [
     ModelChannel.__table__,
     Profile.__table__,
     KnowledgeBase.__table__,
+    KnowledgeBaseCollectionOwner.__table__,
     KnowledgeBaseProfileBinding.__table__,
     LongTermMemoryStore.__table__,
     LongTermMemoryEmbeddingSelectionToken.__table__,
