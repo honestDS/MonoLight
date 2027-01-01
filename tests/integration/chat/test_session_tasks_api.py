@@ -249,7 +249,8 @@ async def test_tasks_are_owned_only_nonempty_and_lightweight(api_context) -> Non
         event.remove(sync_engine, "before_cursor_execute", capture_sql)
 
     assert lightweight_response.status_code == 200
-    assert len(statements) == 2
+    assert lightweight_response.json()["data"] == admin_activity_rows
+    assert len(statements) == 1
     for statement in statements:
         sql = statement.lower()
         assert "message.content" not in sql

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -352,6 +352,233 @@ async def test_dispatch_persists_reply_activity_around_a_real_file_tool_call(
         list_snapshot = list_rows[runtime.session_id]["reply_activity"]
         assert activity_snapshot == list_snapshot
         assert activity_snapshot["phase"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "case_name",
+        "work_specs",
+        "expected_sequence_no",
+        "expected_phase",
+        "expected_event_sequence_no",
+    ),
+    [
+        (
+            "running-priority",
+            [
+                (SessionReplyWorkStatus.RUNNING, 5, 10),
+                (SessionReplyWorkStatus.RUNNING, 2, 100),
+                (SessionReplyWorkStatus.RUNNING, 4, 20),
+                (SessionReplyWorkStatus.WAITING_EXTERNAL_WORK, 6, 30),
+                (SessionReplyWorkStatus.READY_FOR_LLM, 7, 40),
+                (SessionReplyWorkStatus.SUCCEEDED, 8, 50),
+            ],
+            5,
+            "tools",
+            1,
+        ),
+        (
+            "waiting-priority",
+            [
+                (SessionReplyWorkStatus.WAITING_EXTERNAL_WORK, 5, 10),
+                (SessionReplyWorkStatus.WAITING_EXTERNAL_WORK, 2, 100),
+                (SessionReplyWorkStatus.WAITING_EXTERNAL_WORK, 4, 20),
+                (SessionReplyWorkStatus.READY_FOR_LLM, 6, 30),
+                (SessionReplyWorkStatus.FAILED, 7, 40),
+            ],
+            5,
+            "tools",
+            1,
+        ),
+        (
+            "ready-priority",
+            [
+                (SessionReplyWorkStatus.READY_FOR_LLM, 5, 10),
+                (SessionReplyWorkStatus.READY_FOR_LLM, 2, 100),
+                (SessionReplyWorkStatus.READY_FOR_LLM, 4, 20),
+                (SessionReplyWorkStatus.SUCCEEDED, 6, 30),
+                (SessionReplyWorkStatus.CANCELLED, 7, 40),
+            ],
+            5,
+            "thinking",
+            1,
+        ),
+        (
+            "terminal-sequence",
+            [
+                (SessionReplyWorkStatus.CANCELLED, 8, 10),
+                (SessionReplyWorkStatus.SUCCEEDED, 2, 100),
+                (SessionReplyWorkStatus.FAILED, 5, 20),
+                (SessionReplyWorkStatus.MERGED, 7, 30),
+            ],
+            8,
+            None,
+            1,
+        ),
+    ],
+)
+async def test_reply_activity_conditionally_aggregates_foreground_work(
+    reply_activity_database: AsyncSession,
+    case_name: str,
+    work_specs: list[tuple[SessionReplyWorkStatus, int, int]],
+    expected_sequence_no: int,
+    expected_phase: str | None,
+    expected_event_sequence_no: int,
+) -> None:
+    """通过真实接口验证回复阶段优先级、版本及账号范围。"""
+    db = reply_activity_database
+    primary_profile, _alternate_profile, other_profile = await _seed_profiles(db)
+    assert primary_profile.id is not None
+    assert other_profile.id is not None
+    db.add(User(uid="user-2", username="bob"))
+
+    session_id = f"reply-activity-conditional-{case_name}"
+    revision_base = datetime(2027, 1, 1, 12, 0, 0)
+    selected_status, selected_sequence_no, selected_updated_offset = work_specs[0]
+    selected_execution_state: dict = {}
+    if selected_status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK:
+        selected_execution_state = {"pending_tools": [{"task_id": 401}]}
+    selected_work = await _add_projection_case(
+        db,
+        session_id=session_id,
+        uid="user-1",
+        profile_id=primary_profile.id,
+        status=selected_status,
+        sequence_no=selected_sequence_no,
+        execution_state=selected_execution_state,
+        events=[(1, "reply_activity", "tools", selected_sequence_no)],
+    )
+    selected_work.updated_at = revision_base + timedelta(seconds=selected_updated_offset)
+    db.add(selected_work)
+
+    primary_session = await db.get(ChatSession, session_id)
+    assert primary_session is not None
+    primary_session.created_at = revision_base
+    db.add(primary_session)
+
+    for status, sequence_no, updated_offset in work_specs[1:]:
+        execution_state: dict = {}
+        if status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK:
+            execution_state = {"pending_tools": [{"task_id": 401}]}
+        work = SessionReplyWorkItem(
+            uid="user-1",
+            session_id=session_id,
+            profile_id=primary_profile.id,
+            sequence_no=sequence_no,
+            work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+            source_type=SessionReplySourceType.USER_MESSAGE,
+            source_id=f"conditional-source-{case_name}-{sequence_no}",
+            dedupe_key=f"conditional-dedupe-{case_name}-{sequence_no}",
+            status=status,
+            execution_state=execution_state,
+            updated_at=revision_base + timedelta(seconds=updated_offset),
+        )
+        db.add(work)
+
+    background_work = SessionReplyWorkItem(
+        uid="user-1",
+        session_id=session_id,
+        profile_id=primary_profile.id,
+        sequence_no=100,
+        work_type=SessionReplyWorkType.BACKGROUND_TOOL_SUMMARY,
+        source_type=SessionReplySourceType.BACKGROUND_TASK,
+        source_id=f"conditional-background-source-{case_name}",
+        dedupe_key=f"conditional-background-dedupe-{case_name}",
+        status=SessionReplyWorkStatus.RUNNING,
+        execution_state={},
+        updated_at=revision_base + timedelta(seconds=200),
+    )
+    scheduled_work = SessionReplyWorkItem(
+        uid="user-1",
+        session_id=session_id,
+        profile_id=primary_profile.id,
+        sequence_no=101,
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        source_type=SessionReplySourceType.SCHEDULED_TASK_RUN,
+        source_id=f"conditional-scheduled-source-{case_name}",
+        dedupe_key=f"conditional-scheduled-dedupe-{case_name}",
+        status=SessionReplyWorkStatus.RUNNING,
+        execution_state={"work_category": "scheduled_task"},
+        updated_at=revision_base + timedelta(seconds=300),
+    )
+    db.add_all([background_work, scheduled_work])
+
+    empty_session_id = f"reply-activity-conditional-empty-{case_name}"
+    db.add(
+        ChatSession(
+            session_id=empty_session_id,
+            uid="user-1",
+            profile_id=primary_profile.id,
+            source="http",
+            reply_target_source="http",
+            created_at=revision_base,
+        )
+    )
+
+    other_session_id = f"reply-activity-conditional-other-{case_name}"
+    other_work = await _add_projection_case(
+        db,
+        session_id=other_session_id,
+        uid="user-2",
+        profile_id=other_profile.id,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=1,
+    )
+    other_work.updated_at = revision_base + timedelta(seconds=1000)
+    db.add(other_work)
+    other_session = await db.get(ChatSession, other_session_id)
+    assert other_session is not None
+    other_session.created_at = revision_base + timedelta(seconds=1)
+    db.add(other_session)
+    await db.commit()
+
+    assert selected_work.id is not None
+    expected_revision = (revision_base + timedelta(seconds=100)).isoformat(timespec="microseconds")
+    expected_primary_snapshot = {
+        "phase": expected_phase,
+        "work_id": selected_work.id,
+        "work_sequence_no": expected_sequence_no,
+        "event_sequence_no": expected_event_sequence_no,
+        "revision": expected_revision,
+    }
+    assert other_work.id is not None
+    expected_other_snapshot = {
+        "phase": None,
+        "work_id": other_work.id,
+        "work_sequence_no": 1,
+        "event_sequence_no": 0,
+        "revision": (revision_base + timedelta(seconds=1000)).isoformat(timespec="microseconds"),
+    }
+
+    auth_state: dict[str, object] = {"uid": "user-1", "is_superuser": False}
+    app = _build_app(db, auth_state)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        owner_activity, owner_list = await _read_reply_activity_rows(client)
+        assert set(owner_activity) == {session_id, empty_session_id}
+        assert set(owner_list) == {session_id, empty_session_id}
+        assert owner_activity[session_id]["reply_activity"] == expected_primary_snapshot
+        assert owner_list[session_id]["reply_activity"] == expected_primary_snapshot
+        assert owner_activity[empty_session_id]["reply_activity"] is None
+        assert owner_list[empty_session_id]["reply_activity"] is None
+
+        repeated_activity, repeated_list = await _read_reply_activity_rows(client)
+        assert repeated_activity == owner_activity
+        assert repeated_list == owner_list
+
+        auth_state["is_superuser"] = True
+        admin_activity, admin_list = await _read_reply_activity_rows(client)
+        assert set(admin_activity) == {session_id, empty_session_id, other_session_id}
+        assert set(admin_list) == {session_id, empty_session_id, other_session_id}
+        assert admin_activity[session_id]["reply_activity"] == expected_primary_snapshot
+        assert admin_list[session_id]["reply_activity"] == expected_primary_snapshot
+        assert admin_activity[empty_session_id]["reply_activity"] is None
+        assert admin_list[empty_session_id]["reply_activity"] is None
+        assert admin_activity[other_session_id]["reply_activity"] == expected_other_snapshot
+        assert admin_list[other_session_id]["reply_activity"] == expected_other_snapshot
 
 
 @pytest.mark.asyncio

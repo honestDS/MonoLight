@@ -872,7 +872,158 @@ async def test_activity_matches_full_list_and_successful_work_remains_recoverabl
 
 
 @pytest.mark.asyncio
+async def test_activity_returns_latest_valid_completed_result_per_session_and_refreshes_after_commit(api_context) -> None:
+    """通过真实接口验证完成结果选择、会话隔离及提交后已读和状态更新。"""
+    db, _auth_state, client = api_context
+    empty_session_id = "completed-empty-session"
+    target_session_id = "completed-target-session"
+    other_session_id = "completed-other-session"
+    empty_session = _make_session(
+        empty_session_id,
+        "user-1",
+        created_at=datetime(2026, 6, 2, 1, 2, 3),
+    )
+    target_session = _make_session(
+        target_session_id,
+        "user-1",
+        created_at=datetime(2026, 6, 2, 1, 2, 4),
+    )
+    other_session = _make_session(
+        other_session_id,
+        "user-1",
+        created_at=datetime(2026, 6, 2, 1, 2, 5),
+    )
+    db.add_all([empty_session, target_session, other_session])
+    await db.commit()
+
+    target_session.last_read_message_id = 299
+    other_session.last_read_message_id = 699
+    await db.commit()
+
+    tie_succeeded_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=1,
+    )
+    tie_failed_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.FAILED,
+        sequence_no=2,
+    )
+    lower_result_high_sequence_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=100,
+    )
+    await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=101,
+    )
+    cancelled_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.CANCELLED,
+        sequence_no=102,
+    )
+    merged_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.MERGED,
+        sequence_no=103,
+    )
+    other_work = await _add_work(
+        db,
+        session_id=other_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+    )
+    tie_succeeded_work.result_message_id = 300
+    tie_failed_work.result_message_id = 300
+    lower_result_high_sequence_work.result_message_id = 200
+    cancelled_work.result_message_id = 900
+    merged_work.result_message_id = 901
+    other_work.result_message_id = 700
+    await db.commit()
+
+    response = await client.get("/api/v1/chat/sessions/activity")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    rows = {row["session_id"]: row for row in data}
+    assert len(data) == len(rows) == 3
+    assert set(rows) == {empty_session_id, target_session_id, other_session_id}
+    assert all(set(row) == ACTIVITY_RESPONSE_FIELDS for row in data)
+    assert rows[empty_session_id]["completed_message_id"] is None
+    assert rows[empty_session_id]["completed_status"] is None
+    assert rows[empty_session_id]["has_unread_result"] is False
+    assert rows[target_session_id]["completed_message_id"] == 300
+    assert rows[target_session_id]["completed_status"] == SessionReplyWorkStatus.FAILED.value
+    assert rows[target_session_id]["last_read_message_id"] == 299
+    assert rows[target_session_id]["has_unread_result"] is True
+    assert rows[other_session_id]["completed_message_id"] == 700
+    assert rows[other_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[other_session_id]["has_unread_result"] is True
+
+    target_session.last_read_message_id = 300
+    await db.commit()
+
+    response = await client.get("/api/v1/chat/sessions/activity")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    rows = {row["session_id"]: row for row in data}
+    assert len(data) == len(rows) == 3
+    assert set(rows) == {empty_session_id, target_session_id, other_session_id}
+    assert all(set(row) == ACTIVITY_RESPONSE_FIELDS for row in data)
+    assert rows[target_session_id]["completed_message_id"] == 300
+    assert rows[target_session_id]["completed_status"] == SessionReplyWorkStatus.FAILED.value
+    assert rows[target_session_id]["last_read_message_id"] == 300
+    assert rows[target_session_id]["has_unread_result"] is False
+    assert rows[other_session_id]["completed_message_id"] == 700
+    assert rows[other_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[other_session_id]["has_unread_result"] is True
+
+    tie_failed_work.status = SessionReplyWorkStatus.CANCELLED
+    await db.commit()
+
+    response = await client.get("/api/v1/chat/sessions/activity")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    rows = {row["session_id"]: row for row in data}
+    assert len(data) == len(rows) == 3
+    assert set(rows) == {empty_session_id, target_session_id, other_session_id}
+    assert all(set(row) == ACTIVITY_RESPONSE_FIELDS for row in data)
+    assert rows[empty_session_id]["completed_message_id"] is None
+    assert rows[empty_session_id]["completed_status"] is None
+    assert rows[empty_session_id]["has_unread_result"] is False
+    assert rows[target_session_id]["completed_message_id"] == 300
+    assert rows[target_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[target_session_id]["last_read_message_id"] == 300
+    assert rows[target_session_id]["has_unread_result"] is False
+    assert rows[other_session_id]["completed_message_id"] == 700
+    assert rows[other_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[other_session_id]["has_unread_result"] is True
+
+
+@pytest.mark.asyncio
 async def test_activity_uses_batched_lightweight_selects_without_message_or_full_work_read(api_context) -> None:
+    """验证会话活动接口首次按版本计算并缓存摘要，后续稳定轮询以单次轻量查询返回相同完整响应。"""
     db, _auth_state, client = api_context
     session = _make_session(
         "performance-session",
@@ -900,12 +1051,16 @@ async def test_activity_uses_batched_lightweight_selects_without_message_or_full
     assert sync_engine is not None
     event.listen(sync_engine, "before_cursor_execute", capture_sql)
     try:
-        response = await client.get("/api/v1/chat/sessions/activity")
+        first_response = await client.get("/api/v1/chat/sessions/activity")
+        first_statements = list(statements)
+        statements.clear()
+        second_response = await client.get("/api/v1/chat/sessions/activity")
+        stable_statements = list(statements)
     finally:
         event.remove(sync_engine, "before_cursor_execute", capture_sql)
 
-    assert response.status_code == 200
-    assert response.json()["data"] == [
+    assert first_response.status_code == 200
+    assert first_response.json()["data"] == [
         {
             "session_id": "performance-session",
             "latest_message_id": None,
@@ -926,24 +1081,24 @@ async def test_activity_uses_batched_lightweight_selects_without_message_or_full
             ),
         }
     ]
-    assert len(statements) == 2
-    work_sql, activity_sql = (statement.lower() for statement in statements)
-    for sql in (work_sql, activity_sql):
-        assert re.search(r"\bfrom\s+message\b", sql) is None
-        assert re.search(r"\bjoin\s+message\b", sql) is None
-        assert "content" not in sql
-        assert "llm_request_metadata" not in sql
-        assert "session_reply_work_checkpoint" not in sql
-        assert "subagent_board_post" not in sql
-
-    assert "execution_state" not in work_sql
-    assert "subagent_work" not in work_sql
-    assert "row_number" not in work_sql
-    assert " over " not in work_sql
+    assert second_response.status_code == 200
+    assert second_response.json() == first_response.json()
+    assert len(first_statements) == 3
+    assert len(stable_statements) == 1
+    activity_sql = stable_statements[0].lower()
     assert (
         re.search(
-            r"(?:\bselect|,)\s+session_reply_work_item\.execution_state(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*(?:,|\bfrom\b)",
+            r"\b(?:from|join)\s+[\"`]?(?:session_reply_work_item|session_reply_stream_event|background_task|subagent_work|message)[\"`]?(?=\s|$)",
             activity_sql,
         )
         is None
     )
+    for large_field in (
+        "content",
+        "llm_request_metadata",
+        "execution_state",
+        "session_reply_work_checkpoint",
+        "subagent_board_post",
+    ):
+        assert large_field not in activity_sql
+    assert "session_activity_summary" in activity_sql

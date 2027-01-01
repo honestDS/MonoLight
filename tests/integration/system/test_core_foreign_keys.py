@@ -170,6 +170,13 @@ EXPECTED_FOREIGN_KEY_CONSTRAINTS = {
     ),
     # context summary and reply work
     (
+        "session_activity_summary",
+        ("session_id", "uid"),
+        "chat_session",
+        ("session_id", "uid"),
+        "CASCADE",
+    ),
+    (
         "session_reply_work_item",
         ("session_id", "uid"),
         "chat_session",
