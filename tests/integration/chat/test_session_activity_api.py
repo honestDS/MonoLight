@@ -872,6 +872,156 @@ async def test_activity_matches_full_list_and_successful_work_remains_recoverabl
 
 
 @pytest.mark.asyncio
+async def test_activity_returns_latest_valid_completed_result_per_session_and_refreshes_after_commit(api_context) -> None:
+    """通过真实接口验证完成结果选择、会话隔离及提交后已读和状态更新。"""
+    db, _auth_state, client = api_context
+    empty_session_id = "completed-empty-session"
+    target_session_id = "completed-target-session"
+    other_session_id = "completed-other-session"
+    empty_session = _make_session(
+        empty_session_id,
+        "user-1",
+        created_at=datetime(2026, 6, 2, 1, 2, 3),
+    )
+    target_session = _make_session(
+        target_session_id,
+        "user-1",
+        created_at=datetime(2026, 6, 2, 1, 2, 4),
+    )
+    other_session = _make_session(
+        other_session_id,
+        "user-1",
+        created_at=datetime(2026, 6, 2, 1, 2, 5),
+    )
+    db.add_all([empty_session, target_session, other_session])
+    await db.commit()
+
+    target_session.last_read_message_id = 299
+    other_session.last_read_message_id = 699
+    await db.commit()
+
+    tie_succeeded_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=1,
+    )
+    tie_failed_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.FAILED,
+        sequence_no=2,
+    )
+    lower_result_high_sequence_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=100,
+    )
+    await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+        sequence_no=101,
+    )
+    cancelled_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.CANCELLED,
+        sequence_no=102,
+    )
+    merged_work = await _add_work(
+        db,
+        session_id=target_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.MERGED,
+        sequence_no=103,
+    )
+    other_work = await _add_work(
+        db,
+        session_id=other_session_id,
+        uid="user-1",
+        work_type=SessionReplyWorkType.FOREGROUND_REPLY,
+        status=SessionReplyWorkStatus.SUCCEEDED,
+    )
+    tie_succeeded_work.result_message_id = 300
+    tie_failed_work.result_message_id = 300
+    lower_result_high_sequence_work.result_message_id = 200
+    cancelled_work.result_message_id = 900
+    merged_work.result_message_id = 901
+    other_work.result_message_id = 700
+    await db.commit()
+
+    response = await client.get("/api/v1/chat/sessions/activity")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    rows = {row["session_id"]: row for row in data}
+    assert len(data) == len(rows) == 3
+    assert set(rows) == {empty_session_id, target_session_id, other_session_id}
+    assert all(set(row) == ACTIVITY_RESPONSE_FIELDS for row in data)
+    assert rows[empty_session_id]["completed_message_id"] is None
+    assert rows[empty_session_id]["completed_status"] is None
+    assert rows[empty_session_id]["has_unread_result"] is False
+    assert rows[target_session_id]["completed_message_id"] == 300
+    assert rows[target_session_id]["completed_status"] == SessionReplyWorkStatus.FAILED.value
+    assert rows[target_session_id]["last_read_message_id"] == 299
+    assert rows[target_session_id]["has_unread_result"] is True
+    assert rows[other_session_id]["completed_message_id"] == 700
+    assert rows[other_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[other_session_id]["has_unread_result"] is True
+
+    target_session.last_read_message_id = 300
+    await db.commit()
+
+    response = await client.get("/api/v1/chat/sessions/activity")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    rows = {row["session_id"]: row for row in data}
+    assert len(data) == len(rows) == 3
+    assert set(rows) == {empty_session_id, target_session_id, other_session_id}
+    assert all(set(row) == ACTIVITY_RESPONSE_FIELDS for row in data)
+    assert rows[target_session_id]["completed_message_id"] == 300
+    assert rows[target_session_id]["completed_status"] == SessionReplyWorkStatus.FAILED.value
+    assert rows[target_session_id]["last_read_message_id"] == 300
+    assert rows[target_session_id]["has_unread_result"] is False
+    assert rows[other_session_id]["completed_message_id"] == 700
+    assert rows[other_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[other_session_id]["has_unread_result"] is True
+
+    tie_failed_work.status = SessionReplyWorkStatus.CANCELLED
+    await db.commit()
+
+    response = await client.get("/api/v1/chat/sessions/activity")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    rows = {row["session_id"]: row for row in data}
+    assert len(data) == len(rows) == 3
+    assert set(rows) == {empty_session_id, target_session_id, other_session_id}
+    assert all(set(row) == ACTIVITY_RESPONSE_FIELDS for row in data)
+    assert rows[empty_session_id]["completed_message_id"] is None
+    assert rows[empty_session_id]["completed_status"] is None
+    assert rows[empty_session_id]["has_unread_result"] is False
+    assert rows[target_session_id]["completed_message_id"] == 300
+    assert rows[target_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[target_session_id]["last_read_message_id"] == 300
+    assert rows[target_session_id]["has_unread_result"] is False
+    assert rows[other_session_id]["completed_message_id"] == 700
+    assert rows[other_session_id]["completed_status"] == SessionReplyWorkStatus.SUCCEEDED.value
+    assert rows[other_session_id]["has_unread_result"] is True
+
+
+@pytest.mark.asyncio
 async def test_activity_uses_batched_lightweight_selects_without_message_or_full_work_read(api_context) -> None:
     db, _auth_state, client = api_context
     session = _make_session(

@@ -153,22 +153,37 @@ class CRUDSessionReplyStreamEvent:
             .correlate(SessionReplyWorkItem)
             .scalar_subquery()
         )
-        work_status_rank = case(
-            (SessionReplyWorkItem.status == SessionReplyWorkStatus.RUNNING, 0),
-            (SessionReplyWorkItem.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK, 1),
-            (SessionReplyWorkItem.status == SessionReplyWorkStatus.READY_FOR_LLM, 2),
-            else_=3,
-        )
         statement = (
             select(
-                SessionReplyWorkItem.id.label("work_id"),
-                func.max(SessionReplyWorkItem.updated_at).over(partition_by=SessionReplyWorkItem.session_id).label("revision_at"),
-                func.row_number()
-                .over(
-                    partition_by=SessionReplyWorkItem.session_id,
-                    order_by=(work_status_rank, SessionReplyWorkItem.sequence_no.desc()),
-                )
-                .label("session_rank"),
+                SessionReplyWorkItem.session_id.label("session_id"),
+                func.max(SessionReplyWorkItem.updated_at).label("revision_at"),
+                func.coalesce(
+                    func.max(
+                        case(
+                            (
+                                SessionReplyWorkItem.status == SessionReplyWorkStatus.RUNNING,
+                                SessionReplyWorkItem.sequence_no,
+                            )
+                        )
+                    ),
+                    func.max(
+                        case(
+                            (
+                                SessionReplyWorkItem.status == SessionReplyWorkStatus.WAITING_EXTERNAL_WORK,
+                                SessionReplyWorkItem.sequence_no,
+                            )
+                        )
+                    ),
+                    func.max(
+                        case(
+                            (
+                                SessionReplyWorkItem.status == SessionReplyWorkStatus.READY_FOR_LLM,
+                                SessionReplyWorkItem.sequence_no,
+                            )
+                        )
+                    ),
+                    func.max(SessionReplyWorkItem.sequence_no),
+                ).label("sequence_no"),
             )
             .select_from(SessionReplyWorkItem)
             .join(
@@ -189,11 +204,12 @@ class CRUDSessionReplyStreamEvent:
                 ),
                 func.coalesce(SessionReplyWorkItem.execution_state["work_category"].as_string(), "foreground") == "foreground",
             )
+            .group_by(SessionReplyWorkItem.session_id)
         )
         if not is_admin:
             statement = statement.where(ChatSession.uid == uid)
 
-        ranked_works = statement.subquery()
+        grouped_works = statement.subquery()
         result = await db.execute(
             select(
                 SessionReplyWorkItem.session_id.label("session_id"),
@@ -207,12 +223,17 @@ class CRUDSessionReplyStreamEvent:
                 SessionReplyStreamEvent.sequence_no.label("event_sequence_no"),
                 SessionReplyStreamEvent.event["type"].as_string().label("event_type"),
                 SessionReplyStreamEvent.event["phase"].as_string().label("event_phase"),
-                ranked_works.c.revision_at,
+                grouped_works.c.revision_at,
             )
-            .select_from(ranked_works)
-            .join(SessionReplyWorkItem, SessionReplyWorkItem.id == ranked_works.c.work_id)
+            .select_from(grouped_works)
+            .join(
+                SessionReplyWorkItem,
+                and_(
+                    SessionReplyWorkItem.session_id == grouped_works.c.session_id,
+                    SessionReplyWorkItem.sequence_no == grouped_works.c.sequence_no,
+                ),
+            )
             .outerjoin(SessionReplyStreamEvent, SessionReplyStreamEvent.id == latest_event_id)
-            .where(ranked_works.c.session_rank == 1)
         )
         rows = result.mappings().all()
 

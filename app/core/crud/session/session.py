@@ -109,8 +109,9 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
             .correlate(ChatSession)
         )
         is_running = or_(exists(active_reply_work), exists(active_background_task)).label("is_running")
-        completed_message_id = (
-            select(SessionReplyWorkItem.result_message_id)
+        completed_work = SessionReplyWorkItem.__table__.alias("completed_work")
+        completed_work_id = (
+            select(SessionReplyWorkItem.id)
             .where(
                 SessionReplyWorkItem.session_id == ChatSession.session_id,
                 SessionReplyWorkItem.uid == ChatSession.uid,
@@ -121,23 +122,10 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
             .limit(1)
             .correlate(ChatSession)
             .scalar_subquery()
-            .label("completed_message_id")
         )
-        completed_status = (
-            select(SessionReplyWorkItem.status)
-            .where(
-                SessionReplyWorkItem.session_id == ChatSession.session_id,
-                SessionReplyWorkItem.uid == ChatSession.uid,
-                SessionReplyWorkItem.status.in_((SessionReplyWorkStatus.SUCCEEDED, SessionReplyWorkStatus.FAILED)),
-                SessionReplyWorkItem.result_message_id.is_not(None),
-            )
-            .order_by(SessionReplyWorkItem.result_message_id.desc(), SessionReplyWorkItem.id.desc())
-            .limit(1)
-            .correlate(ChatSession)
-            .scalar_subquery()
-            .label("completed_status")
-        )
-        has_unread_result = (completed_message_id > func.coalesce(ChatSession.last_read_message_id, 0)).label("has_unread_result")
+        completed_message_id = completed_work.c.result_message_id.label("completed_message_id")
+        completed_status = completed_work.c.status.label("completed_status")
+        has_unread_result = (completed_work.c.result_message_id > func.coalesce(ChatSession.last_read_message_id, 0)).label("has_unread_result")
         stmt = (
             select(
                 ChatSession.session_id,
@@ -157,6 +145,11 @@ class CRUDSession(CRUDBase[ChatSession, ChatSession, ChatSession]):
                 has_unread_result,
                 func.coalesce(SessionSubagentBoardRevision.revision, 0).label("subagent_board_revision"),
                 _subagent_board_profile_id_expression(),
+            )
+            .select_from(ChatSession)
+            .outerjoin(
+                completed_work,
+                completed_work.c.id == completed_work_id,
             )
             .outerjoin(
                 SessionSubagentBoardRevision,
