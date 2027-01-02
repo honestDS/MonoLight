@@ -6,7 +6,9 @@
 from datetime import datetime
 
 from sqlalchemy import Index
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlmodel import (
+    AutoString,
     Column,
     DateTime,
     Field,
@@ -19,10 +21,16 @@ from app.core.utils.time import get_local_time
 class SystemLogBase(SQLModel):
     level: str = Field(index=True, max_length=20)
     module: str = Field(index=True, max_length=100)
-    message: str = Field(nullable=False)
+    message: str = Field(
+        nullable=False,
+        sa_type=AutoString().with_variant(LONGTEXT(), "mysql"),
+    )
     uid: str | None = Field(default=None, index=True, max_length=50)
     session_id: str | None = Field(default=None, index=True, max_length=100)
-    extra: str | None = Field(default=None)  # JSON string for extra data
+    extra: str | None = Field(
+        default=None,
+        sa_type=AutoString().with_variant(LONGTEXT(), "mysql"),
+    )  # JSON string for extra data
 
 
 class SystemLog(SystemLogBase, table=True):

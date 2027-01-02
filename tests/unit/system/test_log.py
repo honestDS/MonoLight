@@ -1,15 +1,19 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from loguru import logger as loguru_logger
+from sqlalchemy.dialects import mysql, sqlite
+from sqlalchemy.schema import CreateTable
 
 from app.core.log import LogManager, agent_log_context, get_logger
 from app.core.log.redaction import redact_log_text
 from app.core.paths import TOOLS_LOG_FILENAME
+from app.models.system_log import SystemLog
 from app.tasks import _delete_log_files, _list_old_log_files
 
 
@@ -21,6 +25,26 @@ def _redact_and_assert_removed(text, *sensitive_values):
     assert redact_log_text(redacted) == redacted
 
     return redacted
+
+
+@pytest.mark.parametrize(
+    ("dialect", "expected_type"),
+    [(mysql.dialect(), "LONGTEXT"), (sqlite.dialect(), "VARCHAR")],
+    ids=["mysql", "sqlite"],
+)
+def test_system_log_text_columns_compile_with_dialect_types_and_nullability(dialect, expected_type):
+    ddl = str(CreateTable(SystemLog.__table__).compile(dialect=dialect))
+
+    assert re.search(
+        rf"^[ \t]*message[ \t]+{expected_type}[ \t]+NOT NULL[ \t]*,[ \t]*$",
+        ddl,
+        re.MULTILINE,
+    )
+    assert re.search(
+        rf"^[ \t]*extra[ \t]+{expected_type}[ \t]*,[ \t]*$",
+        ddl,
+        re.MULTILINE,
+    )
 
 
 def test_format_db_log_message_appends_exception_traceback():
