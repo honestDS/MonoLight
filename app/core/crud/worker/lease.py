@@ -4,6 +4,7 @@
 """
 
 from sqlalchemy import delete, or_, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -32,10 +33,22 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
         owner_id: str,
         lease_seconds: int,
     ) -> bool:
-        # 以持有者身份或到期条件更新租约，按需创建并提交，返回领取结果。
+        # 以持有者身份或到期条件更新租约，按数据库方言协调并提交，返回领取结果。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         lease_until = now + lease_seconds
+        is_mysql = db.get_bind().dialect.name == "mysql"
+        if is_mysql:
+            statement = mysql_insert(WorkerLease).values(
+                worker_name=worker_name,
+                owner_id=owner_id,
+                lease_until=lease_until,
+                updated_at=now,
+            )
+            statement = statement.on_duplicate_key_update(worker_name=WorkerLease.worker_name)
+            await db.execute(statement)
+            now = await get_database_timestamp(db)
+            lease_until = now + lease_seconds
         result = await db.execute(
             update(WorkerLease)
             .where(
@@ -52,9 +65,9 @@ class CRUDWorkerLease(CRUDBase[WorkerLease, WorkerLease, WorkerLease]):
             )
             .execution_options(synchronize_session=False)
         )
-        if result.rowcount == 1:
+        if is_mysql or result.rowcount == 1:
             await db.commit()
-            return True
+            return result.rowcount == 1
 
         db.add(
             WorkerLease(
