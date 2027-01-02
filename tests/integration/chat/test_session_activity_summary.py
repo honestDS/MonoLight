@@ -1504,3 +1504,121 @@ async def test_reply_activity_query_reads_uncommitted_writer_state_without_commi
         phase="thinking",
     )
     assert rolled_back_list["reply_activity"]["phase"] == "thinking"
+
+
+@pytest.mark.asyncio
+async def test_summary_tracks_publish_batch_events_and_context_summary_state(activity_api) -> None:
+    """验证回复流批量事件持久化、活动版本和上下文总结阶段投影。"""
+    factory, client = activity_api
+    profile_id = await _seed_profile(factory)
+    session_id = "activity-publish-batch-session"
+    await _create_session(
+        factory,
+        session_id=session_id,
+        profile_id=profile_id,
+        created_at=datetime(2027, 1, 1, 10, 2, 3),
+    )
+
+    async with factory() as db:
+        work = _new_foreground_work(
+            session_id=session_id,
+            profile_id=profile_id,
+            sequence_no=1,
+            dedupe_key="activity-publish-batch-work",
+            status=SessionReplyWorkStatus.RUNNING,
+        )
+        db.add(work)
+        await db.flush()
+        assert work.id is not None
+        work_id = work.id
+        work_sequence_no = work.sequence_no
+        await db.commit()
+
+    warmed_activity_rows, _list_rows = await _read_activity_interfaces(client)
+    _assert_reply_activity(
+        warmed_activity_rows[session_id],
+        work_id=work_id,
+        work_sequence_no=work_sequence_no,
+        event_sequence_no=0,
+        phase="thinking",
+    )
+    warmed_summaries = await _read_summaries(factory)
+    warmed_summary = warmed_summaries[session_id]
+    assert warmed_summary.revision == warmed_summary.calculated_revision
+    warmed_revision = warmed_summary.revision
+    warmed_calculated_revision = warmed_summary.calculated_revision
+
+    content_events = [
+        _event_payload(work, sequence_no=1, event_type="content"),
+        _event_payload(work, sequence_no=2, event_type="reasoning"),
+    ]
+    async with factory() as db:
+        await session_reply_stream_event_crud.publish_batch(
+            db,
+            work_id=work_id,
+            events=content_events,
+            commit=True,
+        )
+
+    async with factory() as db:
+        result = await db.execute(select(SessionReplyStreamEvent).where(SessionReplyStreamEvent.work_id == work_id).order_by(SessionReplyStreamEvent.sequence_no))
+        persisted_events = list(result.scalars().all())
+    assert [event.event for event in persisted_events] == content_events
+    content_summaries = await _read_summaries(factory)
+    content_summary = content_summaries[session_id]
+    assert content_summary.revision == warmed_revision
+    assert content_summary.calculated_revision == warmed_calculated_revision
+
+    activity_events = [
+        _event_payload(work, sequence_no=3, event_type="content"),
+        _event_payload(work, sequence_no=4, event_type="reply_activity", phase="tools"),
+        _event_payload(work, sequence_no=5, event_type="context_summary_start"),
+    ]
+    async with factory() as db:
+        await session_reply_stream_event_crud.publish_batch(
+            db,
+            work_id=work_id,
+            events=activity_events,
+            commit=True,
+        )
+
+    stale_summaries = await _read_summaries(factory)
+    stale_summary = stale_summaries[session_id]
+    assert stale_summary.revision > warmed_revision
+    assert stale_summary.calculated_revision == warmed_calculated_revision
+
+    summarizing_activity_rows, _list_rows = await _read_activity_interfaces(client)
+    summarizing_row = summarizing_activity_rows[session_id]
+    assert summarizing_row["is_context_summarizing"] is True
+    _assert_reply_activity(
+        summarizing_row,
+        work_id=work_id,
+        work_sequence_no=work_sequence_no,
+        event_sequence_no=5,
+        phase="context_summary",
+    )
+
+    ending_events = [_event_payload(work, sequence_no=6, event_type="context_summary_end")]
+    async with factory() as db:
+        await session_reply_stream_event_crud.publish_batch(
+            db,
+            work_id=work_id,
+            events=ending_events,
+            commit=True,
+        )
+
+    async with factory() as db:
+        result = await db.execute(select(SessionReplyStreamEvent).where(SessionReplyStreamEvent.work_id == work_id).order_by(SessionReplyStreamEvent.sequence_no))
+        persisted_events = list(result.scalars().all())
+    assert [event.event for event in persisted_events] == content_events + activity_events + ending_events
+
+    ended_activity_rows, _list_rows = await _read_activity_interfaces(client)
+    ended_row = ended_activity_rows[session_id]
+    assert ended_row["is_context_summarizing"] is False
+    _assert_reply_activity(
+        ended_row,
+        work_id=work_id,
+        work_sequence_no=work_sequence_no,
+        event_sequence_no=6,
+        phase="thinking",
+    )

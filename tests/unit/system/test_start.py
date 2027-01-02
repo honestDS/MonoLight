@@ -231,12 +231,64 @@ def test_build_worker_command_starts_exactly_one_worker_process(command_builder,
     ]
 
 
-def test_build_initialize_command_uses_current_python_and_initialize_code():
+def test_build_initialize_command_uses_current_python_and_initialize_module():
     assert start.build_initialize_command() == [
         sys.executable,
-        "-c",
-        start.INITIALIZE_SYSTEM_CODE,
+        "-m",
+        "start",
+        "--initialize-only",
     ]
+
+
+def test_main_without_initialize_only_exits_with_run_return_code(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["start.py"])
+    monkeypatch.setattr(start, "run", lambda: 17)
+
+    with pytest.raises(SystemExit) as exc_info:
+        start.main()
+
+    assert exc_info.value.code == 17
+
+
+def test_main_initialize_only_uses_dedicated_lock_and_completes_with_application_lock_held(monkeypatch):
+    events = []
+
+    async def initialize_system():
+        events.append("initialize")
+        with pytest.raises(RuntimeError):
+            with start._application_lock(start.APPLICATION_INITIALIZATION_LOCK_FILENAME):
+                pass
+
+    monkeypatch.setattr(sys, "argv", ["start.py", "--initialize-only"])
+    monkeypatch.setattr(start, "initialize_system", initialize_system)
+    monkeypatch.setattr(start, "run", lambda: pytest.fail("普通启动不应执行"))
+    start.DATA_DIR.mkdir()
+
+    with start._application_lock(start.APPLICATION_LOCK_FILENAME):
+        with pytest.raises(SystemExit) as exc_info:
+            start.main()
+
+    assert events == ["initialize"]
+    assert exc_info.value.code == 0
+
+    with start._application_lock(start.APPLICATION_INITIALIZATION_LOCK_FILENAME):
+        pass
+
+
+def test_main_initialize_only_propagates_initialization_error_and_releases_lock(monkeypatch):
+    async def initialize_system():
+        raise RuntimeError("controlled initialization failure")
+
+    monkeypatch.setattr(sys, "argv", ["start.py", "--initialize-only"])
+    monkeypatch.setattr(start, "initialize_system", initialize_system)
+    monkeypatch.setattr(start, "run", lambda: pytest.fail("普通启动不应执行"))
+    start.DATA_DIR.mkdir()
+
+    with pytest.raises(RuntimeError, match="controlled initialization failure"):
+        start.main()
+
+    with start._application_lock(start.APPLICATION_INITIALIZATION_LOCK_FILENAME):
+        pass
 
 
 def test_run_system_initialization_runs_initialize_subprocess(monkeypatch):

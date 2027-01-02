@@ -126,10 +126,24 @@ class CRUDTerminalControlCommand:
         worker_id: str,
         lease_seconds: int,
     ) -> TerminalControlCommand | None:
-        # 在有效终端租约下领取最早待处理命令并提交命令租约。
+        # 在有效终端会话租约下领取最早待处理命令并提交命令租约。
         await ensure_sqlite_outer_transaction(db, immediate=True)
         now = await get_database_timestamp(db)
         updated_at = await get_database_time(db)
+        session_result = await db.execute(
+            select(TerminalSession.terminal_session_id)
+            .where(
+                TerminalSession.terminal_session_id == terminal_session_id,
+                TerminalSession.locked_by == worker_id,
+                TerminalSession.lock_until >= now,
+            )
+            .with_for_update(skip_locked=True)
+        )
+        locked_session_id = session_result.scalar_one_or_none()
+        if locked_session_id is None:
+            await db.commit()
+            return None
+
         session_available = exists(
             select(TerminalSession.terminal_session_id).where(
                 TerminalSession.terminal_session_id == TerminalControlCommand.terminal_session_id,
@@ -146,12 +160,18 @@ class CRUDTerminalControlCommand:
             )
             .order_by(TerminalControlCommand.id.asc())
             .limit(1)
-            .scalar_subquery()
+            .with_for_update(skip_locked=True)
         )
+        candidate_result = await db.execute(candidate)
+        candidate_id = candidate_result.scalar_one_or_none()
+        if candidate_id is None:
+            await db.commit()
+            return None
+
         result = await db.execute(
             update(TerminalControlCommand)
             .where(
-                TerminalControlCommand.id == candidate,
+                TerminalControlCommand.id == candidate_id,
                 TerminalControlCommand.status == TerminalControlCommandStatus.PENDING,
                 session_available,
             )
@@ -161,10 +181,13 @@ class CRUDTerminalControlCommand:
                 lock_until=now + lease_seconds,
                 updated_at=updated_at,
             )
-            .returning(TerminalControlCommand)
-            .execution_options(synchronize_session=False, populate_existing=True)
+            .execution_options(synchronize_session=False)
         )
-        claimed = result.scalars().first()
+        if result.rowcount != 1:
+            await db.commit()
+            return None
+
+        claimed = await self.get(db, candidate_id)
         await db.commit()
         return claimed
 

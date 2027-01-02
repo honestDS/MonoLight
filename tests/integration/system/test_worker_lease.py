@@ -122,6 +122,75 @@ async def test_expired_worker_lease_can_be_taken_over():
     assert isinstance(lease.updated_at, int)
 
 
+@pytest.mark.parametrize("scenario", ["same-new-role", "different-new-roles", "same-expired-role"])
+@pytest.mark.asyncio
+async def test_worker_lease_concurrent_acquisition_across_sqlite_sessions(scenario):
+    attempts_by_scenario = {
+        "same-new-role": [("background_task", f"owner-{index}") for index in range(4)],
+        "different-new-roles": [(worker_name, f"owner-{worker_name}") for worker_name in ("background_task", "message_platform", "session_reply", "startup_cleanup")],
+        "same-expired-role": [("background_task", f"owner-{index}") for index in range(4)],
+    }
+    expected_success_count_by_scenario = {
+        "same-new-role": 1,
+        "different-new-roles": 4,
+        "same-expired-role": 1,
+    }
+    attempts = attempts_by_scenario[scenario]
+
+    if scenario == "same-expired-role":
+        async with AsyncSessionLocal() as db:
+            database_now = await get_database_timestamp(db)
+            db.add(
+                WorkerLease(
+                    worker_name="background_task",
+                    owner_id="expired-owner",
+                    lease_until=database_now - 1,
+                    updated_at=database_now - 1,
+                )
+            )
+            await db.commit()
+
+    barrier = asyncio.Barrier(4)
+
+    async def _acquire_lease(worker_name, owner_id):
+        """在独立 SQLite 会话中统一放行并领取指定角色租约。"""
+        async with AsyncSessionLocal() as db:
+            await barrier.wait()
+            acquired = await worker_lease_crud.acquire(
+                db,
+                worker_name=worker_name,
+                owner_id=owner_id,
+                lease_seconds=60,
+            )
+        return worker_name, owner_id, acquired
+
+    results = await asyncio.wait_for(
+        asyncio.gather(*(_acquire_lease(worker_name, owner_id) for worker_name, owner_id in attempts)),
+        timeout=30,
+    )
+
+    assert sum(acquired for _, _, acquired in results) == expected_success_count_by_scenario[scenario]
+    successful_owner_by_role = {}
+    for worker_name, owner_id, acquired in results:
+        if acquired:
+            successful_owner_by_role[worker_name] = owner_id
+
+    role_names = {worker_name for worker_name, _ in attempts}
+    assert set(successful_owner_by_role) == role_names
+
+    leases = {}
+    async with AsyncSessionLocal() as db:
+        for worker_name in role_names:
+            leases[worker_name] = await worker_lease_crud.get_by_name(db, worker_name)
+
+    for worker_name, lease in leases.items():
+        assert lease is not None
+        assert lease.owner_id == successful_owner_by_role[worker_name]
+        assert isinstance(lease.lease_until, int)
+        assert isinstance(lease.updated_at, int)
+        assert lease.lease_until == lease.updated_at + 60
+
+
 @pytest.mark.asyncio
 async def test_worker_lease_works_without_sqlite_unixepoch():
     engine = AsyncSessionLocal.kw["bind"].sync_engine

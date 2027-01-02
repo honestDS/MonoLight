@@ -495,8 +495,10 @@ app/core/message_platforms/
 
 ```text
 app/core/crud/
+├── __init__.py                 # 统一注册 CRUD 写入维护入口
 ├── base.py                     # 通用数据访问抽象
 ├── provider_usage.py           # 请求明细去重、每日汇总累加与触发清理数据访问
+├── write_maintenance.py        # 统一维护受管 ORM/bulk 写入事务，协调集合归属与会话活动摘要
 ├── account/
 │   ├── file_cleanup.py         # 用户文件清理记录数据访问
 │   └── user.py                 # 用户数据访问
@@ -516,6 +518,7 @@ app/core/crud/
 │   └── stage.py                # 上下文总结阶段数据访问
 ├── knowledge/
 │   ├── base.py                 # 知识库数据访问
+│   ├── collection_updates.py   # 知识库集合归属与清理状态维护
 │   ├── embedding_transition.py # 知识库嵌入模型切换数据访问
 │   ├── job.py                  # 知识作业组合入口及租约/控制
 │   ├── job_store.py            # 作业查询创建、目标与载荷持久化
@@ -545,6 +548,9 @@ app/core/crud/
 │   └── prompt.py               # Prompt 数据访问
 ├── retrieval.py                # 聊天与集合分词缓存、工作窗口及版本数据访问
 ├── session/
+│   ├── activity_query.py       # 会话活动摘要与回复阶段只读查询
+│   ├── activity_summary.py     # 会话活动摘要读取与缓存刷新
+│   ├── activity_updates.py     # 会话活动摘要版本维护
 │   ├── message.py              # 主会话与独立工作消息读写、历史隔离与专属消息清理、无引用子代理通知清理
 │   ├── session.py              # 会话设置、上下文状态与累计用量访问
 │   ├── subagent.py             # 子代理身份、轮次、工具关联、看板阶段记录与分页查询、交付状态
@@ -762,7 +768,7 @@ app/models/
 ├── knowledge_base/
 │   ├── __init__.py         # 知识库模型及接口数据结构的稳定公开导入入口
 │   ├── base.py             # 知识库主体、嵌入运行状态与 Profile 绑定
-│   ├── collection_owner.py # 向量集合所有权模型与数据库触发器
+│   ├── collection_owner.py # 向量集合归属与清理状态模型
 │   ├── document.py         # 用户知识库文档与分块元数据
 │   ├── managed.py          # 托管知识主记录与修订历史
 │   ├── migration.py        # 嵌入迁移增量记录
@@ -786,6 +792,7 @@ app/models/
 ├── retrieval.py            # 聊天与集合分词缓存及工作窗口模型
 ├── scheduled_task.py       # 会话绑定、间隔/Cron 规则与执行状态
 ├── session.py              # 会话设置、上下文摘要与累计用量状态
+├── session_activity.py     # 会话活动缓存与版本模型
 ├── session_event.py        # 会话事件模型
 ├── session_reply_stream_event.py # 回复流事件模型
 ├── session_reply_provider_usage.py # 仅为保持已发布迁移不动的隔离历史表定义，不参与现行建表

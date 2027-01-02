@@ -12,7 +12,7 @@ from sqlmodel import SQLModel
 
 from app.models.audit import AuditRecord
 from app.models.background_task import BackgroundTask
-from app.models.knowledge_base import KnowledgeBase
+from app.models.knowledge_base import KnowledgeBase, KnowledgeBaseCollectionOwner
 from app.models.memory import LongTermMemoryStore
 from app.models.message import Message
 from app.models.profile import Profile
@@ -51,6 +51,10 @@ def _resolve_tables(tables: Iterable[Table] | None) -> tuple[tuple[str, ...], tu
         )
     if KnowledgeBase.__table__ in resolved or LongTermMemoryStore.__table__ in resolved:
         dependencies += (SparseSearchCollection.__table__, CollectionSearchToken.__table__)
+    if KnowledgeBase.__table__ in resolved:
+        dependencies += (KnowledgeBaseCollectionOwner.__table__,)
+    if BackgroundTask.__table__ in resolved:
+        dependencies += (ChatSession.__table__, SessionActivitySummary.__table__)
     for dependency in dependencies:
         if dependency not in resolved:
             resolved.append(dependency)

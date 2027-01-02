@@ -50,6 +50,7 @@ from app.models.message import (
 )
 from app.models.profile import Profile, ProfileConfig
 from app.models.session import ChatSession
+from app.models.session_activity import SessionActivitySummary
 from app.models.session_reply_work_item import SessionReplyWorkItem
 from app.models.session_todo import SessionTodoPlan
 from app.models.user import User
@@ -67,6 +68,7 @@ async def db_session(database_factory) -> AsyncGenerator[AsyncSession]:
                     include_foreign_key_constraints=[],
                 )
             )
+            await connection.run_sync(lambda sync_connection: SessionActivitySummary.__table__.create(sync_connection))
             await connection.execute(
                 CreateTable(
                     Message.__table__,

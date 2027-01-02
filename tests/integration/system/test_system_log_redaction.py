@@ -604,6 +604,7 @@ async def test_process_single_tool_logs_original_data_and_crud_applies_setting(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", (False, True), ids=("redaction-off", "redaction-on"))
 async def test_formatted_exception_stack_and_extra_follow_redaction_setting(
+    api_app: FastAPI,
     log_session_factory: async_sessionmaker[AsyncSession],
     enabled: bool,
 ) -> None:
@@ -612,7 +613,8 @@ async def test_formatted_exception_stack_and_extra_follow_redaction_setting(
     except RuntimeError:
         exception_type, exception_value, exception_traceback = sys.exc_info()
 
-    raw_body = "original-body-retained password=body-secret"
+    body_content = "\n".join(["日志正文"] * 6000)
+    raw_body = f"original-body-retained\n{body_content}\noriginal-body-end password=body-secret"
     raw_message = LogManager._format_db_log_message(
         raw_body,
         SimpleNamespace(
@@ -621,10 +623,14 @@ async def test_formatted_exception_stack_and_extra_follow_redaction_setting(
             traceback=exception_traceback,
         ),
     )
+    stack_content = "extra-stack-start\n" + "\n".join(["附加详情"] * 6000) + "\nextra-stack-retained"
     raw_extra = json.dumps(
-        {"password": "extra-secret", "stack_content": "extra-stack-retained"},
+        {"password": "extra-secret", "stack_content": stack_content},
+        ensure_ascii=False,
         separators=(",", ":"),
     )
+    assert len(raw_message.encode("utf-8")) > 65535
+    assert len(raw_extra.encode("utf-8")) > 65535
 
     async with log_session_factory() as session:
         if enabled:
@@ -646,17 +652,29 @@ async def test_formatted_exception_stack_and_extra_follow_redaction_setting(
     if enabled:
         assert f"password={LOG_REDACTION_PLACEHOLDER}" in log.message
         assert "original-body-retained" in log.message
+        assert body_content in log.message
+        assert "original-body-end" in log.message
         assert "stack-detail-retained" in log.message
         assert "Traceback (most recent call last)" in log.message
         assert "RuntimeError:" in log.message
         assert all(secret not in log.message for secret in ("body-secret", "stack-secret"))
         assert json.loads(log.extra) == {
             "password": LOG_REDACTION_PLACEHOLDER,
-            "stack_content": "extra-stack-retained",
+            "stack_content": stack_content,
         }
     else:
         assert log.message == raw_message
         assert log.extra == raw_extra
+
+    headers = {"Authorization": f"Bearer {_token()}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://test") as client:
+        response = await client.get(LOGS_PATH, headers=headers)
+
+    assert response.status_code == 200
+    items = response.json()["data"]["items"]
+    assert len(items) == 1
+    assert items[0]["message"] == log.message
+    assert items[0]["extra"] == log.extra
 
 
 @pytest.mark.asyncio

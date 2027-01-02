@@ -11,7 +11,6 @@ from .base import KnowledgeBaseOldCollectionCleanupStatus as KnowledgeBaseOldCol
 from .base import KnowledgeBaseProfileBinding as KnowledgeBaseProfileBinding
 from .base import KnowledgeBaseType as KnowledgeBaseType
 from .collection_owner import KnowledgeBaseCollectionOwner as KnowledgeBaseCollectionOwner
-from .collection_owner import install_knowledge_base_collection_owner_triggers as install_knowledge_base_collection_owner_triggers
 from .document import KnowledgeBaseDocument as KnowledgeBaseDocument
 from .job import KnowledgeJob as KnowledgeJob
 from .job import KnowledgeJobOperation as KnowledgeJobOperation

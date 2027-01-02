@@ -1,6 +1,6 @@
 """
 配置异步数据库引擎和会话工厂，封装取消时的数据库操作收尾。
-提供 SQLite 外层事务支持与请求会话依赖，建表及业务数据访问由其他对应模块负责。
+提供 SQLite 外层事务支持、MySQL 新连接 InnoDB 会话设置与请求会话依赖，建表及业务数据访问由其他对应模块负责。
 """
 
 import asyncio
@@ -10,8 +10,10 @@ from collections.abc import Awaitable
 from typing import Any
 
 from dotenv import load_dotenv
+from sqlalchemy import event
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -62,6 +64,21 @@ class CancellationSafeAsyncSession(AsyncSession):
         await _await_cancellation_safe(super().close())
 
 
+def _configure_mysql_engine(database_engine: AsyncEngine) -> None:
+    """为 MySQL 异步引擎注册新连接的 InnoDB 会话设置。"""
+    if database_engine.dialect.name != "mysql":
+        return
+
+    @event.listens_for(database_engine.sync_engine, "connect")
+    def _configure_mysql_connection(dbapi_connection, _connection_record) -> None:
+        """为当前 MySQL 连接的新建表设置 InnoDB 默认引擎。"""
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("SET SESSION default_storage_engine=InnoDB")
+        finally:
+            cursor.close()
+
+
 ensure_data_dirs()
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -82,6 +99,7 @@ engine = create_async_engine(DATABASE_URL, **_engine_kwargs)
 
 
 configure_sqlite_engine(engine)
+_configure_mysql_engine(engine)
 
 
 AsyncSessionLocal = async_sessionmaker(bind=engine, class_=CancellationSafeAsyncSession, expire_on_commit=False)

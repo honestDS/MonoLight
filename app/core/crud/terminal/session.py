@@ -432,12 +432,18 @@ class CRUDTerminalSession:
             )
             .order_by(TerminalSession.created_at.asc(), TerminalSession.terminal_session_id.asc())
             .limit(1)
-            .scalar_subquery()
+            .with_for_update(skip_locked=True)
         )
+        candidate_result = await db.execute(candidate)
+        candidate_id = candidate_result.scalar_one_or_none()
+        if candidate_id is None:
+            await db.commit()
+            return None
+
         result = await db.execute(
             update(TerminalSession)
             .where(
-                TerminalSession.terminal_session_id == candidate,
+                TerminalSession.terminal_session_id == candidate_id,
                 TerminalSession.status == TerminalSessionStatus.STARTING,
                 and_(
                     TerminalSession.locked_by.is_(None),
@@ -449,10 +455,13 @@ class CRUDTerminalSession:
                 lock_until=now + lease_seconds,
                 updated_at=updated_at,
             )
-            .returning(TerminalSession)
-            .execution_options(synchronize_session=False, populate_existing=True)
+            .execution_options(synchronize_session=False)
         )
-        claimed = result.scalars().first()
+        if result.rowcount != 1:
+            await db.commit()
+            return None
+
+        claimed = await self.get(db, candidate_id)
         await db.commit()
         return claimed
 
@@ -484,11 +493,17 @@ class CRUDTerminalSession:
                 ),
             ),
         )
-        candidate = select(TerminalSession.terminal_session_id).where(recoverable).order_by(TerminalSession.created_at.asc(), TerminalSession.terminal_session_id.asc()).limit(1).scalar_subquery()
+        candidate = select(TerminalSession.terminal_session_id).where(recoverable).order_by(TerminalSession.created_at.asc(), TerminalSession.terminal_session_id.asc()).limit(1).with_for_update(skip_locked=True)
+        candidate_result = await db.execute(candidate)
+        candidate_id = candidate_result.scalar_one_or_none()
+        if candidate_id is None:
+            await db.commit()
+            return None
+
         result = await db.execute(
             update(TerminalSession)
             .where(
-                TerminalSession.terminal_session_id == candidate,
+                TerminalSession.terminal_session_id == candidate_id,
                 recoverable,
             )
             .values(
@@ -496,10 +511,13 @@ class CRUDTerminalSession:
                 lock_until=now + lease_seconds,
                 updated_at=updated_at,
             )
-            .returning(TerminalSession)
-            .execution_options(synchronize_session=False, populate_existing=True)
+            .execution_options(synchronize_session=False)
         )
-        claimed = result.scalars().first()
+        if result.rowcount != 1:
+            await db.commit()
+            return None
+
+        claimed = await self.get(db, candidate_id)
         await db.commit()
         return claimed
 

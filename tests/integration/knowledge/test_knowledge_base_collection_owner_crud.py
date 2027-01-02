@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlmodel import SQLModel, select
 
-import app.models as exported_models
 from app.core.crud.knowledge.base import knowledge_base_collection_owner_crud
 from app.models import KnowledgeBaseCollectionOwner
 from app.models.knowledge_base import KnowledgeBase
@@ -89,9 +90,24 @@ async def _get_owner(session: AsyncSession, collection_name: str) -> KnowledgeBa
     return result.scalar_one_or_none()
 
 
-def test_collection_owner_is_explicitly_exported_and_registered() -> None:
-    assert exported_models.KnowledgeBaseCollectionOwner is KnowledgeBaseCollectionOwner
-    assert SQLModel.metadata.tables["knowledge_base_collection_owner"] is KnowledgeBaseCollectionOwner.__table__
+async def _commit_target_collection(
+    session_factory: async_sessionmaker[AsyncSession],
+    knowledge_base_id: int,
+    collection_name: str,
+    barrier: asyncio.Barrier,
+) -> tuple[int, bool]:
+    """在独立数据库会话中提交目标集合并返回提交结果。"""
+    async with session_factory() as session:
+        knowledge_base = await session.get(KnowledgeBase, knowledge_base_id)
+        assert knowledge_base is not None
+        knowledge_base.target_collection_name = collection_name
+        await barrier.wait()
+        try:
+            await session.commit()
+        except (IntegrityError, ValueError):
+            await session.rollback()
+            return knowledge_base_id, False
+        return knowledge_base_id, True
 
 
 @pytest.mark.asyncio
@@ -323,3 +339,133 @@ async def test_requeue_orphan_recreates_consumed_cleanup_marker(sqlite_database)
         assert requeued is not None
         assert requeued.knowledge_base_id is None
         assert requeued.cleanup_revision == 1
+
+
+@pytest.mark.asyncio
+async def test_collection_owner_conflict_rolls_back_cross_field_update(sqlite_database) -> None:
+    """验证不同知识库跨集合字段冲突后回滚并保留原归属。"""
+    _engine, session_factory = sqlite_database
+
+    async with session_factory() as session:
+        knowledge_base_a = await _create_knowledge_base(session, "collection-a")
+        knowledge_base_b = await _create_knowledge_base(session, "collection-b", uid="user-b")
+        knowledge_base_a_id = knowledge_base_a.id
+        knowledge_base_b_id = knowledge_base_b.id
+        knowledge_base_b.active_collection_name = knowledge_base_a.collection_name
+
+        with pytest.raises(ValueError):
+            await session.flush()
+        await session.rollback()
+
+    async with session_factory() as verification:
+        persisted_a = await verification.get(KnowledgeBase, knowledge_base_a_id)
+        persisted_b = await verification.get(KnowledgeBase, knowledge_base_b_id)
+        assert persisted_a is not None
+        assert persisted_b is not None
+        assert persisted_a.collection_name == "collection-a"
+        assert persisted_b.collection_name == "collection-b"
+        assert persisted_b.active_collection_name is None
+
+        owner = await _get_owner(verification, "collection-a")
+        assert owner is not None
+        assert owner.knowledge_base_id == knowledge_base_a_id
+
+
+@pytest.mark.asyncio
+async def test_target_collection_owner_cleanup_advances_revision_and_rolls_back(sqlite_database) -> None:
+    """验证目标集合归属、取消清理版本和事务回滚的持久化结果。"""
+    _engine, session_factory = sqlite_database
+
+    async with session_factory() as session:
+        knowledge_base = await _create_knowledge_base(session, "collection-a")
+        knowledge_base_id = knowledge_base.id
+        knowledge_base.target_collection_name = "target-collection"
+        await session.commit()
+
+        target_owner = await _get_owner(session, "target-collection")
+        assert target_owner is not None
+        assert target_owner.knowledge_base_id == knowledge_base_id
+        assert target_owner.cleanup_revision == 0
+
+        knowledge_base.target_collection_name = None
+        await session.flush()
+        pending_owner = await _get_owner(session, "target-collection")
+        assert pending_owner is not None
+        await session.refresh(pending_owner)
+        assert pending_owner.knowledge_base_id is None
+        assert pending_owner.cleanup_revision == 1
+        await session.commit()
+
+        knowledge_base.target_collection_name = "rolled-back-target"
+        await session.flush()
+        transient_owner = await _get_owner(session, "rolled-back-target")
+        assert transient_owner is not None
+        assert transient_owner.knowledge_base_id == knowledge_base_id
+        await session.rollback()
+
+    async with session_factory() as verification:
+        persisted = await verification.get(KnowledgeBase, knowledge_base_id)
+        assert persisted is not None
+        assert persisted.target_collection_name is None
+
+        pending_owner = await _get_owner(verification, "target-collection")
+        assert pending_owner is not None
+        assert pending_owner.knowledge_base_id is None
+        assert pending_owner.cleanup_revision == 1
+        assert await _get_owner(verification, "rolled-back-target") is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_target_collection_owner_claims_leave_one_consistent_commit(database_factory) -> None:
+    """验证独立会话并发占用同一目标集合时仅一个事务成功。"""
+    async with database_factory(foreign_keys=True, wal=True) as session_factory:
+        await _seed_channel(session_factory)
+        async with session_factory() as session:
+            knowledge_base_a = await _create_knowledge_base(session, "collection-a")
+            knowledge_base_b = await _create_knowledge_base(session, "collection-b", uid="user-b")
+            knowledge_base_a_id = knowledge_base_a.id
+            knowledge_base_b_id = knowledge_base_b.id
+
+        barrier = asyncio.Barrier(2)
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(
+                _commit_target_collection(session_factory, knowledge_base_a_id, "concurrent-target", barrier),
+                _commit_target_collection(session_factory, knowledge_base_b_id, "concurrent-target", barrier),
+            ),
+            timeout=30,
+        )
+        outcome_by_id = dict(outcomes)
+        assert set(outcome_by_id) == {knowledge_base_a_id, knowledge_base_b_id}
+        assert sorted(outcome_by_id.values()) == [False, True]
+
+        successful_ids: set[int] = set()
+        for knowledge_base_id, committed in outcomes:
+            if committed:
+                successful_ids.add(knowledge_base_id)
+        assert len(successful_ids) == 1
+        successful_id = successful_ids.pop()
+        failed_ids = {knowledge_base_a_id, knowledge_base_b_id} - {successful_id}
+        assert len(failed_ids) == 1
+        failed_id = failed_ids.pop()
+
+        async with session_factory() as verification:
+            persisted_a = await verification.get(KnowledgeBase, knowledge_base_a_id)
+            persisted_b = await verification.get(KnowledgeBase, knowledge_base_b_id)
+            assert persisted_a is not None
+            assert persisted_b is not None
+            persisted_by_id = {
+                knowledge_base_a_id: persisted_a,
+                knowledge_base_b_id: persisted_b,
+            }
+            assert persisted_by_id[successful_id].target_collection_name == "concurrent-target"
+            assert persisted_by_id[failed_id].target_collection_name is None
+
+            owner_a = await _get_owner(verification, "collection-a")
+            owner_b = await _get_owner(verification, "collection-b")
+            concurrent_owner = await _get_owner(verification, "concurrent-target")
+            assert owner_a is not None
+            assert owner_b is not None
+            assert concurrent_owner is not None
+            assert owner_a.knowledge_base_id == knowledge_base_a_id
+            assert owner_b.knowledge_base_id == knowledge_base_b_id
+            assert concurrent_owner.knowledge_base_id == successful_id
