@@ -1,11 +1,14 @@
 import asyncio
 import sys
 import time
+from datetime import datetime
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import update
+from sqlalchemy import event, update
+from sqlalchemy.dialects import mysql
 
+import app.core.crud.terminal.session as terminal_session_crud_module
 from app.core.constants import (
     ERR_TERMINAL_ACTION_NOT_ALLOWED,
     ERR_TERMINAL_COMMAND_FAILED,
@@ -589,6 +592,355 @@ async def test_terminal_starting_claims_require_recovery_after_lease_expiry():
     assert released_session is not None
     assert released_session.locked_by is None
     assert released_session.lock_until is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "locked_by", "lease_offset", "expected_claim"),
+    [
+        pytest.param(TerminalSessionStatus.STARTING, None, None, False, id="starting-unlocked"),
+        pytest.param(TerminalSessionStatus.STARTING, "old", None, True, id="starting-unleased"),
+        pytest.param(TerminalSessionStatus.STARTING, "old", -1, True, id="starting-expired"),
+        pytest.param(TerminalSessionStatus.STARTING, "old", 0, False, id="starting-at-boundary"),
+        pytest.param(TerminalSessionStatus.STARTING, "old", 300, False, id="starting-future"),
+        pytest.param(TerminalSessionStatus.STARTING, None, -1, False, id="starting-unowned-expired"),
+        pytest.param(TerminalSessionStatus.RUNNING, None, None, True, id="running-unowned-unleased"),
+        pytest.param(TerminalSessionStatus.RUNNING, "old", None, True, id="running-unleased"),
+        pytest.param(TerminalSessionStatus.RUNNING, None, 300, True, id="running-unowned-future"),
+        pytest.param(TerminalSessionStatus.RUNNING, "old", -1, True, id="running-expired"),
+        pytest.param(TerminalSessionStatus.RUNNING, "old", 0, False, id="running-at-boundary"),
+        pytest.param(TerminalSessionStatus.CLOSING, "old", -1, True, id="closing-expired"),
+        pytest.param(TerminalSessionStatus.CLOSING, "old", 300, False, id="closing-future"),
+        pytest.param(TerminalSessionStatus.EXITED, "old", -1, False, id="exited-expired"),
+        pytest.param(TerminalSessionStatus.FAILED, "old", -1, False, id="failed-expired"),
+        pytest.param(TerminalSessionStatus.LOST, "old", -1, False, id="lost-expired"),
+    ],
+)
+async def test_terminal_claim_next_recoverable_respects_status_owner_and_lease(
+    monkeypatch,
+    status,
+    locked_by,
+    lease_offset,
+    expected_claim,
+):
+    terminal_session = await create_terminal_session(
+        terminal_session_id="v" * 32,
+        audit_record_id=None,
+        audit_execution_record_id=None,
+    )
+
+    async with AsyncSessionLocal() as db:
+        database_now = await get_database_timestamp(db)
+
+        async def _frozen_database_timestamp(_db):
+            """返回本参数化用例固定的数据库时间戳。"""
+            return database_now
+
+        monkeypatch.setattr(terminal_session_crud_module, "get_database_timestamp", _frozen_database_timestamp)
+        lock_until = None
+        if lease_offset is not None:
+            lock_until = database_now + lease_offset
+        await db.execute(update(TerminalSession).where(TerminalSession.terminal_session_id == terminal_session.terminal_session_id).values(status=status, locked_by=locked_by, lock_until=lock_until))
+        await db.commit()
+        claimed = await terminal_session_crud.claim_next_recoverable(db, "new-worker", 60)
+
+    if not expected_claim:
+        assert claimed is None
+        async with AsyncSessionLocal() as db:
+            persisted = await terminal_session_crud.get(db, terminal_session.terminal_session_id)
+        assert persisted is not None
+        assert persisted.status is status
+        assert persisted.locked_by == locked_by
+        assert persisted.lock_until == lock_until
+        return
+
+    assert claimed is not None
+    assert claimed.terminal_session_id == terminal_session.terminal_session_id
+    assert claimed.status is status
+    assert claimed.locked_by == "new-worker"
+    assert claimed.lock_until == database_now + 60
+    async with AsyncSessionLocal() as db:
+        persisted = await terminal_session_crud.get(db, terminal_session.terminal_session_id)
+    assert persisted is not None
+    assert persisted.terminal_session_id == claimed.terminal_session_id
+    assert persisted.status is status
+    assert persisted.locked_by == "new-worker"
+    assert persisted.lock_until == database_now + 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim_kind", ["starting", "recoverable", "command"])
+async def test_terminal_claim_entrypoints_have_single_winner_across_independent_sessions(claim_kind):
+    terminal_session = await create_terminal_session(
+        terminal_session_id="y" * 32,
+        audit_record_id=None,
+        audit_execution_record_id=None,
+    )
+    expected_terminal_status = TerminalSessionStatus.STARTING
+    command_id = None
+
+    if claim_kind == "recoverable":
+        async with AsyncSessionLocal() as db:
+            database_now = await get_database_timestamp(db)
+            await db.execute(
+                update(TerminalSession)
+                .where(TerminalSession.terminal_session_id == terminal_session.terminal_session_id)
+                .values(
+                    status=TerminalSessionStatus.RUNNING,
+                    locked_by="expired-worker",
+                    lock_until=database_now - 1,
+                )
+            )
+            await db.commit()
+        expected_terminal_status = TerminalSessionStatus.RUNNING
+
+    if claim_kind == "command":
+        async with AsyncSessionLocal() as db:
+            parent_claim = await terminal_session_crud.try_claim_starting(
+                db,
+                terminal_session.terminal_session_id,
+                "command-owner",
+                60,
+            )
+            assert parent_claim is not None
+            command, created = await terminal_session_manager.enqueue_control(
+                db,
+                "user-1",
+                "chat-session-1",
+                TerminalWriteRequest(
+                    terminal_session_id=terminal_session.terminal_session_id,
+                    request_id="claim-concurrency-write-request",
+                    data="echo claim",
+                ),
+            )
+            assert created is True
+            assert command.id is not None
+            command_id = command.id
+
+    barrier = asyncio.Barrier(4)
+
+    async def _claim(index):
+        """在独立数据库会话中等待统一时机并执行当前领取入口。"""
+        worker_id = f"{claim_kind}-worker-{index}"
+        if claim_kind == "command":
+            worker_id = "command-owner"
+
+        await barrier.wait()
+        async with AsyncSessionLocal() as db:
+            claimed = None
+            if claim_kind == "starting":
+                claimed = await terminal_session_crud.claim_next_starting(db, worker_id, 60)
+            if claim_kind == "recoverable":
+                claimed = await terminal_session_crud.claim_next_recoverable(db, worker_id, 60)
+            if claim_kind == "command":
+                claimed = await terminal_control_command_crud.claim_next(
+                    db,
+                    terminal_session.terminal_session_id,
+                    worker_id,
+                    60,
+                )
+            if claimed is None:
+                return None
+            if claim_kind == "command":
+                return claimed.id, claimed.locked_by, claimed.lock_until
+            return claimed.terminal_session_id, claimed.locked_by, claimed.lock_until
+
+    results = await asyncio.wait_for(
+        asyncio.gather(*(_claim(index) for index in range(4))),
+        timeout=30,
+    )
+    winners = [result for result in results if result is not None]
+    assert len(winners) == 1
+    winning_record_id, winning_worker_id, winning_lock_until = winners[0]
+    expected_record_id = terminal_session.terminal_session_id
+    if claim_kind == "command":
+        assert command_id is not None
+        expected_record_id = command_id
+    assert winning_record_id == expected_record_id
+    assert winning_worker_id
+    assert winning_lock_until is not None
+
+    async with AsyncSessionLocal() as db:
+        persisted_session = await terminal_session_crud.get(db, terminal_session.terminal_session_id)
+        assert persisted_session is not None
+        assert persisted_session.status is expected_terminal_status
+        assert persisted_session.locked_by == winning_worker_id
+        assert persisted_session.lock_until is not None
+
+        if claim_kind == "command":
+            persisted_command = await terminal_control_command_crud.get(db, command_id)
+            assert persisted_command is not None
+            assert persisted_command.id == command_id
+            assert persisted_command.status is TerminalControlCommandStatus.PROCESSING
+            assert persisted_command.locked_by == winning_worker_id
+            assert persisted_command.lock_until == winning_lock_until
+
+        if claim_kind != "command":
+            assert persisted_session.lock_until == winning_lock_until
+
+
+@pytest.mark.asyncio
+async def test_terminal_starting_claims_order_by_created_at_and_id_and_refreshes_cached_session():
+    worker_id = "starting-order-worker"
+    b_terminal_session_id = "b" * 32
+    a_terminal_session_id = "a" * 32
+    z_terminal_session_id = "z" * 32
+    same_created_at = datetime(2027, 1, 1, 12, 0, 0)
+    earlier_created_at = datetime(2027, 1, 1, 11, 0, 0)
+
+    await create_terminal_session(
+        terminal_session_id=b_terminal_session_id,
+        audit_record_id=None,
+        audit_execution_record_id=None,
+    )
+    await create_terminal_session(
+        terminal_session_id=a_terminal_session_id,
+        audit_record_id=None,
+        audit_execution_record_id=None,
+    )
+    await create_terminal_session(
+        terminal_session_id=z_terminal_session_id,
+        audit_record_id=None,
+        audit_execution_record_id=None,
+    )
+
+    async with AsyncSessionLocal() as db:
+        await db.execute(update(TerminalSession).where(TerminalSession.terminal_session_id.in_((a_terminal_session_id, b_terminal_session_id))).values(created_at=same_created_at))
+        await db.execute(update(TerminalSession).where(TerminalSession.terminal_session_id == z_terminal_session_id).values(created_at=earlier_created_at))
+        await db.commit()
+
+    async with AsyncSessionLocal() as db:
+        cached_a = await terminal_session_crud.get(db, a_terminal_session_id)
+        assert cached_a is not None
+
+        first_claim = await terminal_session_crud.claim_next_starting(db, worker_id, 60)
+        assert first_claim is not None
+        assert first_claim.terminal_session_id == z_terminal_session_id
+        assert first_claim.locked_by == worker_id
+        assert first_claim.lock_until is not None
+
+        second_claim = await terminal_session_crud.claim_next_starting(db, worker_id, 60)
+        assert second_claim is not None
+        assert second_claim.terminal_session_id == a_terminal_session_id
+        assert second_claim.locked_by == worker_id
+        assert second_claim.lock_until is not None
+        assert cached_a.locked_by == worker_id
+        assert cached_a.lock_until == second_claim.lock_until
+
+        third_claim = await terminal_session_crud.claim_next_starting(db, worker_id, 60)
+        assert third_claim is not None
+        assert third_claim.terminal_session_id == b_terminal_session_id
+        assert third_claim.locked_by == worker_id
+        assert third_claim.lock_until is not None
+
+        no_claim = await terminal_session_crud.claim_next_starting(db, worker_id, 60)
+        assert no_claim is None
+
+    async with AsyncSessionLocal() as db:
+        persisted_z = await terminal_session_crud.get(db, z_terminal_session_id)
+        persisted_a = await terminal_session_crud.get(db, a_terminal_session_id)
+        persisted_b = await terminal_session_crud.get(db, b_terminal_session_id)
+
+    assert persisted_z is not None
+    assert persisted_z.locked_by == worker_id
+    assert persisted_z.lock_until == first_claim.lock_until
+    assert persisted_a is not None
+    assert persisted_a.locked_by == worker_id
+    assert persisted_a.lock_until == second_claim.lock_until
+    assert persisted_b is not None
+    assert persisted_b.locked_by == worker_id
+    assert persisted_b.lock_until == third_claim.lock_until
+
+
+@pytest.mark.asyncio
+async def test_terminal_claim_updates_compile_for_mysql_and_persist_across_sqlite_sessions():
+    """验证 SQLite 真实领取链路产生的更新语句可编译为 MySQL 语法并持久化租约。"""
+    terminal_session_id = "m" * 32
+    worker_id = "worker-mysql-a"
+    recovery_worker_id = "worker-mysql-b"
+
+    async with AsyncSessionLocal() as db:
+        assert await terminal_session_crud.claim_next_starting(db, worker_id, 60) is None
+        assert await terminal_session_crud.claim_next_recoverable(db, worker_id, 60) is None
+        assert await terminal_control_command_crud.claim_next(db, "missing-terminal-id", worker_id, 60) is None
+
+    terminal_session = await create_terminal_session(
+        terminal_session_id=terminal_session_id,
+        audit_record_id=None,
+        audit_execution_record_id=None,
+    )
+    async with AsyncSessionLocal() as db:
+        command, created = await terminal_session_manager.enqueue_control(
+            db,
+            "user-1",
+            "chat-session-1",
+            TerminalWriteRequest(
+                terminal_session_id=terminal_session.terminal_session_id,
+                request_id="mysql-compile-write-request",
+                data="echo mysql",
+            ),
+        )
+
+    assert created is True
+    assert command.id is not None
+    command_id = command.id
+    recorded_updates = []
+
+    def _record_update(execute_state):
+        """记录目标终端表的 ORM 更新语句及其 MySQL 编译结果。"""
+        if not execute_state.is_update:
+            return
+        table_name = execute_state.statement.table.name
+        if table_name not in {"terminal_session", "terminal_control_command"}:
+            return
+        recorded_updates.append((table_name, str(execute_state.statement.compile(dialect=mysql.dialect()))))
+
+    async with AsyncSessionLocal() as db:
+        event.listen(db.sync_session, "do_orm_execute", _record_update)
+        try:
+            cached_terminal = await terminal_session_crud.get(db, terminal_session_id)
+            cached_command = await terminal_control_command_crud.get(db, command_id)
+            assert cached_terminal is not None
+            assert cached_command is not None
+
+            starting_claim = await terminal_session_crud.claim_next_starting(db, worker_id, 60)
+            assert starting_claim is not None
+            assert starting_claim.locked_by == worker_id
+            assert starting_claim.lock_until is not None
+            command_claim = await terminal_control_command_crud.claim_next(db, terminal_session_id, worker_id, 60)
+            database_now = await get_database_timestamp(db)
+            await db.execute(update(TerminalSession).where(TerminalSession.terminal_session_id == terminal_session_id).values(lock_until=database_now - 1))
+            await db.commit()
+            recovered_claim = await terminal_session_crud.claim_next_recoverable(db, recovery_worker_id, 60)
+
+            async with AsyncSessionLocal() as persisted_db:
+                persisted_terminal = await terminal_session_crud.get(persisted_db, terminal_session_id)
+                persisted_command = await terminal_control_command_crud.get(persisted_db, command_id)
+        finally:
+            event.remove(db.sync_session, "do_orm_execute", _record_update)
+
+    assert command_claim is not None
+    assert command_claim.status is TerminalControlCommandStatus.PROCESSING
+    assert command_claim.locked_by == worker_id
+    assert command_claim.lock_until is not None
+    assert recovered_claim is not None
+    assert recovered_claim.status is TerminalSessionStatus.STARTING
+    assert recovered_claim.locked_by == recovery_worker_id
+    assert recovered_claim.lock_until is not None
+    assert persisted_terminal is not None
+    assert persisted_terminal.status is TerminalSessionStatus.STARTING
+    assert persisted_terminal.locked_by == recovery_worker_id
+    assert persisted_terminal.lock_until is not None
+    assert persisted_command is not None
+    assert persisted_command.status is TerminalControlCommandStatus.PROCESSING
+    assert persisted_command.locked_by == worker_id
+    assert persisted_command.lock_until is not None
+    assert {table_name for table_name, _ in recorded_updates} == {"terminal_session", "terminal_control_command"}
+    for table_name, compiled_sql in recorded_updates:
+        normalized_sql = compiled_sql.upper().replace("\n", " ")
+        assert "RETURNING" not in normalized_sql
+        for from_clause in normalized_sql.split(" FROM ")[1:]:
+            assert table_name.upper() not in from_clause.split(" WHERE ", 1)[0]
 
 
 @pytest.mark.asyncio
