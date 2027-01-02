@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 from types import ModuleType
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import SQLModel
 
@@ -234,16 +234,43 @@ async def _mark_all_migrations_executed(session: AsyncSession, migration_metadat
     await session.commit()
 
 
+async def _restore_missing_indexes(session: AsyncSession) -> None:
+    """依据当前模型元数据恢复已建表中缺失的索引。"""
+    connection = await session.connection()
+
+    def _restore_indexes(connection) -> None:
+        """按表名和索引名顺序创建模型中缺失的索引。"""
+        identifier_preparer = connection.dialect.identifier_preparer
+        inspector = inspect(connection)
+        for table_name in sorted(SQLModel.metadata.tables):
+            table = SQLModel.metadata.tables[table_name]
+            if not table.indexes:
+                continue
+            existing_index_names: set[str] = set()
+            for index_info in inspector.get_indexes(table.name, schema=table.schema):
+                existing_index_names.add(identifier_preparer.quote(index_info["name"]))
+            for index in sorted(table.indexes, key=lambda model_index: model_index.name):
+                index_name = identifier_preparer.format_index(index)
+                if index_name in existing_index_names:
+                    continue
+                index.create(connection)
+
+    await connection.run_sync(_restore_indexes)
+
+
 async def run_once_migration_scripts(session: AsyncSession) -> None:
-    # 全新部署登记历史迁移，其余部署按顺序运行未执行迁移并逐项提交。
-    migration_metadata = [read_migration_metadata(script_path) for script_path in iter_migration_scripts()]
-    if await _is_fresh_deployment(session):
-        await ensure_migration_record_table(session, commit=False)
+    # 读取迁移记录后，全新部署登记历史迁移，其余部署按顺序运行未执行迁移并逐项提交。
+    migration_metadata: list[tuple[Path, str]] = []
+    for script_path in iter_migration_scripts():
+        metadata = read_migration_metadata(script_path)
+        migration_metadata.append(metadata)
+    await ensure_migration_record_table(session)
+    executed_migration_ids = await get_executed_migration_ids(session)
+    if not executed_migration_ids and await _is_fresh_deployment(session):
+        await _restore_missing_indexes(session)
         await _mark_all_migrations_executed(session, migration_metadata)
         return
 
-    await ensure_migration_record_table(session)
-    executed_migration_ids = await get_executed_migration_ids(session)
     for script_path, static_migration_id in migration_metadata:
         if static_migration_id in executed_migration_ids:
             continue
@@ -261,6 +288,9 @@ async def run_once_migration_scripts(session: AsyncSession) -> None:
         await session.commit()
         executed_migration_ids.add(migration_id)
         logger.info("MIGRATION: completed %s", migration_id)
+
+    await _restore_missing_indexes(session)
+    await session.commit()
 
 
 async def create_database_tables() -> None:
